@@ -311,6 +311,8 @@ def analyze_wav(name: str, payload: bytes):
     noise_tracks = [[] for _ in range(len(NOISE_EDGES) - 1)]
     noise_pan_tracks = [[] for _ in range(len(NOISE_EDGES) - 1)]
     residual_stable = None
+    residual_stable_left = None
+    residual_stable_right = None
     residual_freqs = None
 
     for time_index, relative_time in enumerate(PARTIAL_TIMES):
@@ -415,6 +417,8 @@ def analyze_wav(name: str, payload: bytes):
 
         if time_index == BODY_MEASURE_INDEX:
             residual_stable = residual.astype(np.float32)
+            residual_stable_left = residual_left.astype(np.float32)
+            residual_stable_right = residual_right.astype(np.float32)
             residual_freqs = tf.astype(np.float32)
 
     # Fill any partial curves for missing partial slots and regularize frequency drift.
@@ -437,6 +441,8 @@ def analyze_wav(name: str, payload: bytes):
     # Keep the spectral residual for shared modal-pole extraction.
     if residual_stable is None:
         residual_stable = np.zeros(FFT_SIZE // 2 + 1, dtype=np.float32)
+        residual_stable_left = np.zeros_like(residual_stable)
+        residual_stable_right = np.zeros_like(residual_stable)
         residual_freqs = np.fft.rfftfreq(FFT_SIZE, 1.0 / sr).astype(np.float32)
     stereo_corr = 0.0
     if np.std(left) > 1e-12 and np.std(right) > 1e-12:
@@ -462,6 +468,8 @@ def analyze_wav(name: str, payload: bytes):
                          for track in noise_pan_tracks],
         "stereo_corr": stereo_corr, "stereo_width_db": stereo_width_db,
         "body_freqs": residual_freqs, "body_residual": residual_stable,
+        "body_residual_left": residual_stable_left,
+        "body_residual_right": residual_stable_right,
     }
 
 
@@ -565,7 +573,7 @@ def create_header(measurements, output: Path, archive_name: str):
         "struct Note { float cents, inharmonicity, attack, decayT20, rms, stereoCorr, stereoWidthDb; "
         "float envelope[kEnvelopePoints]; float noise[kNoiseBands][kPartialPoints]; "
         "float noisePan[kNoiseBands][kPartialPoints]; "
-        "float bodyAmp[kBodyModes]; Partial partial[kPartials]; };",
+        "float bodyAmp[kBodyModes]; float bodyPan[kBodyModes]; Partial partial[kPartials]; };",
         "inline constexpr Note kNotes[kKeys][kLayers] = {",
     ]
 
@@ -586,6 +594,20 @@ def create_header(measurements, output: Path, archive_name: str):
                 normalized_mode = value / max(item["sample_rms"] * envelope_at_mode_time, 1e-12)
                 body_amp.append(min(0.30, normalized_mode * 0.025))
             item["body_modes"] = body_amp
+            body_pan = []
+            residual_left = np.asarray(item["body_residual_left"], dtype=np.float64)
+            residual_right = np.asarray(item["body_residual_right"], dtype=np.float64)
+            for mode in body_freqs:
+                radius = max(8.0, mode * 0.025)
+                mask = np.abs(freqs - mode) <= radius
+                left_level = float(np.sqrt(
+                    np.sum(residual_left[mask] ** 2) / max(np.count_nonzero(mask), 1)))
+                right_level = float(np.sqrt(
+                    np.sum(residual_right[mask] ** 2) / max(np.count_nonzero(mask), 1)))
+                body_pan.append(float(np.clip(
+                    (right_level - left_level) / max(right_level + left_level, 1e-15),
+                    -0.85, 0.85)))
+            item["body_pan"] = body_pan
             lines.append("    {")
             scalar_fields = [
                 item["pitch_cents"], item["inharmonicity"], item["attack"],
@@ -603,6 +625,7 @@ def create_header(measurements, output: Path, archive_name: str):
                 lines.append("        { " + ", ".join(fmt(v) for v in band) + " },")
             lines.append("      },")
             lines.append("      { " + ", ".join(fmt(v) for v in body_amp) + " },")
+            lines.append("      { " + ", ".join(fmt(v) for v in body_pan) + " },")
             lines.append("      {")
             for partial in item["partials"]:
                 if partial is None:
@@ -857,6 +880,7 @@ def main():
                 "noise_band_rms_relative_to_sample_rms": item["noise"],
                 "noise_band_stereo_balance": item["noise_stereo"],
                 "body_mode_excitation": item["body_modes"],
+                "body_mode_stereo_balance": item["body_pan"],
             })
         payload = json.dumps(details, separators=(",", ":"), ensure_ascii=False, allow_nan=False)
         args.measurements.write_text(payload + "\n", encoding="utf-8")
