@@ -33,6 +33,9 @@ public:
             re[i] = im[i] = 0.f;
             open[i] = false;
             set(i, false);
+            cr[i] = targetCr[i];
+            ci[i] = targetCi[i];
+            drive[i] = targetDrive[i];
         }
     }
 
@@ -55,14 +58,28 @@ public:
         for (int k = 0; k < n; ++k)
             input[k] = 0.5f * (left[k] + right[k]);
 
+        for (int i = 0; i < kStrings; ++i) {
+            const float inv = 1.f / float(n);
+            stepCr[i] = (targetCr[i] - cr[i]) * inv;
+            stepCi[i] = (targetCi[i] - ci[i]) * inv;
+            stepDrive[i] = (targetDrive[i] - drive[i]) * inv;
+        }
+
         for (int i = 0; i < kStrings; i += 4) {
             F4 x = F4::load(&re[i]);
             F4 y = F4::load(&im[i]);
-            const F4 c = F4::load(&cr[i]);
-            const F4 s = F4::load(&ci[i]);
-            const F4 d = F4::load(&drive[i]);
+            const F4 c0 = F4::load(&cr[i]);
+            const F4 s0 = F4::load(&ci[i]);
+            const F4 d0 = F4::load(&drive[i]);
+            const F4 dc = F4::load(&stepCr[i]);
+            const F4 ds = F4::load(&stepCi[i]);
+            const F4 dd = F4::load(&stepDrive[i]);
             auto& out = acc[(i >> 2) & 1];
             for (int k = 0; k < n; ++k) {
+                const F4 position = F4::set(float(k + 1));
+                const F4 c = c0 + dc * position;
+                const F4 s = s0 + ds * position;
+                const F4 d = d0 + dd * position;
                 const F4 nx = x * c - y * s + F4::set(input[k]) * d;
                 y = x * s + y * c;
                 x = nx;
@@ -70,6 +87,12 @@ public:
             }
             x.store(&re[i]);
             y.store(&im[i]);
+            for (int lane = 0; lane < 4; ++lane) {
+                const int index = i + lane;
+                cr[index] = targetCr[index];
+                ci[index] = targetCi[index];
+                drive[index] = targetDrive[index];
+            }
         }
         for (int k = 0; k < n; ++k) {
             const float a = acc[0][k][0] + acc[0][k][1] + acc[0][k][2] + acc[0][k][3];
@@ -89,12 +112,14 @@ private:
         const float fundamentalExcitation = PianoModel::partialAmplitude(measuredNote, 0, 0.40f);
         const float coupling = std::clamp(0.20f + 0.80f * fundamentalExcitation, 0.12f, 0.95f);
         open[i] = up;
-        cr[i] = float(rad * std::cos(om[i]));
-        ci[i] = float(rad * std::sin(om[i]));
-        drive[i] = up ? float((1.0 - rad) * 0.30 * coupling) : 0.f;
+        targetCr[i] = float(rad * std::cos(om[i]));
+        targetCi[i] = float(rad * std::sin(om[i]));
+        targetDrive[i] = up ? float((1.0 - rad) * 0.30 * coupling) : 0.f;
     }
 
     std::array<float, kStrings> re {}, im {}, cr {}, ci {}, drive {};
+    std::array<float, kStrings> targetCr {}, targetCi {}, targetDrive {};
+    std::array<float, kStrings> stepCr {}, stepCi {}, stepDrive {};
     std::array<double, kStrings> om {};
     std::array<bool, kStrings> open {};
     double sr = 48000.0;
