@@ -22,6 +22,8 @@ FORBIDDEN = (
     "sndfile.h",
     "dr_wav",
     "miniaudio",
+    "std::ifstream",
+    "fopen(",
     "wavetable",
     "wave_table",
     ".wav",
@@ -46,6 +48,11 @@ class PureSynthesisContractTests(unittest.TestCase):
         self.assertNotIn("PianoModel::sample(", voice)
         self.assertNotIn("static Interp sample(", adapter)
         self.assertNotIn("return sample(note", adapter)
+        render_start = voice.index("void render(")
+        render_end = voice.index("\\nprivate:", render_start)
+        render_body = voice[render_start:render_end]
+        self.assertNotIn("PianoModel::lookup(", render_body)
+        self.assertIn("measured = PianoModel::lookup(", voice)
 
     def test_generator_exports_only_measurement_parameter_data(self):
         generator = (ROOT / "tools/generate_meta_piano_data.py").read_text(
