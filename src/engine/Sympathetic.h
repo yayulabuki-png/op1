@@ -58,8 +58,9 @@ public:
         for (int k = 0; k < n; ++k)
             input[k] = 0.5f * (left[k] + right[k]);
 
+        const float ramp = 1.f - std::exp(-float(n) / float(0.012 * sr));
         for (int i = 0; i < kStrings; ++i) {
-            const float inv = 1.f / float(n);
+            const float inv = ramp / float(n);
             stepCr[i] = (targetCr[i] - cr[i]) * inv;
             stepCi[i] = (targetCi[i] - ci[i]) * inv;
             stepDrive[i] = (targetDrive[i] - drive[i]) * inv;
@@ -89,9 +90,9 @@ public:
             y.store(&im[i]);
             for (int lane = 0; lane < 4; ++lane) {
                 const int index = i + lane;
-                cr[index] = targetCr[index];
-                ci[index] = targetCi[index];
-                drive[index] = targetDrive[index];
+                cr[index] += stepCr[index] * float(n);
+                ci[index] += stepCi[index] * float(n);
+                drive[index] += stepDrive[index] * float(n);
             }
         }
         for (int k = 0; k < n; ++k) {
