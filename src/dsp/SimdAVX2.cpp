@@ -207,15 +207,20 @@ extern "C" void fmvst_process_noise_bands_avx2(
     const __m256 randomScale = _mm256_set1_ps(1.0f / 2147483648.0f);
     const __m256 minusOne = _mm256_set1_ps(-1.f);
     const __m256 one = _mm256_set1_ps(1.f);
+    const __m256 zero = _mm256_setzero_ps();
+    const __m256 activeMask = _mm256_cmp_ps(b0, zero, _CMP_NEQ_OQ);
+    const __m256i activeBits = _mm256_castps_si256(activeMask);
 
     alignas(32) float laneLeft[8], laneRight[8];
     for (int frame = 0; frame < frames; ++frame) {
-        randomState = _mm256_xor_si256(
+        __m256i nextRandomState = _mm256_xor_si256(
             randomState, _mm256_slli_epi32(randomState, 13));
-        randomState = _mm256_xor_si256(
-            randomState, _mm256_srli_epi32(randomState, 17));
-        randomState = _mm256_xor_si256(
-            randomState, _mm256_slli_epi32(randomState, 5));
+        nextRandomState = _mm256_xor_si256(
+            nextRandomState, _mm256_srli_epi32(nextRandomState, 17));
+        nextRandomState = _mm256_xor_si256(
+            nextRandomState, _mm256_slli_epi32(nextRandomState, 5));
+        randomState = _mm256_blendv_epi8(
+            randomState, nextRandomState, activeBits);
 
         const __m256 signedRandom = _mm256_cvtepi32_ps(randomState);
         const __m256 signMask = _mm256_castsi256_ps(
@@ -230,10 +235,10 @@ extern "C" void fmvst_process_noise_bands_avx2(
         filtered = _mm256_sub_ps(filtered, _mm256_mul_ps(a1, y1));
         filtered = _mm256_sub_ps(filtered, _mm256_mul_ps(a2, y2));
 
-        x2 = x1;
-        x1 = input;
-        y2 = y1;
-        y1 = filtered;
+        x2 = _mm256_blendv_ps(x2, x1, activeMask);
+        x1 = _mm256_blendv_ps(x1, input, activeMask);
+        y2 = _mm256_blendv_ps(y2, y1, activeMask);
+        y1 = _mm256_blendv_ps(y1, filtered, activeMask);
 
         const __m256 frameEnvelope = _mm256_loadu_ps(
             envelope + frame * bandStride);
@@ -257,6 +262,8 @@ extern "C" void fmvst_process_noise_bands_avx2(
         }
         for (int band = 8; band < bandCount; ++band) {
             auto& z = bands[band];
+            if (z.b0 == 0.f)
+                continue;
             const float scalarInput = fmvst_noise_random(z.rng);
             const float y = z.b0 * (scalarInput - z.x2) -
                             z.a1 * z.y1 - z.a2 * z.y2;
