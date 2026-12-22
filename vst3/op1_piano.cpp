@@ -16,38 +16,12 @@
 #include <array>
 #include <cmath>
 #include <cstdint>
-#include <filesystem>
-#include <memory>
-#include <iterator>
-#include <windows.h>
 
 namespace Steinberg {
 namespace Vst {
 namespace {
 
 using namespace fmvst;
-
-int moduleAnchor = 0;
-
-std::filesystem::path attackBankPath() {
-    HMODULE module = nullptr;
-    const auto flags = GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
-                       GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT;
-    if (!GetModuleHandleExW(flags,
-            reinterpret_cast<LPCWSTR>(&moduleAnchor), &module) || module == nullptr)
-        return {};
-    wchar_t filename[32768] {};
-    const DWORD length = GetModuleFileNameW(module, filename,
-                                             static_cast<DWORD>(std::size(filename)));
-    if (length == 0 || length >= std::size(filename))
-        return {};
-    const auto directory = std::filesystem::path(filename).parent_path();
-    const auto packaged = directory.parent_path() / L"Resources" /
-                          L"MetaPianoAttackBank.bin";
-    if (std::filesystem::exists(packaged))
-        return packaged;
-    return directory / L"MetaPianoAttackBank.bin";
-}
 
 enum ParameterId : ParamID {
     kBrightnessId = 1001,
@@ -105,8 +79,6 @@ public:
                                 kStepCountToggle, 0.0, flags, kSoftPedalId);
 
         resetEngine();
-        if (!attackBank || !attackBank->valid())
-            return kResultFalse;
         return kResultOk;
     }
 
@@ -415,8 +387,7 @@ private:
             }
 
             voice->start(channel, note, std::max(1, static_cast<int>(velocity * 127.0f + 0.5f)),
-                         tone, ++voiceStamp, softPedal[static_cast<size_t>(channel)],
-                         attackBank.get());
+                         tone, ++voiceStamp, softPedal[static_cast<size_t>(channel)]);
             if (sustain[static_cast<size_t>(channel)] > 0.005f)
                 voice->setSustainAmount(sustain[static_cast<size_t>(channel)]);
             return;
@@ -470,7 +441,6 @@ private:
     }
 
     void resetEngine() {
-        attackBank = MetaPianoAttackBank::loadShared(attackBankPath());
         for (auto& voice : voices)
             voice.prepare(sampleRate);
         sustain.fill(globalSustain);
@@ -535,7 +505,6 @@ private:
     float outputGain = 0.80f;
     float globalSustain = 0.f;
     bool globalSoftPedal = false;
-    std::shared_ptr<const MetaPianoAttackBank> attackBank;
     std::array<PianoVoice, kVoiceCount> voices {};
     std::array<float, 16> sustain {};
     std::array<float, 16> softPedal {};
