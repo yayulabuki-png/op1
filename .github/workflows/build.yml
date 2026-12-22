@@ -61,6 +61,10 @@ jobs:
       - name: Run tests
         run: ctest --test-dir build -C Release --output-on-failure
 
+      - name: Benchmark DSP noise-band kernel
+        shell: pwsh
+        run: ./build/Release/piano_dsp_benchmark.exe
+
       - name: Run standalone renderer self-test
         shell: pwsh
         run: |

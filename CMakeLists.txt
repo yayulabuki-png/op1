@@ -171,6 +171,12 @@ if(BUILD_TESTING)
   target_link_libraries(piano_simd_tests PRIVATE fmvst_simd)
   add_test(NAME piano_simd_smoke COMMAND piano_simd_tests)
 
+  add_executable(piano_dsp_benchmark tests/dsp_benchmark.cpp)
+  target_include_directories(piano_dsp_benchmark PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}"
+  )
+  target_link_libraries(piano_dsp_benchmark PRIVATE fmvst_simd)
+
   # Compile the same dispatcher without AVX2 objects to exercise the portable
   # SSE2/NEON fallback even on CI hosts that support AVX2/FMA3.
   add_library(fmvst_simd_fallback STATIC

@@ -1,6 +1,7 @@
 #include "SimdKernels.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstdint>
 
 #if defined(_MSC_VER)
@@ -21,6 +22,10 @@ extern "C" void fmvst_process_sympathetic_bank_avx2(
 extern "C" void fmvst_render_body_modes_avx2(
     int, int, float*, float*, const float*, const float*,
     const float*, const float*, const float*, float*, float*, int) noexcept;
+
+extern "C" void fmvst_process_noise_bands_avx2(
+    fmvst::dsp::NoiseBandState*, int, int, const float*, const float*, int,
+    float*, float*) noexcept;
 #endif
 
 namespace fmvst::dsp {
@@ -92,6 +97,16 @@ bool validBodyModeArgs(
         frames >= 0 && frames <= kChunk && re && im && cr && ci &&
         panLeft && panRight && envelope && accumLeft && accumRight &&
         outputStride >= kKernelWidth;
+}
+
+
+bool validNoiseArgs(
+    const NoiseBandState* bands, int bandCount, int frames,
+    const float* envelope, const float* pan, int bandStride,
+    const float* outputLeft, const float* outputRight) noexcept {
+    return bands && envelope && pan && outputLeft && outputRight &&
+        bandCount >= 0 && bandStride >= bandCount &&
+        frames >= 0 && frames <= kChunk;
 }
 
 } // namespace
@@ -249,5 +264,63 @@ void processSympatheticBank(
         }
     }
 }
+
+
+void processNoiseBandsScalar(
+    NoiseBandState* bands, int bandCount, int frames,
+    const float* envelope, const float* pan, int bandStride,
+    float* outputLeft, float* outputRight) noexcept {
+    if (!validNoiseArgs(bands, bandCount, frames, envelope, pan,
+                        bandStride, outputLeft, outputRight))
+        return;
+    for (int frame = 0; frame < frames; ++frame) {
+        float left = 0.f;
+        float right = 0.f;
+        const float* frameEnvelope = envelope + frame * bandStride;
+        const float* framePan = pan + frame * bandStride;
+        for (int band = 0; band < bandCount; ++band) {
+            NoiseBandState& z = bands[band];
+            if (z.b0 == 0.f)
+                continue;
+            z.rng ^= z.rng << 13;
+            z.rng ^= z.rng >> 17;
+            z.rng ^= z.rng << 5;
+            const float input = float(z.rng / 2147483648.0 - 1.0);
+            const float y = z.b0 * (input - z.x2) - z.a1 * z.y1 - z.a2 * z.y2;
+            z.x2 = z.x1;
+            z.x1 = input;
+            z.y2 = z.y1;
+            z.y1 = y;
+            const float noise = y * frameEnvelope[band];
+            const float balance = framePan[band];
+            const float norm = 1.f / std::sqrt(1.f + balance * balance);
+            left += noise * (1.f - balance) * norm;
+            right += noise * (1.f + balance) * norm;
+        }
+        outputLeft[frame] = left;
+        outputRight[frame] = right;
+    }
+}
+
+void processNoiseBands(
+    NoiseBandState* bands, int bandCount, int frames,
+    const float* envelope, const float* pan, int bandStride,
+    float* outputLeft, float* outputRight) noexcept {
+    if (!validNoiseArgs(bands, bandCount, frames, envelope, pan,
+                        bandStride, outputLeft, outputRight))
+        return;
+#if defined(FMVST_HAS_AVX2_OBJECT)
+    if (useAvx2Fma() && bandCount >= 8) {
+        fmvst_process_noise_bands_avx2(
+            bands, bandCount, frames, envelope, pan, bandStride,
+            outputLeft, outputRight);
+        return;
+    }
+#endif
+    processNoiseBandsScalar(
+        bands, bandCount, frames, envelope, pan, bandStride,
+        outputLeft, outputRight);
+}
+
 
 } // namespace fmvst::dsp

@@ -1,8 +1,15 @@
 #pragma once
 
 #include "Simd.h"
+#include <cstdint>
 
 namespace fmvst::dsp {
+
+struct NoiseBandState {
+    float b0 = 0.f, a1 = 0.f, a2 = 0.f;
+    float x1 = 0.f, x2 = 0.f, y1 = 0.f, y2 = 0.f;
+    uint32_t rng = 1;
+};
 
 // The audio kernels use a fixed 8-lane layout so the same caller-side buffers
 // work with AVX2/FMA3 and the portable fallback.
@@ -33,5 +40,15 @@ void renderBodyModes(
     float* re, float* im, const float* cr, const float* ci,
     const float* panLeft, const float* panRight, const float* envelope,
     float* accumLeft, float* accumRight, int outputStride) noexcept;
+
+void processNoiseBands(
+    NoiseBandState* bands, int bandCount, int frames,
+    const float* envelope, const float* pan, int bandStride,
+    float* outputLeft, float* outputRight) noexcept;
+
+void processNoiseBandsScalar(
+    NoiseBandState* bands, int bandCount, int frames,
+    const float* envelope, const float* pan, int bandStride,
+    float* outputLeft, float* outputRight) noexcept;
 
 } // namespace fmvst::dsp
