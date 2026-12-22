@@ -33,7 +33,7 @@ jobs:
           New-Item -ItemType Directory -Force -Path 'build/meta-piano-release' | Out-Null
           New-Item -ItemType Directory -Force -Path 'build/generated-data' | Out-Null
           gh release download meta-piano-v1.0.1 --repo facebookincubator/Meta-open-sound --pattern 'meta-open-sound-meta-piano-wav.zip' --dir build/meta-piano-release
-          python tools/generate_meta_piano_data.py --input build/meta-piano-release/meta-open-sound-meta-piano-wav.zip --output build/generated-data/MetaPianoData.h --report build/generated-data/MetaPianoData.provenance.json --measurements build/generated-data/MetaPianoMeasurements.json --attack-bank build/generated-data/MetaPianoAttackBank.bin
+          python tools/generate_meta_piano_data.py --input build/meta-piano-release/meta-open-sound-meta-piano-wav.zip --output build/generated-data/MetaPianoData.h --report build/generated-data/MetaPianoData.provenance.json --measurements build/generated-data/MetaPianoMeasurements.json
 
       - name: Configure
         run: cmake -B build -DCMAKE_BUILD_TYPE=Release -DFMVST_BUILD_VST3=ON
@@ -46,7 +46,6 @@ jobs:
             build/generated-data/MetaPianoData.h
             build/generated-data/MetaPianoData.provenance.json
             build/generated-data/MetaPianoMeasurements.json
-            build/generated-data/MetaPianoAttackBank.bin
           retention-days: 30
 
       - name: Build Steinberg validator
@@ -54,18 +53,6 @@ jobs:
 
       - name: Build
         run: cmake --build build --config Release --parallel
-
-      - name: Install Meta Piano attack bank into VST3 bundle
-        shell: pwsh
-        run: |
-          $bundle = Get-ChildItem -Path build -Recurse -Directory -Filter '*.vst3' |
-            Select-Object -First 1
-          if ($null -eq $bundle) {
-            throw 'VST3 bundle was not produced.'
-          }
-          $resources = Join-Path $bundle.FullName 'Contents/Resources'
-          New-Item -ItemType Directory -Force -Path $resources | Out-Null
-          Copy-Item -LiteralPath 'build/generated-data/MetaPianoAttackBank.bin' -Destination (Join-Path $resources 'MetaPianoAttackBank.bin') -Force
 
       - name: Run tests
         run: ctest --test-dir build -C Release --output-on-failure
@@ -89,7 +76,6 @@ jobs:
           New-Item -ItemType Directory -Path $packageRoot | Out-Null
           Copy-Item -LiteralPath $app.Path -Destination (Join-Path $packageRoot 'Fmvst Piano.exe')
           Copy-Item -LiteralPath 'standalone/README.md' -Destination $packageRoot
-          Copy-Item -LiteralPath 'build/generated-data/MetaPianoAttackBank.bin' -Destination (Join-Path $packageRoot 'MetaPianoAttackBank.bin')
           Compress-Archive -Path "$packageRoot/*" -DestinationPath 'Fmvst-Piano-Standalone-Windows-x64.zip' -Force
 
       - name: Upload standalone Windows app
