@@ -364,10 +364,10 @@ private:
     void setGlobalSustain(bool down) {
         globalSustain = down;
         for (size_t channel = 0; channel < sustain.size(); ++channel) {
-            sustain[channel] = down;
+            sustain[channel] = down ? 1.f : 0.f;
             for (auto& voice : voices) {
                 if (voice.active && voice.channel == static_cast<int>(channel))
-                    voice.setSustain(down);
+                    voice.setSustainAmount(sustain[channel]);
             }
         }
     }
@@ -417,8 +417,8 @@ private:
             voice->start(channel, note, std::max(1, static_cast<int>(velocity * 127.0f + 0.5f)),
                          tone, ++voiceStamp, softPedal[static_cast<size_t>(channel)],
                          attackBank.get());
-            if (sustain[static_cast<size_t>(channel)])
-                voice->setSustain(true);
+            if (sustain[static_cast<size_t>(channel)] > 0.005f)
+                voice->setSustainAmount(sustain[static_cast<size_t>(channel)]);
             return;
         }
 
@@ -437,10 +437,10 @@ private:
             const size_t ch = static_cast<size_t>(channel);
 
             if (controller == 64) {
-                sustain[ch] = value >= 64;
+                sustain[ch] = float(value) / 127.f;
                 for (auto& voice : voices) {
                     if (voice.active && voice.channel == channel)
-                        voice.setSustain(sustain[ch]);
+                        voice.setSustainAmount(sustain[ch]);
                 }
             } else if (controller == 67) {
                 softPedal[ch] = value >= 64 ? 1.0f : 0.0f;
@@ -473,7 +473,7 @@ private:
         attackBank = MetaPianoAttackBank::loadShared(attackBankPath());
         for (auto& voice : voices)
             voice.prepare(sampleRate);
-        sustain.fill(globalSustain);
+        sustain.fill(globalSustain ? 1.f : 0.f);
         softPedal.fill(globalSoftPedal ? 1.0f : 0.0f);
         voiceStamp = 0;
         strings.prepare(sampleRate, 1.7);
@@ -499,16 +499,21 @@ private:
         }
 
         strings.update([this](int note) {
-            // A depressed sustain pedal lifts every damper, including unplayed strings.
-            for (bool pedal : sustain) {
-                if (pedal)
-                    return true;
-            }
+            // The global damper lift follows the deepest channel pedal; a held
+            // key lifts its own damper fully, while half-pedalled released notes
+            // preserve their channel's continuous lift amount.
+            float lift = 0.f;
+            for (float pedal : sustain)
+                lift = std::max(lift, pedal);
             for (const auto& voice : voices) {
-                if (voice.active && (voice.held || voice.sustained) && voice.note == note)
-                    return true;
+                if (!voice.active || voice.note != note)
+                    continue;
+                if (voice.held)
+                    return 1.f;
+                if (voice.sustained)
+                    lift = std::max(lift, voice.sustainPedalAmount());
             }
-            return false;
+            return lift;
         });
         strings.process(tone.resonance * 3.6f, left, right, samples);
 
@@ -532,7 +537,7 @@ private:
     bool globalSoftPedal = false;
     std::shared_ptr<const MetaPianoAttackBank> attackBank;
     std::array<PianoVoice, kVoiceCount> voices {};
-    std::array<bool, 16> sustain {};
+    std::array<float, 16> sustain {};
     std::array<float, 16> softPedal {};
     Sympathetic strings;
     Reverb reverb;
