@@ -39,7 +39,7 @@ jobs:
       - name: Run Steinberg VST3 validator
         shell: pwsh
         run: |
-          $validator = Resolve-Path 'build\\bin\\Release\\validator.exe'
+          $validator = Resolve-Path 'build/bin/Release/validator.exe'
           $bundle = Get-ChildItem -Path build -Recurse -Directory -Filter '*.vst3' |
             Select-Object -First 1
           if ($null -eq $bundle) {
@@ -54,7 +54,7 @@ jobs:
           if ($validatorExitCode -ne 0) {
             throw "VST3 validator exited with code $validatorExitCode."
           }
-          if (-not (Select-String -Path $log -Pattern 'Result:\\s+\\d+ tests passed, 0 tests failed')) {
+          if (-not (Select-String -Path $log -SimpleMatch 'tests passed, 0 tests failed')) {
             throw 'VST3 validator did not report zero failed tests.'
           }
 
