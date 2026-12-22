@@ -523,6 +523,7 @@ def create_header(measurements, output: Path, archive_name: str):
                     BODY_MEASURE_TIME, ENVELOPE_TIMES, item["envelope"], left=0.0, right=0.0))
                 normalized_mode = value / max(item["sample_rms"] * envelope_at_mode_time, 1e-12)
                 body_amp.append(min(0.30, normalized_mode * 0.025))
+            item["body_modes"] = body_amp
             lines.append("    {")
             scalar_fields = [
                 item["pitch_cents"], item["inharmonicity"], item["attack"],
@@ -621,6 +622,8 @@ def main():
     parser.add_argument("--cache", type=Path, default=Path(".cache/meta-piano-wav.zip"))
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--report", type=Path)
+    parser.add_argument("--measurements", type=Path,
+                        help="optional complete per-key/velocity measurement JSON dataset")
     args = parser.parse_args()
 
     archive = args.input
@@ -688,6 +691,52 @@ def main():
     if args.report:
         args.report.parent.mkdir(parents=True, exist_ok=True)
         args.report.write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
+    if args.measurements:
+        args.measurements.parent.mkdir(parents=True, exist_ok=True)
+        details = {
+            "source_release": RELEASE_TAG,
+            "source_archive": archive.name,
+            "source_zip_sha256": result["source_zip_sha256"],
+            "measurement_schema": {
+                "partial_count": PARTIAL_COUNT,
+                "partial_time_seconds": PARTIAL_TIMES,
+                "envelope_time_seconds": ENVELOPE_TIMES,
+                "noise_band_edges_hz": NOISE_EDGES,
+                "body_mode_frequencies_hz": result["body_modes_hz"],
+            },
+            "samples": [],
+        }
+        for item in measurements:
+            details["samples"].append({
+                "file": item["file"],
+                "midi": item["midi"],
+                "velocity_layer": item["layer"],
+                "sha256": item["sha256"],
+                "sample_rate": item["sample_rate"],
+                "subtype": item["subtype"],
+                "channels": item["channels"],
+                "duration_seconds": item["duration"],
+                "peak_dbfs": item["peak_dbfs"],
+                "sample_rms": item["sample_rms"],
+                "pitch_cents": item["pitch_cents"],
+                "inharmonicity": item["inharmonicity"],
+                "attack_seconds": item["attack"],
+                "decay_t20_seconds": item["decay_t20"],
+                "stereo_correlation": item["stereo_corr"],
+                "stereo_width_db": item["stereo_width_db"],
+                "envelope_rms_relative_to_sample_rms": item["envelope"],
+                "partials": item["partials"],
+                "noise_band_rms_relative_to_sample_rms": item["noise"],
+                "body_mode_excitation": item["body_modes"],
+            })
+        payload = json.dumps(details, separators=(",", ":"), ensure_ascii=False, allow_nan=False)
+        args.measurements.write_text(payload + "\n", encoding="utf-8")
+        result["measurement_details_file"] = args.measurements.name
+        result["measurement_details_bytes"] = args.measurements.stat().st_size
+        result["measurement_details_sha256"] = hashlib.sha256(
+            args.measurements.read_bytes()).hexdigest()
+        if args.report:
+            args.report.write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
     print(json.dumps({k: v for k, v in result.items() if k != "sample_sha256"}, indent=2))
     print(f"Generated {args.output} from {len(measurements)} measured WAV files")
 
