@@ -588,7 +588,7 @@ private:
             const float frequency = float((h + 1) * f0 * ratio);
             const float closedT60 = damperT60(frequency);
             const float partialOpenT60 = std::clamp(
-                measured.partial[h].decayT20 * 1.5f, closedT60, 7.f);
+                measured.partial[h].decayT20 * 3.0f, closedT60, 7.f);
             partialDamperClosedStep[h] = float(
                 std::exp(-6.90775527898 / (double(closedT60) * sr)));
             partialDamperOpenStep[h] = float(
