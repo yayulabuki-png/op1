@@ -1,4 +1,5 @@
 #include <immintrin.h>
+#include "SimdKernels.h"
 
 extern "C" void fmvst_render_oscillator_bank_avx2(
     float* re, float* im,
