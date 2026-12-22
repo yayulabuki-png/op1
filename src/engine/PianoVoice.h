@@ -104,6 +104,7 @@ public:
         masterGain = measured.rms * measured.sustainGain * (1.f - 0.18f * softAmt);
         partialDamperState.fill(1.f);
         bodyDamperState = 1.f;
+        prepareDamperSteps();
         updateDamperSteps(0.f);
 
         for (int h = 0; h < PianoModel::partials(); ++h) {
@@ -423,8 +424,12 @@ private:
     std::array<float, kOsc> baseGain {}, gl {}, gr {}, splitCents {}, panScale {};
     std::array<float, PianoModel::partials()> partialDamperState {};
     std::array<float, PianoModel::partials()> partialDamperStep {};
+    std::array<float, PianoModel::partials()> partialDamperClosedStep {};
+    std::array<float, PianoModel::partials()> partialDamperOpenStep {};
     float bodyDamperState = 1.f;
     float bodyDamperStep = 1.f;
+    float bodyDamperClosedStep = 1.f;
+    float bodyDamperOpenStep = 1.f;
     float sustainAmount = 0.f;
     std::array<int, kOsc> partialIndex {};
     std::array<float, kBody> bre {}, bim {}, bcr {}, bci {}, bodyLeft {}, bodyRight {};
@@ -531,21 +536,32 @@ private:
         updateDamperSteps(sustainAmount);
     }
 
-    void updateDamperSteps(float pedalAmount) {
-        const float lift = std::clamp(pedalAmount, 0.f, 1.f);
+    void prepareDamperSteps() {
         const float openT60 = std::clamp(
             PianoModel::sympatheticT60(note), 0.80f, 7.f);
-        const float bodyT60 = 0.80f + lift * (openT60 - 0.80f);
-        bodyDamperStep = float(std::exp(-6.90775527898 / (double(bodyT60) * sr)));
+        bodyDamperClosedStep = float(std::exp(-6.90775527898 / (0.80 * sr)));
+        bodyDamperOpenStep = float(
+            std::exp(-6.90775527898 / (double(openT60) * sr)));
         for (int h = 0; h < PianoModel::partials(); ++h) {
             const float ratio = PianoModel::partialRatio(measured, h, 0.16f);
             const float frequency = float((h + 1) * f0 * ratio);
             const float closedT60 = damperT60(frequency);
             const float partialOpenT60 = std::clamp(
                 openT60, closedT60, 7.f);
-            const float t60 = closedT60 + lift * (partialOpenT60 - closedT60);
-            partialDamperStep[h] = float(
-                std::exp(-6.90775527898 / (double(t60) * sr)));
+            partialDamperClosedStep[h] = float(
+                std::exp(-6.90775527898 / (double(closedT60) * sr)));
+            partialDamperOpenStep[h] = float(
+                std::exp(-6.90775527898 / (double(partialOpenT60) * sr)));
+        }
+    }
+
+    void updateDamperSteps(float pedalAmount) {
+        const float lift = std::clamp(pedalAmount, 0.f, 1.f);
+        bodyDamperStep = bodyDamperClosedStep +
+                         lift * (bodyDamperOpenStep - bodyDamperClosedStep);
+        for (int h = 0; h < PianoModel::partials(); ++h) {
+            partialDamperStep[h] = partialDamperClosedStep[h] +
+                lift * (partialDamperOpenStep[h] - partialDamperClosedStep[h]);
         }
     }
 
