@@ -39,7 +39,6 @@ public:
         fadeStep = 0.f;
         masterGain = 0.f;
         softAmt = 0.f;
-        dampStartSeconds = 0.0;
         glide = glideCurrent = glideStart = glideTarget = 1.0;
         glideTime = glideAge = 0.0;
         for (auto& z : band)
@@ -101,8 +100,14 @@ public:
         // Restore that absolute RMS here so the additive sustain joins the raw
         // PCM24 attack at the same gain instead of jumping at the crossfade.
         masterGain = measured.rms * measured.sustainGain * (1.f - 0.18f * softAmt);
-        for (int h = 0; h < PianoModel::partials(); ++h)
-            partialDamperT60[h] = damperT60(float((h + 1) * f0));
+        bodyDamperState = 1.f;
+        bodyDamperStep = float(std::exp(-6.90775527898 / (0.80 * sr)));
+        for (int h = 0; h < PianoModel::partials(); ++h) {
+            const float t60 = damperT60(float((h + 1) * f0));
+            partialDamperState[h] = 1.f;
+            partialDamperStep[h] = float(
+                std::exp(-6.90775527898 / (double(t60) * sr)));
+        }
 
         for (int h = 0; h < PianoModel::partials(); ++h) {
             const auto& p = measured.partial[h];
@@ -170,7 +175,6 @@ public:
 
         fade = 1.f;
         fadeStep = 0.f;
-        dampStartSeconds = 0.0;
         damping = false;
         glide = glideCurrent = glideStart = glideTarget = 1.0;
         glideTime = glideAge = 0.0;
@@ -228,6 +232,9 @@ public:
         float noiseEnvelope[PianoModel::noiseBands()][kChunk] {};
         float noisePanEnvelope[PianoModel::noiseBands()][kChunk] {};
         float noteEnvelope[kChunk] {};
+        float bodyDamperCurve[kChunk] {};
+        std::array<float, PianoModel::partials()> partialDamper = partialDamperState;
+        float bodyDamper = bodyDamperState;
         int envelopeSegment = 0;
         int partialSegment = 0;
         for (int k = 0; k < n; ++k) {
@@ -241,33 +248,35 @@ public:
             const float commonEnvelope = interpolateCurve(
                 measured.envelope, envelopeSegment, envelopeFraction);
             const float killGain = dying ? std::max(0.f, fade - fadeStep * k) : 1.f;
-            const float elapsedRelease = damping
-                ? std::max(0.f, seconds - float(dampStartSeconds)) : 0.f;
-            const float bodyDamper = damping
-                ? std::exp(-6.90775527898f * elapsedRelease / 0.80f) : 1.f;
+            const float damperGain = damping ? bodyDamper : 1.f;
+            bodyDamperCurve[k] = damperGain;
             const float sampleBlend = attackFrames > 0 ? attackSampleBlend(seconds) : 0.f;
             const float additiveBlend = 1.f - sampleBlend;
-            noteEnvelope[k] = commonEnvelope * killGain * bodyDamper * additiveBlend;
+            noteEnvelope[k] = commonEnvelope * killGain * damperGain * additiveBlend;
             for (int h = 0; h < PianoModel::partials(); ++h) {
-                float damperGain = 1.f;
-                if (damping) {
-                    const float elapsed = std::max(0.f, seconds - float(dampStartSeconds));
-                    damperGain = std::exp(-6.90775527898f * elapsed / partialDamperT60[h]);
-                }
                 const float partial = interpolateCurve(
                     measured.partial[h].amplitude, partialSegment, partialFraction);
+                const float partialRelease = damping ? partialDamper[h] : 1.f;
                 partialEnvelope[h][k] = commonEnvelope * partial * masterGain
-                                      * damperGain * killGain * additiveBlend;
+                                      * partialRelease * killGain * additiveBlend;
+                if (damping)
+                    partialDamper[h] *= partialDamperStep[h];
             }
             for (int b = 0; b < PianoModel::noiseBands(); ++b) {
                 const float residual = interpolateCurve(
                     measured.noise[b], partialSegment, partialFraction);
                 noiseEnvelope[b][k] = commonEnvelope * residual * masterGain
-                                    * noiseTrim(b) * killGain * bodyDamper * additiveBlend;
+                                    * noiseTrim(b) * killGain * damperGain * additiveBlend;
                 noisePanEnvelope[b][k] = std::clamp(
                     interpolateCurve(measured.noisePan[b], partialSegment, partialFraction),
                     -0.85f, 0.85f);
             }
+            if (damping)
+                bodyDamper *= bodyDamperStep;
+        }
+        if (damping) {
+            partialDamperState = partialDamper;
+            bodyDamperState = bodyDamper;
         }
 
         float accum[2][kChunk][4] = {};
@@ -362,10 +371,7 @@ public:
                             : 0.f);
                     const float sampleL = sampleL0 + (sampleL1 - sampleL0) * fraction;
                     const float sampleR = sampleR0 + (sampleR1 - sampleR0) * fraction;
-                    const float sampleDamper = damping
-                        ? std::exp(-6.90775527898f *
-                            std::max(0.f, seconds - float(dampStartSeconds)) / 0.80f)
-                        : 1.f;
+                    const float sampleDamper = bodyDamperCurve[k];
                     const float sampleBlend = attackSampleBlend(seconds);
                     l += sampleL * sampleDamper * sampleBlend * (1.f - 0.12f * softAmt);
                     r += sampleR * sampleDamper * sampleBlend * (1.f - 0.12f * softAmt);
@@ -406,7 +412,10 @@ private:
     int attackSourceFrames = 0;
     std::array<float, kOsc> re {}, im {}, cr {}, ci {}, omega {}, radius {};
     std::array<float, kOsc> baseGain {}, gl {}, gr {}, splitCents {}, panScale {};
-    std::array<float, PianoModel::partials()> partialDamperT60 {};
+    std::array<float, PianoModel::partials()> partialDamperState {};
+    std::array<float, PianoModel::partials()> partialDamperStep {};
+    float bodyDamperState = 1.f;
+    float bodyDamperStep = 1.f;
     std::array<int, kOsc> partialIndex {};
     std::array<float, kBody> bre {}, bim {}, bcr {}, bci {}, bodyLeft {}, bodyRight {};
     std::array<Band, PianoModel::noiseBands()> band {};
@@ -417,7 +426,6 @@ private:
     uint32_t rng = 1;
     float fade = 1.f, fadeStep = 0.f, masterGain = 0.f, softAmt = 0.f;
     bool damping = false;
-    double dampStartSeconds = 0.0;
     double glideCurrent = 1.0, glideStart = 1.0, glideTarget = 1.0;
 
     static void locateCurve(const float* times, int count, float seconds,
@@ -508,7 +516,8 @@ private:
         if (damping)
             return;
         damping = true;
-        dampStartSeconds = double(t) / sr;
+        partialDamperState.fill(1.f);
+        bodyDamperState = 1.f;
     }
 
     static void selectVelocityLayers(int velocity, int& lower, int& upper, float& blend) {
