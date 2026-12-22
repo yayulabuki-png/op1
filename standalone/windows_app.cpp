@@ -905,14 +905,14 @@ private:
 public:
     static bool runSelfTest() {
         CommandQueue queue;
-        PianoRenderer testRenderer(queue);
-        testRenderer.prepare(kAudioRate);
+        auto testRenderer = std::make_unique<PianoRenderer>(queue);
+        testRenderer->prepare(kAudioRate);
         queue.push({kNoteOn, 0, 60, 100, 0.0f});
 
         std::array<short, 256 * 2> pcm {};
         long peak = 0;
         for (int block = 0; block < 180; ++block) {
-            testRenderer.renderPcm16(pcm.data(), 256);
+            testRenderer->renderPcm16(pcm.data(), 256);
             for (short sample : pcm) {
                 peak = std::max(peak, std::labs(static_cast<long>(sample)));
             }
