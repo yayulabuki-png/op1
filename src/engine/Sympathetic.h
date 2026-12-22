@@ -33,6 +33,15 @@ public:
             const auto measuredNote = PianoModel::sample(note, 80);
             const float fundamentalExcitation = PianoModel::partialAmplitude(measuredNote, 0, 0.40f);
             coupling[i] = std::clamp(0.20f + 0.80f * fundamentalExcitation, 0.12f, 0.95f);
+            const double closedRadius = std::exp(-6.90775527898 / (0.075 * sr));
+            const double openT60 = std::clamp(
+                PianoModel::sympatheticT60(note) * scale, 0.45, 7.0);
+            const double openRadius = std::exp(-6.90775527898 / (openT60 * sr));
+            closedCr[i] = float(closedRadius * std::cos(om[i]));
+            closedCi[i] = float(closedRadius * std::sin(om[i]));
+            openCr[i] = float(openRadius * std::cos(om[i]));
+            openCi[i] = float(openRadius * std::sin(om[i]));
+            openDrive[i] = float((1.0 - openRadius) * 0.30 * coupling[i]);
             re[i] = im[i] = 0.f;
             lift[i] = 0.f;
             set(i, 0.f);
@@ -109,20 +118,16 @@ public:
 
 private:
     void set(int i, float damperLift) {
-        const int note = kLowest + i;
         const float liftAmount = std::clamp(damperLift, 0.f, 1.f);
-        const double measuredT60 = std::clamp(
-            PianoModel::sympatheticT60(note) * scale, 0.45, 7.0);
-        const double t60 = 0.075 + liftAmount * (measuredT60 - 0.075);
-        const double rad = std::exp(-6.90775527898 / (t60 * sr));
         lift[i] = liftAmount;
-        targetCr[i] = float(rad * std::cos(om[i]));
-        targetCi[i] = float(rad * std::sin(om[i]));
-        targetDrive[i] = float(liftAmount * (1.0 - rad) * 0.30 * coupling[i]);
+        targetCr[i] = closedCr[i] + liftAmount * (openCr[i] - closedCr[i]);
+        targetCi[i] = closedCi[i] + liftAmount * (openCi[i] - closedCi[i]);
+        targetDrive[i] = liftAmount * openDrive[i];
     }
 
     std::array<float, kStrings> re {}, im {}, cr {}, ci {}, drive {};
     std::array<float, kStrings> targetCr {}, targetCi {}, targetDrive {};
+    std::array<float, kStrings> closedCr {}, closedCi {}, openCr {}, openCi {}, openDrive {};
     std::array<float, kStrings> stepCr {}, stepCi {}, stepDrive {};
     std::array<float, kStrings> coupling {};
     std::array<double, kStrings> om {};
