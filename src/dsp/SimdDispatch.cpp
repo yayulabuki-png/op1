@@ -26,6 +26,9 @@ extern "C" void fmvst_render_body_modes_avx2(
 extern "C" void fmvst_process_noise_bands_avx2(
     fmvst::dsp::NoiseBandState*, int, int, const float*, const float*, int,
     float*, float*) noexcept;
+extern "C" void fmvst_render_partial_envelopes_avx2(
+    int, int, const float*, const float*, const float*, const float*,
+    const float*, float, bool, float*, const float*, float*, int) noexcept;
 #endif
 
 namespace fmvst::dsp {
@@ -107,6 +110,18 @@ bool validNoiseArgs(
     return bands && envelope && pan && outputLeft && outputRight &&
         bandCount >= 0 && bandStride >= bandCount &&
         frames >= 0 && frames <= kChunk;
+}
+
+bool validPartialEnvelopeArgs(
+    int partialCount, int frames,
+    const float* amplitudeBase, const float* amplitudeDelta,
+    const float* fraction, const float* commonEnvelope, const float* killGain,
+    const float* damperState, const float* damperStep,
+    const float* output, int outputStride) noexcept {
+    return partialCount >= 0 && frames >= 0 && frames <= kChunk &&
+        outputStride >= partialCount && amplitudeBase && amplitudeDelta &&
+        fraction && commonEnvelope && killGain && damperState && damperStep &&
+        output;
 }
 
 } // namespace
@@ -320,6 +335,44 @@ void processNoiseBands(
     processNoiseBandsScalar(
         bands, bandCount, frames, envelope, pan, bandStride,
         outputLeft, outputRight);
+}
+
+void renderPartialEnvelopeBank(
+    int partialCount, int frames,
+    const float* amplitudeBase, const float* amplitudeDelta,
+    const float* fraction, const float* commonEnvelope, const float* killGain,
+    float masterGain, bool damping,
+    float* damperState, const float* damperStep,
+    float* output, int outputStride) noexcept {
+    if (!validPartialEnvelopeArgs(
+            partialCount, frames, amplitudeBase, amplitudeDelta,
+            fraction, commonEnvelope, killGain, damperState, damperStep,
+            output, outputStride))
+        return;
+#if defined(FMVST_HAS_AVX2_OBJECT)
+    if (useAvx2Fma() && (partialCount % kKernelWidth) == 0) {
+        fmvst_render_partial_envelopes_avx2(
+            partialCount, frames, amplitudeBase, amplitudeDelta,
+            fraction, commonEnvelope, killGain, masterGain, damping,
+            damperState, damperStep, output, outputStride);
+        return;
+    }
+#endif
+    for (int partial = 0; partial < partialCount; ++partial) {
+        float release = damperState[partial];
+        for (int frame = 0; frame < frames; ++frame) {
+            const float amplitude = amplitudeBase[partial] +
+                amplitudeDelta[partial] * fraction[frame];
+            float value = commonEnvelope[frame] * amplitude * masterGain;
+            value *= damping ? release : 1.f;
+            value *= killGain[frame];
+            output[frame * outputStride + partial] = value;
+            if (damping)
+                release *= damperStep[partial];
+        }
+        if (damping)
+            damperState[partial] = release;
+    }
 }
 
 
