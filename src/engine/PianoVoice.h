@@ -4,6 +4,7 @@
 // excitation are rendered continuously at the host sample rate.
 #pragma once
 #include "DataInterface.h"
+#include "MetaPianoAttackBank.h"
 #include "PianoTone.h"
 #include "../dsp/Simd.h"
 #include <algorithm>
@@ -48,7 +49,8 @@ public:
     int oscillators() const { return used; }
 
     void start(int ch, int n, int velocity, const PianoTone& tone,
-               uint64_t stamp, float softPedal = 0.f) {
+               uint64_t stamp, float softPedal = 0.f,
+               const MetaPianoAttackBank* attackBank = nullptr) {
         n = std::clamp(n, 21, 108);
         velocity = std::clamp(velocity, 1, 127);
         channel = ch;
@@ -67,6 +69,28 @@ public:
         // The felt soft pedal makes a small layer shift and trims the excitation.
         const int effectiveVelocity = std::clamp(
             velocity - int(std::lround(8.f * softAmt)), 1, 127);
+
+        attackSamples[0] = attackSamples[1] = nullptr;
+        attackFrames = 0;
+        attackWeight[0] = 1.f;
+        attackWeight[1] = 0.f;
+        if (attackBank != nullptr && attackBank->valid()) {
+            int layer0 = 0, layer1 = 0;
+            float velocityBlend = 0.f;
+            selectVelocityLayers(effectiveVelocity, layer0, layer1, velocityBlend);
+            if (layer0 == layer1) {
+                attackWeight[0] = 1.f;
+                attackWeight[1] = 0.f;
+            } else {
+                attackWeight[0] = std::cos(velocityBlend * 1.57079632679f);
+                attackWeight[1] = std::sin(velocityBlend * 1.57079632679f);
+            }
+            attackSamples[0] = attackBank->sample(n, layer0 + 1);
+            attackSamples[1] = attackBank->sample(n, layer1 + 1);
+            attackFrames = attackSamples[0] != nullptr ? attackBank->frames() : 0;
+            if (layer0 != layer1 && attackSamples[1] == nullptr)
+                attackWeight[1] = 0.f;
+        }
         measured = PianoModel::sample(n, effectiveVelocity);
         f0 = 440.0 * std::pow(
             2.0, (n - 69) / 12.0 + measured.cents / 1200.0);
@@ -208,7 +232,9 @@ public:
                 ? std::max(0.f, seconds - float(dampStartSeconds)) : 0.f;
             const float bodyDamper = damping
                 ? std::exp(-6.90775527898f * elapsedRelease / 0.80f) : 1.f;
-            noteEnvelope[k] = commonEnvelope * killGain * bodyDamper;
+            const float sampleBlend = attackFrames > 0 ? attackSampleBlend(seconds) : 0.f;
+            const float additiveBlend = 1.f - sampleBlend;
+            noteEnvelope[k] = commonEnvelope * killGain * bodyDamper * additiveBlend;
             for (int h = 0; h < PianoModel::partials(); ++h) {
                 float damperGain = 1.f;
                 if (damping) {
@@ -218,13 +244,13 @@ public:
                 const float partial = interpolateCurve(
                     measured.partial[h].amplitude, partialSegment, partialFraction);
                 partialEnvelope[h][k] = commonEnvelope * partial * masterGain
-                                      * damperGain * killGain;
+                                      * damperGain * killGain * additiveBlend;
             }
             for (int b = 0; b < PianoModel::noiseBands(); ++b) {
                 const float residual = interpolateCurve(
                     measured.noise[b], partialSegment, partialFraction);
                 noiseEnvelope[b][k] = commonEnvelope * residual * masterGain
-                                    * noiseTrim(b) * killGain * bodyDamper;
+                                    * noiseTrim(b) * killGain * bodyDamper * additiveBlend;
             }
         }
 
@@ -284,6 +310,29 @@ public:
                 r += noise;
             }
 
+            const float seconds = float(double(t + k) / sr);
+            if (attackFrames > 0) {
+                const int frame = static_cast<int>(t + k);
+                if (frame >= 0 && frame < attackFrames) {
+                    const size_t base = size_t(frame) * 2u;
+                    const float sampleL =
+                        MetaPianoAttackBank::toFloat(attackSamples[0][base]) * attackWeight[0] +
+                        (attackSamples[1] != nullptr
+                            ? MetaPianoAttackBank::toFloat(attackSamples[1][base]) * attackWeight[1]
+                            : 0.f);
+                    const float sampleR =
+                        MetaPianoAttackBank::toFloat(attackSamples[0][base + 1]) * attackWeight[0] +
+                        (attackSamples[1] != nullptr
+                            ? MetaPianoAttackBank::toFloat(attackSamples[1][base + 1]) * attackWeight[1]
+                            : 0.f);
+                    const float sampleDamper = damping
+                        ? std::exp(-6.90775527898f *
+                            std::max(0.f, seconds - float(dampStartSeconds)) / 0.80f)
+                        : 1.f;
+                    l += sampleL * sampleDamper * (1.f - 0.12f * softAmt);
+                    r += sampleR * sampleDamper * (1.f - 0.12f * softAmt);
+                }
+            }
             if (dying)
                 fade = std::max(0.f, fade - fadeStep);
             l *= fade;
@@ -313,6 +362,9 @@ private:
     };
 
     PianoModel::Interp measured {};
+    const int32_t* attackSamples[2] {nullptr, nullptr};
+    float attackWeight[2] {1.f, 0.f};
+    int attackFrames = 0;
     std::array<float, kOsc> re {}, im {}, cr {}, ci {}, omega {}, radius {};
     std::array<float, kOsc> baseGain {}, gl {}, gr {}, splitCents {}, panScale {};
     std::array<float, PianoModel::partials()> partialDamperT60 {};
@@ -418,6 +470,34 @@ private:
             return;
         damping = true;
         dampStartSeconds = double(t) / sr;
+    }
+
+    static void selectVelocityLayers(int velocity, int& lower, int& upper, float& blend) {
+        const int value = std::clamp(velocity, 1, 127);
+        blend = 0.f;
+        if (value < 24) {
+            lower = upper = 0;
+        } else if (value < 40) {
+            lower = 0; upper = 1; blend = (value - 24) / 16.f;
+        } else if (value < 56) {
+            lower = upper = 1;
+        } else if (value < 72) {
+            lower = 1; upper = 2; blend = (value - 56) / 16.f;
+        } else if (value < 88) {
+            lower = upper = 2;
+        } else if (value < 104) {
+            lower = 2; upper = 3; blend = (value - 88) / 16.f;
+        } else {
+            lower = upper = 3;
+        }
+    }
+
+    static float attackSampleBlend(float seconds) {
+        if (seconds <= 0.26f)
+            return 1.f;
+        const float x = std::clamp((seconds - 0.26f) / 0.14f, 0.f, 1.f);
+        const float smooth = x * x * (3.f - 2.f * x);
+        return 1.f - smooth;
     }
 
     static float damperT60(float frequency) {
