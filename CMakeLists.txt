@@ -156,6 +156,7 @@ if(BUILD_TESTING)
   target_compile_features(fmvst_simd_fallback PUBLIC cxx_std_17)
   add_executable(piano_simd_fallback_tests tests/simd_smoke.cpp)
   target_include_directories(piano_simd_fallback_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+  target_compile_definitions(piano_simd_fallback_tests PRIVATE FMVST_EXPECT_SIMD_FALLBACK=1)
   target_link_libraries(piano_simd_fallback_tests PRIVATE fmvst_simd_fallback)
   add_test(NAME piano_simd_fallback_smoke COMMAND piano_simd_fallback_tests)
 
