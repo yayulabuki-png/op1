@@ -32,9 +32,9 @@ jobs:
       - name: Run standalone renderer self-test
         shell: pwsh
         run: |
-          & 'build/Release/fmvst_standalone.exe' --self-test
-          if ($LASTEXITCODE -ne 0) {
-            throw "Standalone renderer self-test failed with exit code $LASTEXITCODE."
+          $testProcess = Start-Process -FilePath 'build/Release/fmvst_standalone.exe' -ArgumentList '--self-test' -Wait -PassThru -NoNewWindow
+          if ($testProcess.ExitCode -ne 0) {
+            throw "Standalone renderer self-test failed with exit code $($testProcess.ExitCode)."
           }
 
       - name: Package standalone Windows app
