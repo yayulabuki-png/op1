@@ -91,7 +91,7 @@ public:
             const float spread = std::clamp(
                 0.5f * p.beatCents + 0.65f * softAmt,
                 0.06f, h < 8 ? 3.6f : 1.8f);
-            const float phase = 0.35f * random();
+            const float phase = p.phase;
             const float timbreGain = partialGain(frequency, tone);
 
             // The three close components are a compact unison approximation.
@@ -100,10 +100,10 @@ public:
             add(frequency * std::exp2(-0.62f * spread / 1200.f),
                 0.58f * timbreGain, h, -0.45f * spread, 1.0f, phase);
             add(frequency * std::exp2(0.22f * spread / 1200.f),
-                0.29f * timbreGain, h, 0.18f * spread, 0.75f, phase + 0.17f);
+                0.29f * timbreGain, h, 0.18f * spread, 0.75f, phase + 0.025f);
             add(frequency * std::exp2(0.92f * spread / 1200.f),
                 0.13f * timbreGain, h, 0.78f * spread, -0.55f,
-                phase + 0.31f + 0.2f * random());
+                phase - 0.035f);
         }
 
         used = (count + 3) & ~3;
