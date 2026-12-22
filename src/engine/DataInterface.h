@@ -265,15 +265,15 @@ struct PianoModel {
     }
 
     static float pitchCents(int note) {
-        return sample(note, 80).cents;
+        return lookup(note, 80).cents;
     }
 
     static float inharmonicity(int note) {
-        return sample(note, 80).inharmonicity;
+        return lookup(note, 80).inharmonicity;
     }
 
     static float decayT20(int note) {
-        return sample(note, 80).decayT20;
+        return lookup(note, 80).decayT20;
     }
 
     static float sympatheticT60(int note) {
