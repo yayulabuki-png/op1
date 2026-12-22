@@ -4,6 +4,8 @@ project(FmvstPiano VERSION 1.0.0 LANGUAGES CXX)
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
+option(FMVST_BUILD_STANDALONE "Build the native Windows standalone piano app" ON)
+
 find_package(Python3 3.8 REQUIRED COMPONENTS Interpreter)
 set(FMVST_GENERATED_DATA_DIR "${CMAKE_CURRENT_BINARY_DIR}/generated-data")
 file(MAKE_DIRECTORY "${FMVST_GENERATED_DATA_DIR}")
@@ -26,13 +28,66 @@ if(NOT EXISTS "${FMVST_META_PIANO_HEADER}")
   endif()
 endif()
 
+add_library(fmvst_simd STATIC
+  "${CMAKE_CURRENT_SOURCE_DIR}/src/dsp/SimdDispatch.cpp"
+)
+target_compile_features(fmvst_simd PUBLIC cxx_std_17)
+
+set(FMVST_X86_TARGET OFF)
+if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64|i[3-6]86)$" OR
+   MSVC_CXX_ARCHITECTURE_ID MATCHES "^(X64|X86)$")
+  set(FMVST_X86_TARGET ON)
+endif()
+
+if(FMVST_X86_TARGET)
+  target_sources(fmvst_simd PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/dsp/SimdAVX2.cpp"
+  )
+  target_compile_definitions(fmvst_simd PRIVATE FMVST_HAS_AVX2_OBJECT=1)
+  if(MSVC)
+    set_source_files_properties(
+      src/dsp/SimdAVX2.cpp
+      PROPERTIES COMPILE_OPTIONS "/O2;/arch:AVX2;/fp:fast"
+    )
+    target_compile_options(fmvst_simd PRIVATE /O2)
+  else()
+    set_source_files_properties(
+      src/dsp/SimdAVX2.cpp
+      PROPERTIES COMPILE_OPTIONS "-O3;-mavx2;-mfma"
+    )
+    target_compile_options(fmvst_simd PRIVATE -O3)
+  endif()
+endif()
+
+# The VST3/demo use the default dynamic MSVC CRT. The standalone deliberately
+# keeps its self-contained static CRT, so it links an identically optimized
+# SIMD library built with the matching runtime.
+set(FMVST_STANDALONE_SIMD_TARGET fmvst_simd)
+if(WIN32 AND MSVC AND FMVST_BUILD_STANDALONE)
+  add_library(fmvst_simd_standalone STATIC
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/dsp/SimdDispatch.cpp"
+  )
+  target_compile_features(fmvst_simd_standalone PUBLIC cxx_std_17)
+  target_compile_options(fmvst_simd_standalone PRIVATE /O2)
+  if(FMVST_X86_TARGET)
+    target_sources(fmvst_simd_standalone PRIVATE
+      "${CMAKE_CURRENT_SOURCE_DIR}/src/dsp/SimdAVX2.cpp"
+    )
+    target_compile_definitions(fmvst_simd_standalone PRIVATE FMVST_HAS_AVX2_OBJECT=1)
+  endif()
+  set_property(TARGET fmvst_simd_standalone PROPERTY
+    MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>"
+  )
+  set(FMVST_STANDALONE_SIMD_TARGET fmvst_simd_standalone)
+endif()
+
 add_executable(piano_demo demo.cpp)
+target_link_libraries(piano_demo PRIVATE fmvst_simd)
 target_include_directories(piano_demo PRIVATE
   "${CMAKE_CURRENT_SOURCE_DIR}"
   "${FMVST_GENERATED_DATA_DIR}"
 )
 
-option(FMVST_BUILD_STANDALONE "Build the native Windows standalone piano app" ON)
 if(WIN32 AND FMVST_BUILD_STANDALONE)
   add_executable(fmvst_standalone WIN32 standalone/windows_app.cpp)
   target_include_directories(fmvst_standalone PRIVATE
@@ -43,7 +98,7 @@ if(WIN32 AND FMVST_BUILD_STANDALONE)
   target_compile_definitions(fmvst_standalone PRIVATE
     UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN
   )
-  target_link_libraries(fmvst_standalone PRIVATE winmm comctl32 user32 gdi32)
+  target_link_libraries(fmvst_standalone PRIVATE winmm comctl32 user32 gdi32 ${FMVST_STANDALONE_SIMD_TARGET})
   if(MSVC)
     target_compile_options(fmvst_standalone PRIVATE /O2)
     set_property(TARGET fmvst_standalone PROPERTY
@@ -95,7 +150,7 @@ if(FMVST_BUILD_VST3)
   )
   target_compile_features(op1_piano PRIVATE cxx_std_17)
   target_compile_definitions(op1_piano PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
-  target_link_libraries(op1_piano PRIVATE sdk)
+  target_link_libraries(op1_piano PRIVATE sdk fmvst_simd)
   if(MSVC)
     target_compile_options(op1_piano PRIVATE /O2)
   endif()
@@ -108,5 +163,31 @@ if(BUILD_TESTING)
     "${CMAKE_CURRENT_SOURCE_DIR}"
     "${FMVST_GENERATED_DATA_DIR}"
   )
+  target_link_libraries(piano_engine_tests PRIVATE fmvst_simd)
   add_test(NAME piano_engine_smoke COMMAND piano_engine_tests)
+
+  add_executable(piano_simd_tests tests/simd_smoke.cpp)
+  target_include_directories(piano_simd_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+  target_link_libraries(piano_simd_tests PRIVATE fmvst_simd)
+  add_test(NAME piano_simd_smoke COMMAND piano_simd_tests)
+
+  # Compile the same dispatcher without AVX2 objects to exercise the portable
+  # SSE2/NEON fallback even on CI hosts that support AVX2/FMA3.
+  add_library(fmvst_simd_fallback STATIC
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/dsp/SimdDispatch.cpp"
+  )
+  target_compile_features(fmvst_simd_fallback PUBLIC cxx_std_17)
+  add_executable(piano_simd_fallback_tests tests/simd_smoke.cpp)
+  target_include_directories(piano_simd_fallback_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+  target_compile_definitions(piano_simd_fallback_tests PRIVATE FMVST_EXPECT_SIMD_FALLBACK=1)
+  target_link_libraries(piano_simd_fallback_tests PRIVATE fmvst_simd_fallback)
+  add_test(NAME piano_simd_fallback_smoke COMMAND piano_simd_fallback_tests)
+
+  add_executable(piano_engine_fallback_tests tests/engine_smoke.cpp)
+  target_include_directories(piano_engine_fallback_tests PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}"
+    "${FMVST_GENERATED_DATA_DIR}"
+  )
+  target_link_libraries(piano_engine_fallback_tests PRIVATE fmvst_simd_fallback)
+  add_test(NAME piano_engine_fallback COMMAND piano_engine_fallback_tests)
 endif()

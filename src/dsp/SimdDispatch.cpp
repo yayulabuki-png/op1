@@ -1,0 +1,253 @@
+#include "SimdKernels.h"
+
+#include <algorithm>
+#include <cstdint>
+
+#if defined(_MSC_VER)
+ #include <intrin.h>
+#endif
+
+#if defined(FMVST_HAS_AVX2_OBJECT)
+extern "C" void fmvst_render_oscillator_bank_avx2(
+    float*, float*, const float*, const float*, const float*, const float*,
+    const float*, const int*, const float*, int, int, int,
+    float*, float*, int) noexcept;
+
+extern "C" void fmvst_process_sympathetic_bank_avx2(
+    const float*, int, int, float*, float*, const float*, const float*,
+    const float*, const float*, const float*, const float*,
+    float*, float*, int) noexcept;
+
+extern "C" void fmvst_render_body_modes_avx2(
+    int, int, float*, float*, const float*, const float*,
+    const float*, const float*, const float*, float*, float*, int) noexcept;
+#endif
+
+namespace fmvst::dsp {
+namespace {
+
+bool detectAvx2Fma() noexcept {
+#if !defined(FMVST_HAS_AVX2_OBJECT)
+    return false;
+#elif defined(_MSC_VER) && (defined(_M_X64) || defined(_M_IX86))
+    int info[4] = {};
+    __cpuid(info, 0);
+    if (info[0] < 7)
+        return false;
+    __cpuid(info, 1);
+    constexpr int kFma = 1 << 12;
+    constexpr int kOsxsave = 1 << 27;
+    constexpr int kAvx = 1 << 28;
+    if ((info[2] & (kFma | kOsxsave | kAvx)) != (kFma | kOsxsave | kAvx))
+        return false;
+    // The OS must preserve both XMM and YMM state before AVX code is safe.
+    if ((_xgetbv(0) & 0x6) != 0x6)
+        return false;
+    __cpuidex(info, 7, 0);
+    return (info[1] & (1 << 5)) != 0; // AVX2
+#elif (defined(__GNUC__) || defined(__clang__)) && (defined(__x86_64__) || defined(__i386__))
+    __builtin_cpu_init();
+    return __builtin_cpu_supports("avx2") && __builtin_cpu_supports("fma");
+#else
+    return false;
+#endif
+}
+
+bool useAvx2Fma() noexcept {
+    static const bool enabled = detectAvx2Fma();
+    return enabled;
+}
+
+bool validOscillatorArgs(
+    const float* re, const float* im, const float* cr, const float* ci,
+    const float* gl, const float* gr, const float* baseGain,
+    const int* partialIndex, const float* partialEnvelope,
+    int partialStride, int oscillatorCount, int frames,
+    const float* accumLeft, const float* accumRight, int outputStride) noexcept {
+    return re && im && cr && ci && gl && gr && baseGain && partialIndex &&
+        partialEnvelope && accumLeft && accumRight && partialStride > 0 &&
+        outputStride >= kKernelWidth && oscillatorCount >= 0 &&
+        (oscillatorCount % kKernelWidth) == 0 &&
+        frames >= 0 && frames <= kChunk;
+}
+
+bool validResonatorArgs(
+    const float* input, int frames, int stringCount,
+    const float* re, const float* im, const float* cr, const float* ci,
+    const float* drive, const float* stepCr, const float* stepCi,
+    const float* stepDrive, const float* accumEven, const float* accumOdd,
+    int outputStride) noexcept {
+    return input && re && im && cr && ci && drive && stepCr && stepCi &&
+        stepDrive && accumEven && accumOdd && outputStride >= kResonatorAccumWidth &&
+        stringCount >= 0 && (stringCount % kKernelWidth) == 0 &&
+        frames >= 0 && frames <= kChunk;
+}
+
+bool validBodyModeArgs(
+    int modeCount, int frames,
+    const float* re, const float* im, const float* cr, const float* ci,
+    const float* panLeft, const float* panRight, const float* envelope,
+    const float* accumLeft, const float* accumRight, int outputStride) noexcept {
+    return modeCount >= 0 && (modeCount % kKernelWidth) == 0 &&
+        frames >= 0 && frames <= kChunk && re && im && cr && ci &&
+        panLeft && panRight && envelope && accumLeft && accumRight &&
+        outputStride >= kKernelWidth;
+}
+
+} // namespace
+
+const char* backendName() noexcept {
+    return useAvx2Fma() ? "AVX2 + FMA3" : "SSE2 / NEON 4-lane fallback";
+}
+
+bool avx2FmaActive() noexcept {
+    return useAvx2Fma();
+}
+
+void renderOscillatorBank(
+    float* re, float* im,
+    const float* cr, const float* ci,
+    const float* gl, const float* gr,
+    const float* baseGain, const int* partialIndex,
+    const float* partialEnvelope, int partialStride,
+    int oscillatorCount, int frames,
+    float* accumLeft, float* accumRight, int outputStride) noexcept {
+    if (!validOscillatorArgs(re, im, cr, ci, gl, gr, baseGain, partialIndex,
+                             partialEnvelope, partialStride, oscillatorCount,
+                             frames, accumLeft, accumRight, outputStride))
+        return;
+#if defined(FMVST_HAS_AVX2_OBJECT)
+    if (useAvx2Fma()) {
+        fmvst_render_oscillator_bank_avx2(
+            re, im, cr, ci, gl, gr, baseGain, partialIndex, partialEnvelope,
+            partialStride, oscillatorCount, frames, accumLeft, accumRight,
+            outputStride);
+        return;
+    }
+#endif
+    // Keep the pre-existing SSE2/NEON 4-lane path for older x86/ARM CPUs.
+    for (int oscillator = 0; oscillator < oscillatorCount; oscillator += kKernelWidth) {
+        for (int half = 0; half < 2; ++half) {
+            const int start = oscillator + half * 4;
+            F4 x = F4::load(re + start);
+            F4 y = F4::load(im + start);
+            const F4 c = F4::load(cr + start);
+            const F4 s = F4::load(ci + start);
+            const F4 panL = F4::load(gl + start);
+            const F4 panR = F4::load(gr + start);
+            for (int frame = 0; frame < frames; ++frame) {
+                float laneGain[4] {};
+                for (int lane = 0; lane < 4; ++lane) {
+                    const int index = start + lane;
+                    const int partial = partialIndex[index];
+                    laneGain[lane] = partial >= 0
+                        ? partialEnvelope[partial * partialStride + frame] * baseGain[index]
+                        : 0.f;
+                }
+                const F4 gain = F4::load(laneGain);
+                const F4 nextX = x * c - y * s;
+                y = x * s + y * c;
+                x = nextX;
+                float* outL = accumLeft + frame * outputStride + half * 4;
+                float* outR = accumRight + frame * outputStride + half * 4;
+                (F4::load(outL) + y * panL * gain).store(outL);
+                (F4::load(outR) + y * panR * gain).store(outR);
+            }
+            x.store(re + start);
+            y.store(im + start);
+        }
+    }
+}
+
+
+void renderBodyModes(
+    int modeCount, int frames,
+    float* re, float* im, const float* cr, const float* ci,
+    const float* panLeft, const float* panRight, const float* envelope,
+    float* accumLeft, float* accumRight, int outputStride) noexcept {
+    if (!validBodyModeArgs(modeCount, frames, re, im, cr, ci,
+                           panLeft, panRight, envelope, accumLeft,
+                           accumRight, outputStride))
+        return;
+#if defined(FMVST_HAS_AVX2_OBJECT)
+    if (useAvx2Fma()) {
+        fmvst_render_body_modes_avx2(
+            modeCount, frames, re, im, cr, ci, panLeft, panRight,
+            envelope, accumLeft, accumRight, outputStride);
+        return;
+    }
+#endif
+    for (int mode = 0; mode < modeCount; mode += kKernelWidth) {
+        for (int half = 0; half < 2; ++half) {
+            const int start = mode + half * 4;
+            F4 x = F4::load(re + start);
+            F4 y = F4::load(im + start);
+            const F4 c = F4::load(cr + start);
+            const F4 s = F4::load(ci + start);
+            const F4 leftPan = F4::load(panLeft + start);
+            const F4 rightPan = F4::load(panRight + start);
+            for (int frame = 0; frame < frames; ++frame) {
+                const F4 scaled = y * F4::set(envelope[frame]);
+                float* outLeft = accumLeft + frame * outputStride + half * 4;
+                float* outRight = accumRight + frame * outputStride + half * 4;
+                (F4::load(outLeft) + scaled * leftPan).store(outLeft);
+                (F4::load(outRight) + scaled * rightPan).store(outRight);
+                const F4 nextX = x * c - y * s;
+                y = x * s + y * c;
+                x = nextX;
+            }
+            x.store(re + start);
+            y.store(im + start);
+        }
+    }
+}
+
+void processSympatheticBank(
+    const float* input, int frames, int stringCount,
+    float* re, float* im,
+    const float* cr, const float* ci, const float* drive,
+    const float* stepCr, const float* stepCi, const float* stepDrive,
+    float* accumEven, float* accumOdd, int outputStride) noexcept {
+    if (!validResonatorArgs(input, frames, stringCount, re, im, cr, ci,
+                            drive, stepCr, stepCi, stepDrive, accumEven,
+                            accumOdd, outputStride))
+        return;
+#if defined(FMVST_HAS_AVX2_OBJECT)
+    if (useAvx2Fma()) {
+        fmvst_process_sympathetic_bank_avx2(
+            input, frames, stringCount, re, im, cr, ci, drive,
+            stepCr, stepCi, stepDrive, accumEven, accumOdd, outputStride);
+        return;
+    }
+#endif
+    for (int string = 0; string < stringCount; string += kKernelWidth) {
+        for (int half = 0; half < 2; ++half) {
+            const int start = string + half * 4;
+            float* output = half == 0 ? accumEven : accumOdd;
+            F4 x = F4::load(re + start);
+            F4 y = F4::load(im + start);
+            const F4 c0 = F4::load(cr + start);
+            const F4 s0 = F4::load(ci + start);
+            const F4 d0 = F4::load(drive + start);
+            const F4 dc = F4::load(stepCr + start);
+            const F4 ds = F4::load(stepCi + start);
+            const F4 dd = F4::load(stepDrive + start);
+            for (int frame = 0; frame < frames; ++frame) {
+                const F4 position = F4::set(float(frame + 1));
+                const F4 c = c0 + dc * position;
+                const F4 s = s0 + ds * position;
+                const F4 d = d0 + dd * position;
+                const F4 excitation = F4::set(input[frame]);
+                const F4 nextX = x * c - y * s + excitation * d;
+                y = x * s + y * c;
+                x = nextX;
+                float* out = output + frame * outputStride;
+                (F4::load(out) + y).store(out);
+            }
+            x.store(re + start);
+            y.store(im + start);
+        }
+    }
+}
+
+} // namespace fmvst::dsp

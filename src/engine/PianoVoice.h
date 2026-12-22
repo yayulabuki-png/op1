@@ -5,7 +5,7 @@
 #pragma once
 #include "DataInterface.h"
 #include "PianoTone.h"
-#include "../dsp/Simd.h"
+#include "../dsp/SimdKernels.h"
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -27,6 +27,7 @@ public:
     double detune = 1.0;
 
     void prepare(double rate) {
+        (void)dsp::avx2FmaActive(); // Resolve CPU dispatch before audio rendering.
         PianoModel::preload();
         sr = (std::isfinite(rate) && rate >= 8000.0 && rate <= 384000.0)
             ? rate : 48000.0;
@@ -149,7 +150,7 @@ public:
             }
         }
 
-        used = (count + 3) & ~3;
+        used = (count + 7) & ~7;
         for (int i = count; i < used; ++i) {
             clearOscillator(i);
         }
@@ -294,45 +295,28 @@ public:
             bodyDamperState = bodyDamper;
         }
 
-        float accum[2][kChunk][4] = {};
-        for (int i = 0; i < used; i += 4) {
-            F4 x = F4::load(&re[i]);
-            F4 y = F4::load(&im[i]);
-            const F4 c = F4::load(&cr[i]);
-            const F4 s = F4::load(&ci[i]);
-            const F4 l = F4::load(&gl[i]);
-            const F4 r = F4::load(&gr[i]);
-            for (int k = 0; k < n; ++k) {
-                float laneGain[4] {};
-                for (int lane = 0; lane < 4; ++lane) {
-                    const int oscillator = i + lane;
-                    const int partial = partialIndex[oscillator];
-                    laneGain[lane] = partial >= 0
-                        ? partialEnvelope[partial][k] * baseGain[oscillator] : 0.f;
-                }
-                const F4 gain = F4::load(laneGain);
-                const F4 nx = x * c - y * s;
-                y = x * s + y * c;
-                x = nx;
-                (F4::load(accum[0][k]) + y * l * gain).store(accum[0][k]);
-                (F4::load(accum[1][k]) + y * r * gain).store(accum[1][k]);
-            }
-            x.store(&re[i]);
-            y.store(&im[i]);
-        }
+        float accum[2][kChunk][dsp::kKernelWidth] = {};
+        dsp::renderOscillatorBank(
+            re.data(), im.data(), cr.data(), ci.data(), gl.data(), gr.data(),
+            baseGain.data(), partialIndex.data(), &partialEnvelope[0][0],
+            kChunk, used, n, &accum[0][0][0], &accum[1][0][0],
+            dsp::kKernelWidth);
+
+        float bodyAccum[2][kChunk][dsp::kKernelWidth] = {};
+        dsp::renderBodyModes(
+            kBody, n, bre.data(), bim.data(), bcr.data(), bci.data(),
+            bodyLeft.data(), bodyRight.data(), noteEnvelope,
+            &bodyAccum[0][0][0], &bodyAccum[1][0][0], dsp::kKernelWidth);
 
         float peak = 0.f;
         for (int k = 0; k < n; ++k) {
-            float l = accum[0][k][0] + accum[0][k][1] + accum[0][k][2] + accum[0][k][3];
-            float r = accum[1][k][0] + accum[1][k][1] + accum[1][k][2] + accum[1][k][3];
-
-            for (int m = 0; m < kBody; ++m) {
-                const float mode = bim[m] * noteEnvelope[k];
-                l += mode * bodyLeft[m];
-                r += mode * bodyRight[m];
-                const float nx = bre[m] * bcr[m] - bim[m] * bci[m];
-                bim[m] = bre[m] * bci[m] + bim[m] * bcr[m];
-                bre[m] = nx;
+            float l = 0.f;
+            float r = 0.f;
+            for (int lane = 0; lane < dsp::kKernelWidth; ++lane) {
+                l += accum[0][k][lane];
+                r += accum[1][k][lane];
+                l += bodyAccum[0][k][lane];
+                r += bodyAccum[1][k][lane];
             }
 
             for (int b = 0; b < PianoModel::noiseBands(); ++b) {
@@ -641,7 +625,7 @@ private:
         count = write;
         for (int i = count; i < used; ++i)
             clearOscillator(i);
-        used = (count + 3) & ~3;
+        used = (count + 7) & ~7;
     }
 };
 

@@ -3,7 +3,7 @@
 // open-string decay from measured Meta Piano key data.
 #pragma once
 #include "DataInterface.h"
-#include "../dsp/Simd.h"
+#include "../dsp/SimdKernels.h"
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -16,6 +16,7 @@ public:
     static constexpr int kLowest = 21;
 
     void prepare(double rate, double sustainScale = 1.0) {
+        (void)dsp::avx2FmaActive(); // Resolve CPU dispatch before audio rendering.
         sr = (std::isfinite(rate) && rate >= 8000.0 && rate <= 384000.0)
             ? rate : 48000.0;
         scale = (std::isfinite(sustainScale) && sustainScale > 0.0)
@@ -67,7 +68,7 @@ public:
             return;
         const float mix = std::isfinite(amount) ? std::clamp(amount, 0.f, 8.f) : 0.f;
         float input[kChunk] {};
-        float acc[2][kChunk][4] = {};
+        float acc[2][kChunk][dsp::kResonatorAccumWidth] = {};
         for (int k = 0; k < n; ++k)
             input[k] = 0.5f * (left[k] + right[k]);
 
@@ -79,38 +80,20 @@ public:
             stepDrive[i] = (targetDrive[i] - drive[i]) * inv;
         }
 
-        for (int i = 0; i < kStrings; i += 4) {
-            F4 x = F4::load(&re[i]);
-            F4 y = F4::load(&im[i]);
-            const F4 c0 = F4::load(&cr[i]);
-            const F4 s0 = F4::load(&ci[i]);
-            const F4 d0 = F4::load(&drive[i]);
-            const F4 dc = F4::load(&stepCr[i]);
-            const F4 ds = F4::load(&stepCi[i]);
-            const F4 dd = F4::load(&stepDrive[i]);
-            auto& out = acc[(i >> 2) & 1];
-            for (int k = 0; k < n; ++k) {
-                const F4 position = F4::set(float(k + 1));
-                const F4 c = c0 + dc * position;
-                const F4 s = s0 + ds * position;
-                const F4 d = d0 + dd * position;
-                const F4 nx = x * c - y * s + F4::set(input[k]) * d;
-                y = x * s + y * c;
-                x = nx;
-                (F4::load(out[k]) + y).store(out[k]);
-            }
-            x.store(&re[i]);
-            y.store(&im[i]);
-            for (int lane = 0; lane < 4; ++lane) {
-                const int index = i + lane;
-                cr[index] += stepCr[index] * float(n);
-                ci[index] += stepCi[index] * float(n);
-                drive[index] += stepDrive[index] * float(n);
-            }
+        dsp::processSympatheticBank(
+            input, n, kStrings, re.data(), im.data(), cr.data(), ci.data(),
+            drive.data(), stepCr.data(), stepCi.data(), stepDrive.data(),
+            &acc[0][0][0], &acc[1][0][0], dsp::kResonatorAccumWidth);
+        for (int i = 0; i < kStrings; ++i) {
+            cr[i] += stepCr[i] * float(n);
+            ci[i] += stepCi[i] * float(n);
+            drive[i] += stepDrive[i] * float(n);
         }
         for (int k = 0; k < n; ++k) {
-            const float a = acc[0][k][0] + acc[0][k][1] + acc[0][k][2] + acc[0][k][3];
-            const float b = acc[1][k][0] + acc[1][k][1] + acc[1][k][2] + acc[1][k][3];
+            const float a = acc[0][k][0] + acc[0][k][1] +
+                            acc[0][k][2] + acc[0][k][3];
+            const float b = acc[1][k][0] + acc[1][k][1] +
+                            acc[1][k][2] + acc[1][k][3];
             left[k] += (a + 0.30f * b) * mix;
             right[k] += (b + 0.30f * a) * mix;
         }
