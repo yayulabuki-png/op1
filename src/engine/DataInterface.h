@@ -145,7 +145,6 @@ struct PianoModel {
         for (int h = 0; h < partials(); ++h) {
             Partial& dst = out.partial[h];
             float validWeight = 0.f;
-            float validWeightPower = 0.f;
             float phaseSin = 0.f;
             float phaseCos = 0.f;
             for (int i = 0; i < 4; ++i) {
@@ -156,7 +155,6 @@ struct PianoModel {
                 if (curveEnergy <= 1e-10f)
                     continue;
                 validWeight += w[i];
-                validWeightPower += w[i] * w[i];
                 dst.beatCents += w[i] * source.beatCents;
                 phaseSin += w[i] * std::sin(source.phase);
                 phaseCos += w[i] * std::cos(source.phase);
@@ -167,14 +165,13 @@ struct PianoModel {
                     dst.stereo[point] += w[i] * source.stereo[point];
                 }
             }
-            if (validWeight > 1e-5f && validWeightPower > 1e-8f) {
+            if (validWeight > 1e-5f) {
                 const float inv = 1.f / validWeight;
-                const float invPower = 1.f / validWeightPower;
                 dst.beatCents *= inv;
                 dst.phase = std::atan2(phaseSin, phaseCos);
                 for (int point = 0; point < partialPoints(); ++point) {
                     dst.amplitude[point] = std::sqrt(
-                        std::max(0.f, dst.amplitude[point] * invPower));
+                        std::max(0.f, dst.amplitude[point] * invWeightPower));
                     dst.ratio[point] = std::clamp(dst.ratio[point] * inv, 0.90f, 1.10f);
                     dst.stereo[point] = std::clamp(dst.stereo[point] * inv, -0.85f, 0.85f);
                 }
