@@ -18,6 +18,36 @@ bool finiteBuffer(const float* values, int count) {
 
 int main() {
     using namespace fmvst;
+    check(PianoModel::keys() == 88, "Meta Piano data contains all 88 keys");
+    check(PianoModel::layers() == 4, "Meta Piano data contains four velocity layers");
+    check(PianoModel::partials() == 32, "Meta Piano data contains 32 measured partial slots");
+    for (int note = 21; note <= 108; ++note) {
+        for (int velocity : {1, 24, 32, 48, 64, 80, 96, 112, 127}) {
+            const auto sample = PianoModel::sample(note, velocity);
+            check(std::isfinite(sample.cents) && std::isfinite(sample.logB),
+                  "Meta Piano pitch and stiffness measurements are finite");
+            check(sample.attack >= 0.006f && sample.attack <= 0.12f,
+                  "Meta Piano measured attack is clamped to the supported range");
+            check(sample.releaseT20 > 0.f && std::isfinite(sample.releaseT20),
+                  "Meta Piano measured decay is finite");
+            bool hasPartial = false;
+            for (int h = 0; h < PianoModel::partials(); ++h) {
+                const auto& p = sample.partial[h];
+                check(std::isfinite(p.ratio) && std::isfinite(p.a1) &&
+                      std::isfinite(p.a2) && std::isfinite(p.t1) &&
+                      std::isfinite(p.t2) && std::isfinite(p.beat) &&
+                      std::isfinite(p.balance),
+                      "Meta Piano interpolated partials are finite");
+                hasPartial = hasPartial || (p.a1 + p.a2 > 1e-7f);
+            }
+            check(hasPartial, "every measured key/velocity pair has audible partial data");
+        }
+    }
+    for (int mode = 0; mode < PianoModel::bodyModes(); ++mode) {
+        check(PianoModel::bodyModeHz(mode) > 0.f &&
+              PianoModel::bodyModeTau(mode) > 0.f,
+              "Meta Piano soundboard modes have positive frequency and decay");
+    }
     for (int note = 0; note <= 127; ++note) {
         for (int velocity : {0, 1, 30, 62, 94, 126, 127, 200, -10}) {
             const auto sample = PianoModel::sample(note, velocity);
