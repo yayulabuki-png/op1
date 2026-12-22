@@ -1,7 +1,4 @@
 // Windows VST 3 instrument wrapper for the Fmvst piano engine.
-#define NOMINMAX
-#define WIN32_LEAN_AND_MEAN
-
 #include "public.sdk/source/vst/vstsinglecomponenteffect.h"
 #include "public.sdk/source/main/pluginfactory.h"
 #include "pluginterfaces/base/funknownimpl.h"
@@ -10,6 +7,7 @@
 #include "pluginterfaces/vst/ivsteditcontroller.h"
 #include "pluginterfaces/vst/ivstmidicontrollers.h"
 #include "base/source/fstreamer.h"
+#include "pluginterfaces/base/ustring.h"
 
 #include "src/engine/Piano.h"
 #include "src/dsp/Effects.h"
@@ -22,6 +20,8 @@
 namespace Steinberg {
 namespace Vst {
 namespace {
+
+using namespace fmvst;
 
 enum ParameterId : ParamID {
     kBrightnessId = 1001,
@@ -288,9 +288,9 @@ public:
     }
 
     OBJ_METHODS(FmvstPiano, SingleComponentEffect)
-    tresult PLUGIN_API queryInterface(const TUID iid, void** obj) SMTG_OVERRIDE {
+    tresult PLUGIN_API queryInterface(const TUID _iid, void** obj) SMTG_OVERRIDE {
         DEF_INTERFACE(IMidiMapping)
-        return SingleComponentEffect::queryInterface(iid, obj);
+        return SingleComponentEffect::queryInterface(_iid, obj);
     }
     REFCOUNT_METHODS(SingleComponentEffect)
 
