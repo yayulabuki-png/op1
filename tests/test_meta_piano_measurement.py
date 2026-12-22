@@ -12,6 +12,28 @@ assert SPEC is not None and SPEC.loader is not None
 SPEC.loader.exec_module(MEASUREMENT)
 
 
+class AdaptiveFftWindowTests(unittest.TestCase):
+    def test_bass_uses_longer_amplitude_window_than_treble(self):
+        bass_amplitude, bass_frequency = MEASUREMENT.partial_analysis_windows(27.5)
+        treble_amplitude, treble_frequency = MEASUREMENT.partial_analysis_windows(4186.0)
+        self.assertAlmostEqual(bass_amplitude, MEASUREMENT.TRACK_WINDOW_SECONDS)
+        self.assertAlmostEqual(treble_amplitude, MEASUREMENT.MIN_PARTIAL_WINDOW_SECONDS)
+        self.assertGreater(bass_frequency, treble_frequency)
+        self.assertLessEqual(treble_frequency, 0.55)
+
+    def test_short_treble_window_retains_a_valid_fft_profile(self):
+        sample_rate = 48000
+        duration = MEASUREMENT.MIN_PARTIAL_WINDOW_SECONDS
+        time = np.arange(int(sample_rate * duration)) / sample_rate
+        signal = np.sin(2.0 * np.pi * 2000.0 * time)
+        profile = MEASUREMENT.fft_profile(
+            signal, sample_rate, 0.5 * duration, duration)
+        self.assertIsNotNone(profile)
+        freqs, amplitude = profile[0], profile[1]
+        measured_peak = freqs[int(np.argmax(amplitude))]
+        self.assertAlmostEqual(measured_peak, 2000.0, delta=25.0)
+
+
 class PartialDecayFitTests(unittest.TestCase):
     def setUp(self):
         self.times = np.asarray(MEASUREMENT.PARTIAL_TIMES, dtype=np.float64)
