@@ -458,6 +458,8 @@ def analyze_wav(name: str, payload: bytes):
         "sample_rate": sr, "subtype": info.subtype, "channels": info.channels,
         "stable_fft_window_seconds": stable_window,
         "frequency_tracking_window_seconds": frequency_window,
+        "onset_seconds": onset_s,
+        "onset_frame": int(round(onset_s * sr)),
         "duration": len(mono) / float(sr), "sample_rms": sample_rms,
         "peak_dbfs": db(float(np.max(np.abs(audio)))),
         "pitch_cents": 1200.0 * math.log2(f0 / f0_expected),
@@ -705,13 +707,15 @@ def verify_checksums(zf: zipfile.ZipFile):
 
 
 def write_attack_bank(archive: Path, output: Path):
-    """Pack first 400 ms of every source WAV as interleaved stereo PCM24."""
+    """Pack 400 ms after the detected attack onset as stereo PCM24."""
     output.parent.mkdir(parents=True, exist_ok=True)
+    sample_count = len(EXPECTED_KEYS) * len(LAYERS)
     header = struct.pack(
-        "<4s7I", b"MTPA", 1, 48000, ATTACK_BANK_FRAMES,
+        "<4s7I", b"MTPA", 2, 48000, ATTACK_BANK_FRAMES,
         len(EXPECTED_KEYS), len(LAYERS), 2, 24,
     )
     digest = hashlib.sha256()
+    onset_offsets = []
     with zipfile.ZipFile(archive) as zf, output.open("wb") as stream:
         stream.write(header)
         digest.update(header)
@@ -719,15 +723,29 @@ def write_attack_bank(archive: Path, output: Path):
             [name for name in zf.namelist() if name.lower().endswith(".wav")],
             key=parse_filename,
         )
-        expected_count = len(EXPECTED_KEYS) * len(LAYERS)
-        if len(names) != expected_count:
-            raise ValueError(f"expected {expected_count} attack samples, got {len(names)}")
+        if len(names) != sample_count:
+            raise ValueError(f"expected {sample_count} attack samples, got {len(names)}")
+
+        pcm_blocks = []
         for name in names:
             payload = zf.read(name)
             with sf.SoundFile(io.BytesIO(payload), mode="r") as source:
                 if source.samplerate != 48000 or source.channels != 2 or source.subtype != "PCM_24":
                     raise ValueError(f"invalid attack sample format: {name}")
+                inspect_frames = min(int(source.frames), 2 * 48000)
+                inspection = source.read(inspect_frames, dtype="float32", always_2d=True)
+                mono = 0.5 * (inspection[:, 0].astype(np.float64) +
+                              inspection[:, 1].astype(np.float64))
+                env, env_step = frame_rms(mono, 48000)
+                onset_seconds = onset_from_envelope(env, env_step)
+                onset_frame = min(
+                    int(round(onset_seconds * 48000)),
+                    max(0, int(source.frames) - ATTACK_BANK_FRAMES),
+                )
+                source.seek(onset_frame)
                 audio = source.read(ATTACK_BANK_FRAMES, dtype="float32", always_2d=True)
+
+            onset_offsets.append(onset_frame)
             if len(audio) < ATTACK_BANK_FRAMES:
                 padded = np.zeros((ATTACK_BANK_FRAMES, 2), dtype=np.float32)
                 padded[:len(audio)] = audio
@@ -740,21 +758,33 @@ def write_attack_bank(archive: Path, output: Path):
             packed[..., 0] = unsigned & 0xFF
             packed[..., 1] = (unsigned >> 8) & 0xFF
             packed[..., 2] = (unsigned >> 16) & 0xFF
-            block = packed.tobytes(order="C")
+            pcm_blocks.append(packed.tobytes(order="C"))
+
+        onset_table = struct.pack("<" + "I" * sample_count, *onset_offsets)
+        stream.write(onset_table)
+        digest.update(onset_table)
+        for block in pcm_blocks:
             stream.write(block)
             digest.update(block)
-    expected_bytes = (len(header) + len(EXPECTED_KEYS) * len(LAYERS)
-                      * ATTACK_BANK_FRAMES * 2 * 3)
+
+    expected_bytes = (len(header) + sample_count * 4 +
+                      sample_count * ATTACK_BANK_FRAMES * 2 * 3)
     if output.stat().st_size != expected_bytes:
         raise IOError(
             f"attack bank size mismatch: {output.stat().st_size} != {expected_bytes}"
         )
     return {
         "path": output.name,
+        "schema_version": 2,
         "frames_per_sample": ATTACK_BANK_FRAMES,
         "duration_seconds": ATTACK_BANK_SECONDS,
-        "samples": len(EXPECTED_KEYS) * len(LAYERS),
+        "samples": sample_count,
         "format": "PCM_24_STEREO_48000",
+        "onset_offset_frames": {
+            "minimum": int(min(onset_offsets)),
+            "median": percentile(onset_offsets, 50),
+            "maximum": int(max(onset_offsets)),
+        },
         "bytes": output.stat().st_size,
         "sha256": digest.hexdigest(),
     }
@@ -866,6 +896,8 @@ def main():
                 "channels": item["channels"],
                 "stable_fft_window_seconds": item["stable_fft_window_seconds"],
                 "frequency_tracking_window_seconds": item["frequency_tracking_window_seconds"],
+                "onset_seconds": item["onset_seconds"],
+                "onset_frame": item["onset_frame"],
                 "duration_seconds": item["duration"],
                 "peak_dbfs": item["peak_dbfs"],
                 "sample_rms": item["sample_rms"],
