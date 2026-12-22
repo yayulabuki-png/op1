@@ -12,8 +12,8 @@ namespace fmvst {
 
 class Sympathetic {
 public:
-    static constexpr int kStrings = 72;
-    static constexpr int kLowest = 28;
+    static constexpr int kStrings = PianoModel::keys();
+    static constexpr int kLowest = 21;
 
     void prepare(double rate, double sustainScale = 1.0) {
         sr = (std::isfinite(rate) && rate >= 8000.0 && rate <= 384000.0)
