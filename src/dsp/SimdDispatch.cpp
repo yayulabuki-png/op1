@@ -31,6 +31,9 @@ bool detectAvx2Fma() noexcept {
     return false;
 #elif defined(_MSC_VER) && (defined(_M_X64) || defined(_M_IX86))
     int info[4] = {};
+    __cpuid(info, 0);
+    if (info[0] < 7)
+        return false;
     __cpuid(info, 1);
     constexpr int kFma = 1 << 12;
     constexpr int kOsxsave = 1 << 27;
