@@ -40,6 +40,8 @@ PARTIAL_TIMES = (
     0.520, 0.700, 0.920, 1.200, 1.550, 2.000, 2.600, 3.300,
     4.200, 5.300, 6.700, 8.400, 10.500, 13.000,
 )
+BODY_MEASURE_INDEX = 10
+BODY_MEASURE_TIME = PARTIAL_TIMES[BODY_MEASURE_INDEX]
 TRACK_WINDOW_SECONDS = 0.180
 FFT_SIZE = 16384
 BODY_FALLBACK = (52.0, 78.0, 105.0, 138.0, 180.0, 235.0, 305.0, 400.0, 520.0, 680.0)
@@ -354,7 +356,7 @@ def analyze_wav(name: str, payload: bytes):
             noise_tracks[band_index].append(
                 float(band_rms / max(sample_rms * envelope_at_time, 1e-12)))
 
-        if time_index == 5:
+        if time_index == BODY_MEASURE_INDEX:
             residual_stable = residual.astype(np.float32)
             residual_freqs = tf.astype(np.float32)
 
@@ -518,7 +520,7 @@ def create_header(measurements, output: Path, archive_name: str):
                 value = float(np.sqrt(np.sum(residual[mask] ** 2) /
                                       max(np.count_nonzero(mask), 1)))
                 envelope_at_mode_time = float(np.interp(
-                    1.05, ENVELOPE_TIMES, item["envelope"], left=0.0, right=0.0))
+                    BODY_MEASURE_TIME, ENVELOPE_TIMES, item["envelope"], left=0.0, right=0.0))
                 normalized_mode = value / max(item["sample_rms"] * envelope_at_mode_time, 1e-12)
                 body_amp.append(min(0.30, normalized_mode * 0.025))
             lines.append("    {")
