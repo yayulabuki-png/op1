@@ -85,10 +85,13 @@ private:
         const double measuredT60 = PianoModel::sympatheticT60(note);
         const double t60 = up ? std::clamp(measuredT60 * scale, 0.45, 7.0) : 0.075;
         const double rad = std::exp(-6.90775527898 / (t60 * sr));
+        const auto measuredNote = PianoModel::sample(note, 80);
+        const float fundamentalExcitation = PianoModel::partialAmplitude(measuredNote, 0, 0.40f);
+        const float coupling = std::clamp(0.20f + 0.80f * fundamentalExcitation, 0.12f, 0.95f);
         open[i] = up;
         cr[i] = float(rad * std::cos(om[i]));
         ci[i] = float(rad * std::sin(om[i]));
-        drive[i] = up ? float((1.0 - rad) * 0.24) : 0.f;
+        drive[i] = up ? float((1.0 - rad) * 0.30 * coupling) : 0.f;
     }
 
     std::array<float, kStrings> re {}, im {}, cr {}, ci {}, drive {};
