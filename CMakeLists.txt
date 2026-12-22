@@ -24,6 +24,26 @@ target_include_directories(piano_demo PRIVATE
   "${FMVST_GENERATED_DATA_DIR}"
 )
 
+option(FMVST_BUILD_STANDALONE "Build the native Windows standalone piano app" ON)
+if(WIN32 AND FMVST_BUILD_STANDALONE)
+  add_executable(fmvst_standalone WIN32 standalone/windows_app.cpp)
+  target_include_directories(fmvst_standalone PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}"
+    "${FMVST_GENERATED_DATA_DIR}"
+  )
+  target_compile_features(fmvst_standalone PRIVATE cxx_std_17)
+  target_compile_definitions(fmvst_standalone PRIVATE
+    UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN
+  )
+  target_link_libraries(fmvst_standalone PRIVATE winmm comctl32 user32 gdi32)
+  if(MSVC)
+    target_compile_options(fmvst_standalone PRIVATE /O2)
+    set_property(TARGET fmvst_standalone PROPERTY
+      MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>"
+    )
+  endif()
+endif()
+
 if(CMAKE_BUILD_TYPE STREQUAL "Release" OR NOT CMAKE_BUILD_TYPE)
   if(MSVC)
     target_compile_options(piano_demo PRIVATE /O2 /fp:fast)
