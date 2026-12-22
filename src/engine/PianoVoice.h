@@ -102,6 +102,40 @@ public:
         // Restore that absolute RMS here so the additive sustain joins the raw
         // PCM24 attack at the same gain instead of jumping at the crossfade.
         masterGain = measured.rms * measured.sustainGain * (1.f - 0.18f * softAmt);
+        {
+            double totalWidthEnergy = 0.0;
+            double sideWidthEnergy = 0.0;
+            constexpr float calibrationTime = 0.33f;
+            for (int h = 0; h < PianoModel::partials(); ++h) {
+                const double amplitude = PianoModel::partialAmplitude(
+                    measured, h, calibrationTime);
+                const double pan = PianoModel::partialStereo(
+                    measured, h, calibrationTime);
+                const double energy = amplitude * amplitude;
+                totalWidthEnergy += energy;
+                sideWidthEnergy += energy * pan * pan;
+            }
+            for (int bandIndex = 0; bandIndex < PianoModel::noiseBands(); ++bandIndex) {
+                const double amplitude = PianoModel::noiseAmplitude(
+                    measured, bandIndex, calibrationTime);
+                const double pan = PianoModel::noiseStereo(
+                    measured, bandIndex, calibrationTime);
+                const double energy = amplitude * amplitude;
+                totalWidthEnergy += energy;
+                sideWidthEnergy += energy * pan * pan;
+            }
+            for (int mode = 0; mode < PianoModel::bodyModes(); ++mode) {
+                const double energy = measured.bodyAmp[mode] * measured.bodyAmp[mode];
+                const double pan = measured.bodyPan[mode];
+                totalWidthEnergy += energy;
+                sideWidthEnergy += energy * pan * pan;
+            }
+            const float estimatedWidth = totalWidthEnergy > 1e-12
+                ? float(std::sqrt(sideWidthEnergy / totalWidthEnergy)) : 0.15f;
+            const float targetWidth = std::pow(10.f, measured.stereoWidthDb / 20.f);
+            stereoWidthCorrection = std::clamp(
+                targetWidth / std::max(estimatedWidth, 0.04f), 0.5f, 1.8f);
+        }
         partialDamperState.fill(1.f);
         bodyDamperState = 1.f;
         prepareDamperSteps();
@@ -347,6 +381,11 @@ public:
                 r += noise * (1.f + pan) * panNorm;
             }
 
+            const float additiveMid = 0.5f * (l + r);
+            const float additiveSide = 0.5f * (l - r) * stereoWidthCorrection;
+            l = additiveMid + additiveSide;
+            r = additiveMid - additiveSide;
+
             const float seconds = float(double(t + k) / sr);
             if (attackFrames > 0) {
                 const int frame = static_cast<int>(t + k);
@@ -431,6 +470,7 @@ private:
     float bodyDamperClosedStep = 1.f;
     float bodyDamperOpenStep = 1.f;
     float sustainAmount = 0.f;
+    float stereoWidthCorrection = 1.f;
     std::array<int, kOsc> partialIndex {};
     std::array<float, kBody> bre {}, bim {}, bcr {}, bci {}, bodyLeft {}, bodyRight {};
     std::array<Band, PianoModel::noiseBands()> band {};
