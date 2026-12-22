@@ -17,7 +17,6 @@
 #include <cstdint>
 #include <memory>
 #include <iterator>
-#include <filesystem>
 #include <string>
 #include <vector>
 
@@ -28,18 +27,6 @@ using namespace fmvst;
 constexpr wchar_t kWindowClass[] = L"FmvstPianoStandaloneWindow";
 constexpr wchar_t kWindowTitle[] = L"Fmvst Piano";
 
-std::filesystem::path attackBankPath() {
-    wchar_t executable[MAX_PATH * 4] {};
-    const DWORD length = GetModuleFileNameW(nullptr, executable,
-                                             static_cast<DWORD>(std::size(executable)));
-    if (length == 0 || length >= std::size(executable))
-        return {};
-    const auto directory = std::filesystem::path(executable).parent_path();
-    const auto packaged = directory / L"MetaPianoAttackBank.bin";
-    if (std::filesystem::exists(packaged))
-        return packaged;
-    return directory.parent_path() / L"generated-data" / L"MetaPianoAttackBank.bin";
-}
 
 constexpr int kAudioRate = 48000;
 constexpr int kAudioFrames = 512;
@@ -110,9 +97,8 @@ class PianoRenderer {
 public:
     explicit PianoRenderer(CommandQueue& queue) : commandQueue(queue) {}
 
-    void prepare(double sampleRate, const std::filesystem::path& samplePath = {}) {
+    void prepare(double sampleRate) {
         rate = sampleRate;
-        attackBank = MetaPianoAttackBank::loadShared(samplePath);
         for (auto& voice : voices)
             voice.prepare(rate);
         strings.prepare(rate, 1.7);
@@ -120,8 +106,6 @@ public:
         sustain.fill(0.f);
         softPedal.fill(0.0f);
     }
-
-    bool hasAttackBank() const { return attackBank && attackBank->valid(); }
 
     void renderPcm16(short* output, int frameCount) {
         if (output == nullptr || frameCount <= 0)
@@ -220,8 +204,7 @@ private:
         }
 
         selected->start(channel, note, std::clamp(velocity, 1, 127), tone,
-                        ++voiceStamp, softPedal[static_cast<size_t>(channel)],
-                        attackBank.get());
+                        ++voiceStamp, softPedal[static_cast<size_t>(channel)]);
         if (sustain[static_cast<size_t>(channel)] > 0.005f)
             selected->setSustainAmount(sustain[static_cast<size_t>(channel)]);
     }
@@ -275,7 +258,6 @@ private:
     }
 
     CommandQueue& commandQueue;
-    std::shared_ptr<const MetaPianoAttackBank> attackBank;
     std::array<PianoVoice, kVoiceCount> voices {};
     std::array<float, 16> sustain {};
     std::array<float, 16> softPedal {};
@@ -368,9 +350,7 @@ private:
         switch (message) {
             case WM_CREATE:
                 initializeUi();
-                renderer->prepare(kAudioRate, attackBankPath());
-                if (!renderer->hasAttackBank())
-                    setStatus(L"Meta Piano attack data missing. Reinstall the complete Standalone package.");
+                renderer->prepare(kAudioRate);
                 startAudio();
                 refreshMidiDevices();
                 SetTimer(hwnd, 1, 250, nullptr);
@@ -961,21 +941,18 @@ private:
 public:
     static bool runSelfTest() {
         const std::array<int, 3> sampleRates = {44100, 48000, 96000};
-        const auto bankPath = attackBankPath();
-
         for (const int sampleRate : sampleRates) {
             CommandQueue queue;
             auto testRenderer = std::make_unique<PianoRenderer>(queue);
-            testRenderer->prepare(sampleRate, bankPath);
-            if (!testRenderer->hasAttackBank())
-                return false;
+            testRenderer->prepare(sampleRate);
             queue.push({kNoteOn, 0, 60, 100, 0.0f});
 
             std::array<short, 256 * 2> pcm {};
             long peak = 0;
-            long crossfadePeak = 0;
-            long additiveTailPeak = 0;
-            const int totalFrames = static_cast<int>(sampleRate * 0.55);
+            long earlyPeak = 0;
+            long bodyPeak = 0;
+            long tailPeak = 0;
+            const int totalFrames = static_cast<int>(sampleRate * 0.75);
             int rendered = 0;
             while (rendered < totalFrames) {
                 const int frames = std::min<int>(256, totalFrames - rendered);
@@ -984,19 +961,20 @@ public:
                     const long value = std::labs(static_cast<long>(pcm[static_cast<size_t>(i)]));
                     peak = std::max(peak, value);
                     const double seconds = double(rendered + i / 2) / sampleRate;
+                    if (seconds < 0.08)
+                        earlyPeak = std::max(earlyPeak, value);
                     if (seconds >= 0.26 && seconds < 0.40)
-                        crossfadePeak = std::max(crossfadePeak, value);
-                    if (seconds >= 0.42 && seconds < 0.55)
-                        additiveTailPeak = std::max(additiveTailPeak, value);
+                        bodyPeak = std::max(bodyPeak, value);
+                    if (seconds >= 0.50 && seconds < 0.75)
+                        tailPeak = std::max(tailPeak, value);
                 }
                 rendered += frames;
             }
-            if (peak <= 10 || crossfadePeak <= 1 || additiveTailPeak <= 1)
+            if (peak <= 10 || earlyPeak <= 1 || bodyPeak <= 1 || tailPeak <= 1)
                 return false;
         }
         return true;
     }
-
 private:
     CommandQueue commands;
     std::unique_ptr<PianoRenderer> renderer;
