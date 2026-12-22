@@ -38,8 +38,8 @@ int main() {
             bool hasPartial = false;
             for (int h = 0; h < PianoModel::partials(); ++h) {
                 const auto& p = sample.partial[h];
-                check(std::isfinite(p.beatCents),
-                      "Meta Piano measured unison spread is finite");
+                check(std::isfinite(p.phase) && std::isfinite(p.beatCents),
+                      "Meta Piano measured partial phase and unison spread are finite");
                 for (int point = 0; point < PianoModel::partialPoints(); ++point) {
                     check(std::isfinite(p.amplitude[point]) &&
                           std::isfinite(p.ratio[point]) && std::isfinite(p.stereo[point]),
@@ -101,8 +101,8 @@ int main() {
             check(std::isfinite(sample.cents) && std::isfinite(sample.inharmonicity), "sample pitch parameters are finite");
             for (int h = 0; h < PianoModel::partials(); ++h) {
                 const auto& p = sample.partial[h];
-                check(std::isfinite(p.beatCents),
-                      "interpolated partial unison measurement is finite");
+                check(std::isfinite(p.phase) && std::isfinite(p.beatCents),
+                      "interpolated partial phase and unison measurement are finite");
                 for (int point = 0; point < PianoModel::partialPoints(); ++point)
                     check(std::isfinite(p.amplitude[point]) &&
                           std::isfinite(p.ratio[point]) && std::isfinite(p.stereo[point]),
