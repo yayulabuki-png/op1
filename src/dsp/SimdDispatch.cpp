@@ -171,7 +171,7 @@ void renderOscillatorBank(
                     const int index = start + lane;
                     const int partial = partialIndex[index];
                     laneGain[lane] = partial >= 0
-                        ? partialEnvelope[partial * partialStride + frame] * baseGain[index]
+                        ? partialEnvelope[frame * partialStride + partial] * baseGain[index]
                         : 0.f;
                 }
                 const F4 gain = F4::load(laneGain);
