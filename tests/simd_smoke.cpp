@@ -127,7 +127,7 @@ int main() {
                 expectedResonatorRe[index] =
                     x * c - y * s + input[frame] * d;
                 expectedResonatorIm[index] = x * s + y * c;
-                expected[lane == -1 ? frame : frame][lane] +=
+                expected[frame][lane] +=
                     expectedResonatorIm[index];
             }
         }
