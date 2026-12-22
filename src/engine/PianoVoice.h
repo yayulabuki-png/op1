@@ -395,32 +395,17 @@ public:
                         double(frame) * MetaPianoAttackBank::kSampleRate / sr;
                     const int sourceFrame = std::clamp(
                         static_cast<int>(sourcePosition), 0, attackSourceFrames - 1);
-                    const int nextFrame = std::min(sourceFrame + 1, attackSourceFrames - 1);
                     const float fraction = float(sourcePosition - sourceFrame);
-                    const size_t base0 = size_t(sourceFrame) * 2u;
-                    const size_t base1 = size_t(nextFrame) * 2u;
-                    const float sampleL0 =
-                        MetaPianoAttackBank::toFloat(attackSamples[0][base0]) * attackWeight[0] +
-                        (attackSamples[1] != nullptr
-                            ? MetaPianoAttackBank::toFloat(attackSamples[1][base0]) * attackWeight[1]
-                            : 0.f);
-                    const float sampleR0 =
-                        MetaPianoAttackBank::toFloat(attackSamples[0][base0 + 1]) * attackWeight[0] +
-                        (attackSamples[1] != nullptr
-                            ? MetaPianoAttackBank::toFloat(attackSamples[1][base0 + 1]) * attackWeight[1]
-                            : 0.f);
-                    const float sampleL1 =
-                        MetaPianoAttackBank::toFloat(attackSamples[0][base1]) * attackWeight[0] +
-                        (attackSamples[1] != nullptr
-                            ? MetaPianoAttackBank::toFloat(attackSamples[1][base1]) * attackWeight[1]
-                            : 0.f);
-                    const float sampleR1 =
-                        MetaPianoAttackBank::toFloat(attackSamples[0][base1 + 1]) * attackWeight[0] +
-                        (attackSamples[1] != nullptr
-                            ? MetaPianoAttackBank::toFloat(attackSamples[1][base1 + 1]) * attackWeight[1]
-                            : 0.f);
-                    const float sampleL = sampleL0 + (sampleL1 - sampleL0) * fraction;
-                    const float sampleR = sampleR0 + (sampleR1 - sampleR0) * fraction;
+                    const float sampleL =
+                        attackWeight[0] * interpolateAttackSample(
+                            attackSamples[0], sourceFrame, 0, fraction, attackSourceFrames) +
+                        attackWeight[1] * interpolateAttackSample(
+                            attackSamples[1], sourceFrame, 0, fraction, attackSourceFrames);
+                    const float sampleR =
+                        attackWeight[0] * interpolateAttackSample(
+                            attackSamples[0], sourceFrame, 1, fraction, attackSourceFrames) +
+                        attackWeight[1] * interpolateAttackSample(
+                            attackSamples[1], sourceFrame, 1, fraction, attackSourceFrames);
                     const float sampleDamper = bodyDamperCurve[k];
                     const float sampleBlend = attackSampleBlend(seconds);
                     l += sampleL * sampleDamper * sampleBlend * (1.f - 0.12f * softAmt);
@@ -632,6 +617,30 @@ private:
         const float x = std::clamp((seconds - 0.26f) / 0.14f, 0.f, 1.f);
         const float smooth = x * x * (3.f - 2.f * x);
         return 1.f - smooth;
+    }
+
+    static float interpolateAttackSample(const int32_t* source, int frame,
+                                         int channel, float fraction, int frameCount) {
+        if (source == nullptr || frameCount <= 0)
+            return 0.f;
+        const int i1 = std::clamp(frame, 0, frameCount - 1);
+        const int i0 = std::max(0, i1 - 1);
+        const int i2 = std::min(frameCount - 1, i1 + 1);
+        const int i3 = std::min(frameCount - 1, i1 + 2);
+        const auto read = [&](int index) {
+            return MetaPianoAttackBank::toFloat(
+                source[size_t(index) * 2u + size_t(channel)]);
+        };
+        const float p0 = read(i0);
+        const float p1 = read(i1);
+        const float p2 = read(i2);
+        const float p3 = read(i3);
+        const float t = std::clamp(fraction, 0.f, 1.f);
+        const float a = 2.f * p1;
+        const float b = -p0 + p2;
+        const float c = 2.f * p0 - 5.f * p1 + 4.f * p2 - p3;
+        const float d = -p0 + 3.f * p1 - 3.f * p2 + p3;
+        return 0.5f * (a + b * t + c * t * t + d * t * t * t);
     }
 
     static float damperT60(float frequency) {
