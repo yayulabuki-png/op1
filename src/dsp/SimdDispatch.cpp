@@ -71,7 +71,7 @@ bool validResonatorArgs(
     const float* stepDrive, const float* accumEven, const float* accumOdd,
     int outputStride) noexcept {
     return input && re && im && cr && ci && drive && stepCr && stepCi &&
-        stepDrive && accumEven && accumOdd && outputStride >= kKernelWidth &&
+        stepDrive && accumEven && accumOdd && outputStride >= kResonatorAccumWidth &&
         stringCount >= 0 && (stringCount % kKernelWidth) == 0 &&
         frames >= 0 && frames <= kChunk;
 }
@@ -160,10 +160,9 @@ void processSympatheticBank(
     }
 #endif
     for (int string = 0; string < stringCount; string += kKernelWidth) {
-        float* output = (((string / kKernelWidth) & 1) == 0)
-            ? accumEven : accumOdd;
         for (int half = 0; half < 2; ++half) {
             const int start = string + half * 4;
+            float* output = half == 0 ? accumEven : accumOdd;
             F4 x = F4::load(re + start);
             F4 y = F4::load(im + start);
             const F4 c0 = F4::load(cr + start);
@@ -181,13 +180,13 @@ void processSympatheticBank(
                 const F4 nextX = x * c - y * s + excitation * d;
                 y = x * s + y * c;
                 x = nextX;
-                float* out = output + frame * outputStride + half * 4;
+                float* out = output + frame * outputStride;
                 (F4::load(out) + y).store(out);
             }
             x.store(re + start);
             y.store(im + start);
         }
     }
-}
+}}
 
 } // namespace fmvst::dsp
