@@ -80,8 +80,15 @@ int main() {
     voice.start(0, 200, 90, tone, 4);
     check(voice.note == 108, "high notes clamp to the highest measured key");
 
-    voice.prepare(0.0);
+    voice.prepare(8000.0); // High noise bands must be disabled above Nyquist.
     voice.start(0, 60, 90, tone, 5);
+    float lowRateLeft[kChunk] = {}, lowRateRight[kChunk] = {};
+    voice.render(lowRateLeft, lowRateRight, kChunk);
+    check(finiteBuffer(lowRateLeft, kChunk) && finiteBuffer(lowRateRight, kChunk),
+          "low sample rates do not create invalid noise filters");
+
+    voice.prepare(0.0);
+    voice.start(0, 60, 90, tone, 6);
     float oversizedLeft[kChunk + 1] = {}, oversizedRight[kChunk + 1] = {};
     oversizedLeft[kChunk] = 123.f;
     voice.render(oversizedLeft, oversizedRight, kChunk + 1);
@@ -94,6 +101,9 @@ int main() {
     left[0] = right[0] = 0.25f;
     sympathetic.process(1.5f, left, right, kChunk);
     check(finiteBuffer(left, kChunk) && finiteBuffer(right, kChunk), "sympathetic output remains finite");
+    sympathetic.process(NAN, left, right, kChunk);
+    check(finiteBuffer(left, kChunk) && finiteBuffer(right, kChunk),
+          "non-finite resonance amounts are treated as zero");
 
     float untouchedLeft = 1.25f, untouchedRight = -0.75f;
     Chorus unpreparedChorus;

@@ -24,7 +24,7 @@ public:
     float level = 0;
 
     void prepare(double rate) {
-        sr = (std::isfinite(rate) && rate > 0.0) ? rate : 48000.0;
+        sr = (std::isfinite(rate) && rate >= 8000.0 && rate <= 384000.0) ? rate : 48000.0;
         active = held = sustained = dying = damping = false;
         age = 0; level = 0; t = 0;
         count = used = blocks = 0;
@@ -257,16 +257,21 @@ private:
     double tuned = 1;
 
     void setBand(int b, float rms) {
+        Band& z = band[b];
+        z = {};
         const double lo = PianoModel::noiseHz(b);
         const double hi = std::min<double>(PianoModel::noiseHz(b + 1), sr * 0.45);
-        const double fc = std::sqrt(lo * hi), q = fc / (hi - lo);
+        if (!std::isfinite(rms) || rms <= 0.f || !std::isfinite(hi) || hi <= lo)
+            return; // This band lies above Nyquist at the active sample rate.
+
+        const double fc = std::sqrt(lo * hi);
+        const double q = fc / (hi - lo);
+        if (!std::isfinite(fc) || !std::isfinite(q) || q <= 0.0) return;
         const double om = 6.283185307179586 * fc / sr;
         const double alpha = std::sin(om) / (2 * q), a0 = 1 + alpha;
-        Band& z = band[b];
         z.b0 = float(alpha / a0);
         z.a1 = float(-2 * std::cos(om) / a0);
         z.a2 = float((1 - alpha) / a0);
-        z.x1 = z.x2 = z.y1 = z.y2 = 0;
         const double tau = b < 3 ? 0.028 : b < 5 ? 0.011 : 0.004;
         const double window = std::sqrt(tau / 0.06 * (1 - std::exp(-0.06 / tau)));
         z.env = float(rms / (std::max(0.02, std::sqrt(2 * (hi - lo) / sr / 3.0)) * window));

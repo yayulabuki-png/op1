@@ -14,7 +14,7 @@ public:
     static constexpr int kLowest = 28;
 
     void prepare(double rate, double sustainScale = 1.7) {
-        sr = (std::isfinite(rate) && rate > 0.0) ? rate : 48000.0;
+        sr = (std::isfinite(rate) && rate >= 8000.0 && rate <= 384000.0) ? rate : 48000.0;
         scale = (std::isfinite(sustainScale) && sustainScale > 0.0)
             ? std::clamp(sustainScale, 0.1, 10.0) : 1.7;
         for (int i = 0; i < kStrings; ++i) {
@@ -36,6 +36,7 @@ public:
 
     void process(float amount, float* left, float* right, int n) {
         if (n <= 0 || n > kChunk || left == nullptr || right == nullptr) return;
+        const float mix = std::isfinite(amount) ? std::clamp(amount, 0.f, 8.f) : 0.f;
         float in[kChunk];
         float acc[2][kChunk][4] = {};
         for (int k = 0; k < n; ++k) in[k] = 0.5f * (left[k] + right[k]);
@@ -54,8 +55,8 @@ public:
         for (int k = 0; k < n; ++k) {
             const float a = acc[0][k][0] + acc[0][k][1] + acc[0][k][2] + acc[0][k][3];
             const float b = acc[1][k][0] + acc[1][k][1] + acc[1][k][2] + acc[1][k][3];
-            left[k] += (a + 0.35f * b) * amount;
-            right[k] += (b + 0.35f * a) * amount;
+            left[k] += (a + 0.35f * b) * mix;
+            right[k] += (b + 0.35f * a) * mix;
         }
     }
 
