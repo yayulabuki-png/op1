@@ -30,7 +30,7 @@ public:
             // correction to the resonator's effective centre frequency.
             const double f = base * std::sqrt((1.0 + b) / (1.0 + 0.35 * b));
             om[i] = 6.283185307179586 * f / sr;
-            const auto measuredNote = PianoModel::sample(note, 80);
+            const auto measuredNote = PianoModel::lookup(note, 80);
             const float fundamentalExcitation = PianoModel::partialAmplitude(measuredNote, 0, 0.40f);
             coupling[i] = std::clamp(0.20f + 0.80f * fundamentalExcitation, 0.12f, 0.95f);
             const double closedRadius = std::exp(-6.90775527898 / (0.075 * sr));
