@@ -447,6 +447,19 @@ def analyze_wav(name: str, payload: bytes):
         detected_partial_count / max(searchable_partial_count, 1)
     )
 
+    # Match the additive partial RMS to the measured PCM waveform near the
+    # centre of the 260-400 ms sample-to-synthesis crossfade.
+    calibration_time = 0.33
+    partial_power = 0.0
+    for partial in partials:
+        if partial is not None:
+            level = float(np.interp(
+                calibration_time, PARTIAL_TIMES, partial["amplitude"],
+                left=0.0, right=0.0))
+            partial_power += level * level
+    partial_rms_fraction = math.sqrt(max(0.5 * partial_power, 1e-12))
+    sustain_gain = float(np.clip(1.0 / partial_rms_fraction, 0.5, 2.0))
+
     # Keep the spectral residual for shared modal-pole extraction.
     if residual_stable is None:
         residual_stable = np.zeros(FFT_SIZE // 2 + 1, dtype=np.float32)
@@ -475,6 +488,7 @@ def analyze_wav(name: str, payload: bytes):
         "partial_detected_count": detected_partial_count,
         "partial_searchable_count": searchable_partial_count,
         "partial_detection_ratio": partial_detection_ratio,
+        "sustain_gain": sustain_gain,
         "inharmonicity": inharmonicity, "attack": attack, "decay_t20": decay_t20,
         "envelope": envelope.tolist(), "partials": partials,
         "noise": [np.clip(np.asarray(track), 0.0, 8.0).tolist() for track in noise_tracks],
@@ -584,7 +598,7 @@ def create_header(measurements, output: Path, archive_name: str):
         "inline constexpr float kBodyTau[kBodyModes] = { " +
             ", ".join(fmt(v) for v in body_tau) + " };",
         "struct Partial { float phase, secondaryPhase, beatCents, unisonLevel; float amplitude[kPartialPoints]; float ratio[kPartialPoints]; float stereo[kPartialPoints]; };",
-        "struct Note { float cents, inharmonicity, attack, decayT20, rms, stereoCorr, stereoWidthDb; "
+        "struct Note { float cents, inharmonicity, attack, decayT20, rms, sustainGain, stereoCorr, stereoWidthDb; "
         "float envelope[kEnvelopePoints]; float noise[kNoiseBands][kPartialPoints]; "
         "float noisePan[kNoiseBands][kPartialPoints]; "
         "float bodyAmp[kBodyModes]; float bodyPan[kBodyModes]; Partial partial[kPartials]; };",
@@ -625,7 +639,7 @@ def create_header(measurements, output: Path, archive_name: str):
             lines.append("    {")
             scalar_fields = [
                 item["pitch_cents"], item["inharmonicity"], item["attack"],
-                item["decay_t20"], item["sample_rms"], item["stereo_corr"],
+                item["decay_t20"], item["sample_rms"], item["sustain_gain"], item["stereo_corr"],
                 item["stereo_width_db"],
             ]
             lines.append("      " + ", ".join(fmt(v) for v in scalar_fields) + ",")
@@ -919,6 +933,7 @@ def main():
                 "partial_detected_count": item["partial_detected_count"],
                 "partial_searchable_count": item["partial_searchable_count"],
                 "partial_detection_ratio": item["partial_detection_ratio"],
+                "sustain_gain": item["sustain_gain"],
                 "inharmonicity": item["inharmonicity"],
                 "attack_seconds": item["attack"],
                 "decay_t20_seconds": item["decay_t20"],
