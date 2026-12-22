@@ -932,22 +932,41 @@ private:
 
 public:
     static bool runSelfTest() {
-        CommandQueue queue;
-        auto testRenderer = std::make_unique<PianoRenderer>(queue);
-        testRenderer->prepare(kAudioRate, attackBankPath());
-        if (!testRenderer->hasAttackBank())
-            return false;
-        queue.push({kNoteOn, 0, 60, 100, 0.0f});
+        const std::array<int, 3> sampleRates = {44100, 48000, 96000};
+        const auto bankPath = attackBankPath();
 
-        std::array<short, 256 * 2> pcm {};
-        long peak = 0;
-        for (int block = 0; block < 180; ++block) {
-            testRenderer->renderPcm16(pcm.data(), 256);
-            for (short sample : pcm) {
-                peak = std::max(peak, std::labs(static_cast<long>(sample)));
+        for (const int sampleRate : sampleRates) {
+            CommandQueue queue;
+            auto testRenderer = std::make_unique<PianoRenderer>(queue);
+            testRenderer->prepare(sampleRate, bankPath);
+            if (!testRenderer->hasAttackBank())
+                return false;
+            queue.push({kNoteOn, 0, 60, 100, 0.0f});
+
+            std::array<short, 256 * 2> pcm {};
+            long peak = 0;
+            long crossfadePeak = 0;
+            long additiveTailPeak = 0;
+            const int totalFrames = static_cast<int>(sampleRate * 0.55);
+            int rendered = 0;
+            while (rendered < totalFrames) {
+                const int frames = std::min<int>(256, totalFrames - rendered);
+                testRenderer->renderPcm16(pcm.data(), frames);
+                for (int i = 0; i < frames * 2; ++i) {
+                    const long value = std::labs(static_cast<long>(pcm[static_cast<size_t>(i)]));
+                    peak = std::max(peak, value);
+                    const double seconds = double(rendered + i / 2) / sampleRate;
+                    if (seconds >= 0.26 && seconds < 0.40)
+                        crossfadePeak = std::max(crossfadePeak, value);
+                    if (seconds >= 0.42 && seconds < 0.55)
+                        additiveTailPeak = std::max(additiveTailPeak, value);
+                }
+                rendered += frames;
             }
+            if (peak <= 10 || crossfadePeak <= 1 || additiveTailPeak <= 1)
+                return false;
         }
-        return peak > 10;
+        return true;
     }
 
 private:
