@@ -166,6 +166,25 @@ def two_peak_spread(freqs, amplitude, centre, tolerance):
     return float(np.clip(split, -12.0, 12.0)), float(np.clip(ratio, 0.0, 0.9)), int(second)
 
 
+def partial_decay_fit_t20(times, relative_amplitude, note_envelope, fallback):
+    """Estimate a partial's natural decay T20 from its measured absolute trajectory."""
+    times = np.asarray(times, dtype=np.float64)
+    amplitude = np.maximum(np.asarray(relative_amplitude, dtype=np.float64), 0.0)
+    envelope = np.maximum(np.asarray(note_envelope, dtype=np.float64), 0.0)
+    absolute = amplitude * envelope
+    peak = float(np.max(absolute)) if len(absolute) else 0.0
+    mask = ((times >= 0.20) & (times <= 10.5) &
+            (absolute >= max(peak * 0.015, 1e-7)))
+    if np.count_nonzero(mask) < 4:
+        return float(fallback), int(np.count_nonzero(mask))
+    levels = 20.0 * np.log10(np.maximum(absolute[mask], 1e-12))
+    slope = float(np.polyfit(times[mask], levels, 1)[0])
+    if not math.isfinite(slope) or slope >= -0.05:
+        return float(fallback), int(np.count_nonzero(mask))
+    value = float(np.clip(-20.0 / slope, 0.15, 18.0))
+    return value, int(np.count_nonzero(mask))
+
+
 def decay_fit_t20(env: np.ndarray, step: float, peak_idx: int):
     times = (np.arange(len(env)) + 0.5) * step
     levels = 20.0 * np.log10(np.maximum(env, 1e-12))
@@ -441,6 +460,10 @@ def analyze_wav(name: str, payload: bytes):
         p["amplitude"] = np.clip(amplitudes, 0.0, 8.0).tolist()
         p["ratio"] = ratio_tracks[h]
         p["stereo"] = np.clip(np.asarray(stereo_tracks[h], dtype=np.float64), -0.85, 0.85).tolist()
+        partial_envelope = np.interp(
+            PARTIAL_TIMES, ENVELOPE_TIMES, envelope, left=0.0, right=0.0)
+        p["decay_t20"], p["decay_fit_points"] = partial_decay_fit_t20(
+            PARTIAL_TIMES, p["amplitude"], partial_envelope, decay_t20)
 
     detected_partial_count = sum(1 for partial in partials if partial is not None)
     searchable_partial_count = sum(
@@ -601,7 +624,7 @@ def create_header(measurements, output: Path, archive_name: str):
             ", ".join(fmt(v) for v in body_freqs) + " };",
         "inline constexpr float kBodyTau[kBodyModes] = { " +
             ", ".join(fmt(v) for v in body_tau) + " };",
-        "struct Partial { float phase, secondaryPhase, beatCents, unisonLevel; float amplitude[kPartialPoints]; float ratio[kPartialPoints]; float stereo[kPartialPoints]; };",
+        "struct Partial { float phase, secondaryPhase, beatCents, unisonLevel, decayT20; float amplitude[kPartialPoints]; float ratio[kPartialPoints]; float stereo[kPartialPoints]; };",
         "struct Note { float cents, inharmonicity, attack, decayT20, rms, sustainGain, stereoCorr, stereoWidthDb; "
         "float envelope[kEnvelopePoints]; float noise[kNoiseBands][kPartialPoints]; "
         "float noisePan[kNoiseBands][kPartialPoints]; "
@@ -662,7 +685,7 @@ def create_header(measurements, output: Path, archive_name: str):
             for partial in item["partials"]:
                 if partial is None:
                     lines.append(
-                        "        { 0.0f, 0.0f, 0.0f, 0.0f, { 0.0f }, { " +
+                        "        { 0.0f, 0.0f, 0.0f, 0.0f, 2.5f, { 0.0f }, { " +
                         ", ".join("1.0f" for _ in PARTIAL_TIMES) + " }, { 0.0f } },"
                     )
                 else:
@@ -670,7 +693,7 @@ def create_header(measurements, output: Path, archive_name: str):
                     ratios = [min(1.04, max(0.96, v)) for v in partial["ratio"]]
                     stereos = partial["stereo"]
                     lines.append(
-                        "        { " + fmt(partial["phase"]) + ", " + fmt(partial["secondary_phase"]) + ", " + fmt(partial["beat"]) + ", " + fmt(partial["unison_level"]) +
+                        "        { " + fmt(partial["phase"]) + ", " + fmt(partial["secondary_phase"]) + ", " + fmt(partial["beat"]) + ", " + fmt(partial["unison_level"]) + ", " + fmt(partial["decay_t20"]) +
                         ", { " + ", ".join(fmt(v) for v in amps) + " }, { " +
                         ", ".join(fmt(v) for v in ratios) + " }, { " +
                         ", ".join(fmt(v) for v in stereos) + " } },"
@@ -951,6 +974,10 @@ def main():
                 "stereo_width_db": item["stereo_width_db"],
                 "envelope_rms_relative_to_sample_rms": item["envelope"],
                 "partials": item["partials"],
+                "partial_decay_fit_points": [
+                    p["decay_fit_points"] if p is not None else 0
+                    for p in item["partials"]
+                ],
                 "noise_band_rms_relative_to_sample_rms": item["noise"],
                 "noise_band_stereo_balance": item["noise_stereo"],
                 "body_mode_excitation": item["body_modes"],
