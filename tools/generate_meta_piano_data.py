@@ -15,6 +15,7 @@ import json
 import math
 import re
 import statistics
+import struct
 import urllib.request
 import zipfile
 from collections import Counter
@@ -44,6 +45,8 @@ BODY_MEASURE_INDEX = 10
 BODY_MEASURE_TIME = PARTIAL_TIMES[BODY_MEASURE_INDEX]
 TRACK_WINDOW_SECONDS = 0.180
 FFT_SIZE = 16384
+ATTACK_BANK_SECONDS = 0.40
+ATTACK_BANK_FRAMES = int(48000 * ATTACK_BANK_SECONDS)
 BODY_FALLBACK = (52.0, 78.0, 105.0, 138.0, 180.0, 235.0, 305.0, 400.0, 520.0, 680.0)
 NOTE_SEMITONES = {
     "C": 0, "Cs": 1, "D": 2, "Ds": 3, "E": 4, "F": 5,
@@ -624,6 +627,8 @@ def main():
     parser.add_argument("--report", type=Path)
     parser.add_argument("--measurements", type=Path,
                         help="optional complete per-key/velocity measurement JSON dataset")
+    parser.add_argument("--attack-bank", type=Path,
+                        help="optional 24-bit stereo raw attack waveform bank path")
     args = parser.parse_args()
 
     archive = args.input
@@ -649,6 +654,8 @@ def main():
     if failures:
         raise RuntimeError(json.dumps(failures[:20], indent=2))
     result = create_header(measurements, args.output, archive.name)
+    if args.attack_bank:
+        result["attack_bank"] = write_attack_bank(archive, args.attack_bank)
     result["source_release"] = RELEASE_TAG
     result["source_archive"] = archive.name
     result["source_zip_sha256"] = hashlib.sha256(archive.read_bytes()).hexdigest()
