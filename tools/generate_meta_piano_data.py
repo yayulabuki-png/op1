@@ -882,6 +882,11 @@ def main():
             "p10": percentile([m["partial_detection_ratio"] for m in measurements], 10),
             "p90": percentile([m["partial_detection_ratio"] for m in measurements], 90),
         },
+        "sustain_gain": {
+            "median": percentile([m["sustain_gain"] for m in measurements], 50),
+            "p10": percentile([m["sustain_gain"] for m in measurements], 10),
+            "p90": percentile([m["sustain_gain"] for m in measurements], 90),
+        },
         "decay_t20_s": {
             "median": percentile([m["decay_t20"] for m in measurements], 50),
             "p10": percentile([m["decay_t20"] for m in measurements], 10),
@@ -906,6 +911,7 @@ def main():
             "source_zip_sha256": result["source_zip_sha256"],
             "measurement_schema": {
                 "partial_count": PARTIAL_COUNT,
+                "sustain_gain_calibration_time_seconds": 0.33,
                 "partial_time_seconds": PARTIAL_TIMES,
                 "envelope_time_seconds": ENVELOPE_TIMES,
                 "noise_band_edges_hz": NOISE_EDGES,
