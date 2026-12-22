@@ -26,6 +26,7 @@ struct PianoModel {
 
     struct Partial {
         float phase = 0.f;
+        float secondaryPhase = 0.f;
         float beatCents = 0.f;
         float unisonLevel = 0.f;
         float amplitude[pianodata::kPartialPoints] {};
@@ -148,6 +149,8 @@ struct PianoModel {
             float validWeight = 0.f;
             float phaseSin = 0.f;
             float phaseCos = 0.f;
+            float secondaryPhaseSin = 0.f;
+            float secondaryPhaseCos = 0.f;
             for (int i = 0; i < 4; ++i) {
                 const auto& source = src[i]->partial[h];
                 float curveEnergy = 0.f;
@@ -160,6 +163,8 @@ struct PianoModel {
                 dst.unisonLevel += w[i] * source.unisonLevel;
                 phaseSin += w[i] * std::sin(source.phase);
                 phaseCos += w[i] * std::cos(source.phase);
+                secondaryPhaseSin += w[i] * std::sin(source.secondaryPhase);
+                secondaryPhaseCos += w[i] * std::cos(source.secondaryPhase);
                 for (int point = 0; point < partialPoints(); ++point) {
                     dst.amplitude[point] += w[i] * w[i] *
                         source.amplitude[point] * source.amplitude[point];
@@ -172,6 +177,7 @@ struct PianoModel {
                 dst.beatCents *= inv;
                 dst.unisonLevel = std::clamp(dst.unisonLevel * inv, 0.f, 0.9f);
                 dst.phase = std::atan2(phaseSin, phaseCos);
+                dst.secondaryPhase = std::atan2(secondaryPhaseSin, secondaryPhaseCos);
                 for (int point = 0; point < partialPoints(); ++point) {
                     dst.amplitude[point] = std::sqrt(
                         std::max(0.f, dst.amplitude[point] * invWeightPower));
