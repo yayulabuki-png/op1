@@ -208,6 +208,57 @@ int main() {
                 closeEnough(actualBodyRight[frame][lane], expectedBodyRight[frame][lane]);
     check(bodyMatch, "SIMD body-mode resonator kernel matches scalar reference");
 
+
+    constexpr int kNoiseBands = 10;
+    NoiseBandState actualNoise[kNoiseBands] {};
+    NoiseBandState expectedNoise[kNoiseBands] {};
+    float noiseEnvelope[kFrames][kNoiseBands] {};
+    float noisePan[kFrames][kNoiseBands] {};
+    float actualNoiseLeft[kFrames] {}, actualNoiseRight[kFrames] {};
+    float expectedNoiseLeft[kFrames] {}, expectedNoiseRight[kFrames] {};
+    for (int band = 0; band < kNoiseBands; ++band) {
+        NoiseBandState state {};
+        state.b0 = 0.018f + 0.0007f * float(band);
+        state.a1 = -1.62f + 0.008f * float(band);
+        state.a2 = 0.71f - 0.006f * float(band);
+        state.x1 = 0.01f * float(band + 1);
+        state.x2 = -0.006f * float(band + 1);
+        state.y1 = 0.004f * float(band + 1);
+        state.y2 = -0.003f * float(band + 1);
+        state.rng = 0x9e3779b9u * uint32_t(band + 1) | 1u;
+        actualNoise[band] = expectedNoise[band] = state;
+    }
+    for (int frame = 0; frame < kFrames; ++frame) {
+        for (int band = 0; band < kNoiseBands; ++band) {
+            noiseEnvelope[frame][band] =
+                0.08f + 0.004f * float(band) + 0.001f * float(frame);
+            noisePan[frame][band] =
+                -0.72f + 0.14f * float(band) + 0.003f * float(frame);
+        }
+    }
+    processNoiseBandsScalar(
+        expectedNoise, kNoiseBands, kFrames, &noiseEnvelope[0][0],
+        &noisePan[0][0], kNoiseBands, expectedNoiseLeft, expectedNoiseRight);
+    processNoiseBands(
+        actualNoise, kNoiseBands, kFrames, &noiseEnvelope[0][0],
+        &noisePan[0][0], kNoiseBands, actualNoiseLeft, actualNoiseRight);
+
+    bool noiseMatch = true;
+    for (int band = 0; band < kNoiseBands; ++band) {
+        noiseMatch = noiseMatch &&
+            actualNoise[band].rng == expectedNoise[band].rng &&
+            closeEnough(actualNoise[band].x1, expectedNoise[band].x1, 2.0e-6f) &&
+            closeEnough(actualNoise[band].x2, expectedNoise[band].x2, 2.0e-6f) &&
+            closeEnough(actualNoise[band].y1, expectedNoise[band].y1, 2.0e-6f) &&
+            closeEnough(actualNoise[band].y2, expectedNoise[band].y2, 2.0e-6f);
+    }
+    for (int frame = 0; frame < kFrames; ++frame) {
+        noiseMatch = noiseMatch &&
+            closeEnough(actualNoiseLeft[frame], expectedNoiseLeft[frame], 2.0e-6f) &&
+            closeEnough(actualNoiseRight[frame], expectedNoiseRight[frame], 2.0e-6f);
+    }
+    check(noiseMatch, "AVX2/FMA3 noise-band filter matches scalar reference");
+
     if (failures != 0) {
         std::fprintf(stderr, "%d SIMD test(s) failed\n", failures);
         return 1;
