@@ -118,9 +118,10 @@ def fft_profile(x: np.ndarray, sr: int, centre_s: float, duration_s: float = TRA
     window = np.hanning(len(segment))
     window_sum = float(np.sum(window))
     segment *= window
-    complex_spectrum = np.fft.rfft(segment, n=FFT_SIZE)
+    nfft = max(FFT_SIZE, 1 << int(math.ceil(math.log2(len(segment)))))
+    complex_spectrum = np.fft.rfft(segment, n=nfft)
     spectrum = np.abs(complex_spectrum)
-    freqs = np.fft.rfftfreq(FFT_SIZE, 1.0 / sr)
+    freqs = np.fft.rfftfreq(nfft, 1.0 / sr)
     amplitude = (2.0 * spectrum / max(window_sum, 1e-15)).astype(np.float64)
     phase = np.angle(complex_spectrum)
     return freqs, amplitude, spectrum, window_sum, phase, start_s
@@ -211,8 +212,14 @@ def analyze_wav(name: str, payload: bytes):
     decay_t20 = decay_fit_t20(env, env_step, peak_idx)
 
     f0_expected = expected_frequency(midi)
-    stable_centre = min(max(onset_s + 0.65, onset_s + 0.22), max(onset_s + 0.10, len(mono) / sr - 0.12))
-    stable = fft_profile(mono, sr, stable_centre, 0.24)
+    # Longer analysis windows resolve low piano strings; high notes keep short windows.
+    stable_window = float(np.clip(16.0 / f0_expected, 0.24, 1.20))
+    frequency_window = float(np.clip(16.0 / f0_expected, TRACK_WINDOW_SECONDS, 0.70))
+    stable_centre = min(
+        onset_s + max(0.34, stable_window * 0.70),
+        max(onset_s + stable_window * 0.50, len(mono) / sr - stable_window * 0.50),
+    )
+    stable = fft_profile(mono, sr, stable_centre, stable_window)
     if stable is None:
         stable = fft_profile(mono, sr, max(onset_s + 0.06, len(mono) / sr - 0.20), 0.18)
     if stable is None:
@@ -223,8 +230,8 @@ def analyze_wav(name: str, payload: bytes):
         raise ValueError(f"{name}: fundamental not found")
     f0, _, _ = fundamental
 
-    left_stable = fft_profile(left, sr, stable_centre, 0.24)
-    right_stable = fft_profile(right, sr, stable_centre, 0.24)
+    left_stable = fft_profile(left, sr, stable_centre, stable_window)
+    right_stable = fft_profile(right, sr, stable_centre, stable_window)
     stable_partials = []
     b_values = []
     for h in range(1, PARTIAL_COUNT + 1):
@@ -295,6 +302,10 @@ def analyze_wav(name: str, payload: bytes):
 
     for time_index, relative_time in enumerate(PARTIAL_TIMES):
         profile = fft_profile(mono, sr, onset_s + relative_time, TRACK_WINDOW_SECONDS)
+        frequency_profile = (
+            fft_profile(mono, sr, onset_s + relative_time, frequency_window)
+            if relative_time >= 0.5 * frequency_window else None
+        )
         if profile is None:
             for h in range(PARTIAL_COUNT):
                 partial_tracks[h].append(0.0)
@@ -306,6 +317,10 @@ def analyze_wav(name: str, payload: bytes):
                 band.append(0.0)
             continue
         tf, ta, ts, tw, phase_spectrum, window_start_s = profile
+        if frequency_profile is not None:
+            ff, fa = frequency_profile[0], frequency_profile[1]
+        else:
+            ff, fa = freqs, amp
         left_profile = fft_profile(left, sr, onset_s + relative_time, TRACK_WINDOW_SECONDS)
         right_profile = fft_profile(right, sr, onset_s + relative_time, TRACK_WINDOW_SECONDS)
         residual = ta.copy()
@@ -331,7 +346,10 @@ def analyze_wav(name: str, payload: bytes):
                 relative_time, ENVELOPE_TIMES, envelope, left=0.0, right=0.0))
             relative_amplitude = amplitude / max(sample_rms * envelope_at_time, 1e-12)
             partial_tracks[h - 1].append(float(relative_amplitude))
-            ratio_tracks[h - 1].append(float(phz / (h * f0)))
+            frequency_peak = peak_in_band(
+                ff, fa, expected_hz, max(4.0, expected_hz * 0.025))
+            measured_hz = frequency_peak[0] if frequency_peak is not None else phz
+            ratio_tracks[h - 1].append(float(measured_hz / (h * f0)))
             if time_index == 0:
                 p["phase"] = float(np.angle(np.exp(1j * (
                     phase_spectrum[picked[2]] -
