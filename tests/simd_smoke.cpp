@@ -150,7 +150,60 @@ int main() {
             resonatorMatch = resonatorMatch &&
                 closeEnough(actualEven[frame][lane], expectedEven[frame][lane]) &&
                 closeEnough(actualOdd[frame][lane], expectedOdd[frame][lane]);
-    check(resonatorMatch, "AVX2/FMA3 sympathetic kernel matches scalar reference");
+    check(resonatorMatch, "SIMD sympathetic kernel matches scalar reference");
+
+    constexpr int kBodyModes = 24;
+    float bodyRe[kBodyModes] {}, bodyIm[kBodyModes] {};
+    float bodyCr[kBodyModes] {}, bodyCi[kBodyModes] {};
+    float panLeft[kBodyModes] {}, panRight[kBodyModes] {};
+    float noteEnvelope[kChunk] {};
+    float actualBodyLeft[kChunk][kKernelWidth] {};
+    float actualBodyRight[kChunk][kKernelWidth] {};
+    float expectedBodyLeft[kChunk][kKernelWidth] {};
+    float expectedBodyRight[kChunk][kKernelWidth] {};
+    float expectedBodyRe[kBodyModes] {}, expectedBodyIm[kBodyModes] {};
+    for (int frame = 0; frame < kFrames; ++frame)
+        noteEnvelope[frame] = 0.18f + 0.012f * float(frame);
+    for (int mode = 0; mode < kBodyModes; ++mode) {
+        const float phase = 0.023f * float(mode + 2);
+        const float angle = 0.004f + 0.0003f * float(mode);
+        bodyRe[mode] = expectedBodyRe[mode] = 0.03f * std::cos(phase);
+        bodyIm[mode] = expectedBodyIm[mode] = 0.03f * std::sin(phase);
+        bodyCr[mode] = std::cos(angle);
+        bodyCi[mode] = std::sin(angle);
+        panLeft[mode] = 0.42f + 0.009f * float(mode);
+        panRight[mode] = 1.58f - 0.009f * float(mode);
+    }
+
+    for (int mode = 0; mode < kBodyModes; ++mode) {
+        for (int frame = 0; frame < kFrames; ++frame) {
+            const float x = expectedBodyRe[mode];
+            const float y = expectedBodyIm[mode];
+            const float output = y * noteEnvelope[frame];
+            expectedBodyLeft[frame][mode % kKernelWidth] +=
+                output * panLeft[mode];
+            expectedBodyRight[frame][mode % kKernelWidth] +=
+                output * panRight[mode];
+            expectedBodyRe[mode] = x * bodyCr[mode] - y * bodyCi[mode];
+            expectedBodyIm[mode] = x * bodyCi[mode] + y * bodyCr[mode];
+        }
+    }
+
+    renderBodyModes(
+        kBodyModes, kFrames, bodyRe, bodyIm, bodyCr, bodyCi,
+        panLeft, panRight, noteEnvelope,
+        &actualBodyLeft[0][0], &actualBodyRight[0][0], kKernelWidth);
+
+    bool bodyMatch = true;
+    for (int mode = 0; mode < kBodyModes; ++mode)
+        bodyMatch = bodyMatch && closeEnough(bodyRe[mode], expectedBodyRe[mode])
+                    && closeEnough(bodyIm[mode], expectedBodyIm[mode]);
+    for (int frame = 0; frame < kFrames; ++frame)
+        for (int lane = 0; lane < kKernelWidth; ++lane)
+            bodyMatch = bodyMatch &&
+                closeEnough(actualBodyLeft[frame][lane], expectedBodyLeft[frame][lane]) &&
+                closeEnough(actualBodyRight[frame][lane], expectedBodyRight[frame][lane]);
+    check(bodyMatch, "SIMD body-mode resonator kernel matches scalar reference");
 
     if (failures != 0) {
         std::fprintf(stderr, "%d SIMD test(s) failed\n", failures);
