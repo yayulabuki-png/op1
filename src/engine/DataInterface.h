@@ -52,7 +52,7 @@ struct PianoModel {
         Partial partial[pianodata::kPartials] {};
     };
 
-    static Interp sample(int note, int velocityValue) {
+    static Interp lookup(int note, int velocityValue) {
         Interp out {};
         out.cents = out.attack = out.decayT20 = out.rms = out.sustainGain = 0.f;
         out.stereoCorr = out.stereoWidthDb = 0.f;
