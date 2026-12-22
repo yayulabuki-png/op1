@@ -120,7 +120,7 @@ def local_two_peak_spread(freqs, spectrum, centre, tolerance):
 def fft_profile(x: np.ndarray, sr: int, start_s: float, duration_s: float):
     start = max(0, min(len(x), int(start_s * sr)))
     stop = min(len(x), int((start_s + duration_s) * sr))
-    segment = np.asarray(x[start:stop], dtype=np.float64)
+    segment = np.array(x[start:stop], dtype=np.float64, copy=True)
     if len(segment) < int(0.12 * sr):
         return None
     segment -= float(np.mean(segment))
@@ -195,6 +195,8 @@ def analyze_wav(name: str, payload: bytes):
     if fundamental is None or fundamental[1] < 1e-10:
         raise ValueError(f"{name}: fundamental not detected")
     f0, fundamental_amp, _ = fundamental
+    lp = fft_profile(left, sr, stable_start, min(1.25, len(left) / sr - stable_start))
+    rp = fft_profile(right, sr, stable_start, min(1.25, len(right) / sr - stable_start))
     partials = []
     b_values = []
     raw_amps = []
@@ -221,8 +223,6 @@ def analyze_wav(name: str, payload: bytes):
             if 0.0 <= candidate <= 0.03:
                 b_values.append(candidate)
         # Stereo balance is measured at the same partial frequency.
-        lp = fft_profile(left, sr, stable_start, min(1.25, len(left) / sr - stable_start))
-        rp = fft_profile(right, sr, stable_start, min(1.25, len(right) / sr - stable_start))
         if lp is not None and rp is not None:
             lpk = peak_in_band(lp[0], lp[1], phz, tolerance)
             rpk = peak_in_band(rp[0], rp[1], phz, tolerance)
@@ -348,14 +348,14 @@ def create_header(measurements, output: Path, archive_name: str):
         lines.append("  {")
         for layer in LAYERS:
             m = keyed[(midi, layer)]
-            level_scale = (m["sample_rms"] / reference_rms) * 0.14
+            level_scale = (m["sample_rms"] / reference_rms) * 0.46
             lines.append("    {")
             scalars = [
                 fmt(m["pitch_cents"]), fmt(m["inharmonicity"]),
                 fmt(m["attack"]), fmt(m["decay_t20"]), fmt(m["sample_rms"]),
             ]
             lines.append("      " + ", ".join(scalars) + ",")
-            noise = [min(0.05, x * level_scale * 0.06) for x in m["noise"]]
+            noise = [min(0.05, x * level_scale * 0.025) for x in m["noise"]]
             lines.append("      { " + ", ".join(fmt(x) for x in noise) + " },")
             lines.append("      {")
             for index in range(PARTIAL_COUNT):
