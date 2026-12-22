@@ -333,7 +333,7 @@ public:
 
         hwnd = CreateWindowExW(
             0, kWindowClass, kWindowTitle, WS_OVERLAPPEDWINDOW,
-            CW_USEDEFAULT, CW_USEDEFAULT, 1160, 700,
+            CW_USEDEFAULT, CW_USEDEFAULT, 1160, 740,
             nullptr, nullptr, instance, this);
         if (hwnd == nullptr)
             return 2;
@@ -423,7 +423,7 @@ private:
             case WM_GETMINMAXINFO: {
                 auto* info = reinterpret_cast<MINMAXINFO*>(lParam);
                 info->ptMinTrackSize.x = 980;
-                info->ptMinTrackSize.y = 620;
+                info->ptMinTrackSize.y = 730;
                 return 0;
             }
 
@@ -500,8 +500,6 @@ private:
         SendMessageW(sustainTrack, TBM_SETPAGESIZE, 0, 10);
         softCheck = makeChild(0, L"BUTTON", L"Soft pedal",
             BS_AUTOCHECKBOX | WS_TABSTOP, 955, 466, 130, 28, 2202);
-        makeChild(0, L"STATIC", L"Computer keys: Z–M (lower notes), Q–P (upper notes)   |   Space: sustain",
-            SS_LEFT, 24, 515, 650, 22, 2203);
 
         SetFocus(hwnd);
     }
