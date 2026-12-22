@@ -1,9 +1,9 @@
-cmake_minimum_required(VERSION 3.18)
+cmake_minimum_required(VERSION 3.25)
 project(FmvstPiano CXX)
+
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
-# Rebuild the compact ZIP from text-only Base64 chunks and extract the model.
 find_package(Python3 3.8 REQUIRED COMPONENTS Interpreter)
 set(FMVST_GENERATED_DATA_DIR "${CMAKE_CURRENT_BINARY_DIR}/generated-data")
 set(FMVST_DATA_ARCHIVE "${CMAKE_CURRENT_BINARY_DIR}/PianoData.zip")
@@ -20,7 +20,7 @@ file(ARCHIVE_EXTRACT INPUT "${FMVST_DATA_ARCHIVE}" DESTINATION "${FMVST_GENERATE
 
 add_executable(piano_demo demo.cpp)
 target_include_directories(piano_demo PRIVATE
-  ${CMAKE_CURRENT_SOURCE_DIR}
+  "${CMAKE_CURRENT_SOURCE_DIR}"
   "${FMVST_GENERATED_DATA_DIR}"
 )
 
@@ -32,11 +32,50 @@ if(CMAKE_BUILD_TYPE STREQUAL "Release" OR NOT CMAKE_BUILD_TYPE)
   endif()
 endif()
 
+option(FMVST_BUILD_VST3 "Build the Windows VST 3 instrument" ON)
+if(FMVST_BUILD_VST3)
+  if(NOT WIN32)
+    message(FATAL_ERROR "FMVST_BUILD_VST3 is supported on Windows only.")
+  endif()
+
+  include(FetchContent)
+  set(SMTG_ENABLE_VST3_PLUGIN_EXAMPLES OFF CACHE BOOL "" FORCE)
+  set(SMTG_ENABLE_VST3_HOSTING_EXAMPLES OFF CACHE BOOL "" FORCE)
+  set(SMTG_ENABLE_VSTGUI_SUPPORT OFF CACHE BOOL "" FORCE)
+  set(SMTG_CREATE_PLUGIN_LINK OFF CACHE BOOL "" FORCE)
+  set(SMTG_RUN_VST_VALIDATOR OFF CACHE BOOL "" FORCE)
+  set(SMTG_CREATE_MODULE_INFO OFF CACHE BOOL "" FORCE)
+
+  FetchContent_Declare(vst3sdk
+    GIT_REPOSITORY https://github.com/steinbergmedia/vst3sdk.git
+    GIT_TAG 3cdf9ca5d1f5b1b21e0a86832aa4abe55607bd96
+    GIT_SUBMODULES base cmake pluginterfaces public.sdk
+    GIT_SUBMODULES_RECURSE TRUE
+    GIT_PROGRESS TRUE
+  )
+  FetchContent_MakeAvailable(vst3sdk)
+
+  smtg_add_vst3plugin(op1_piano
+    PACKAGE_NAME "Fmvst Piano"
+    SOURCES_LIST "${CMAKE_CURRENT_SOURCE_DIR}/vst3/op1_piano.cpp"
+  )
+  target_include_directories(op1_piano PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}"
+    "${FMVST_GENERATED_DATA_DIR}"
+  )
+  target_compile_features(op1_piano PRIVATE cxx_std_17)
+  target_compile_definitions(op1_piano PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
+  target_link_libraries(op1_piano PRIVATE sdk)
+  if(MSVC)
+    target_compile_options(op1_piano PRIVATE /O2)
+  endif()
+endif()
+
 include(CTest)
 if(BUILD_TESTING)
   add_executable(piano_engine_tests tests/engine_smoke.cpp)
   target_include_directories(piano_engine_tests PRIVATE
-    ${CMAKE_CURRENT_SOURCE_DIR}
+    "${CMAKE_CURRENT_SOURCE_DIR}"
     "${FMVST_GENERATED_DATA_DIR}"
   )
   add_test(NAME piano_engine_smoke COMMAND piano_engine_tests)
