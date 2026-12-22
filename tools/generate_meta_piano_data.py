@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
-"""High-resolution, time-varying Meta Piano measurement-bank generator.
+"""Offline Meta Piano acoustic-parameter measurement generator.
 
-Measures the complete 352-file 24-bit/48 kHz stereo release. The generated bank
-contains per-partial amplitude/frequency trajectories, an early attack envelope,
-time-varying residual-noise bands, stereo partial balance, and note-dependent
-soundboard-mode excitation. It does not resample or alter the source WAVs.
+Reads the complete 352-file 24-bit/48 kHz stereo release only during analysis.
+The output contains scalar model parameters: per-partial amplitude/frequency/
+phase trajectories, attack/envelope measurements, residual-noise band levels,
+stereo balances, decay estimates and soundboard-mode excitation. It never emits
+PCM audio, waveform tables, multisamples or playback assets.
 """
 from __future__ import annotations
 
