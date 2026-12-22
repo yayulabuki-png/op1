@@ -20,7 +20,7 @@ int main() {
     using namespace fmvst;
     check(PianoModel::keys() == 88, "Meta Piano data contains all 88 keys");
     check(PianoModel::layers() == 4, "Meta Piano data contains four velocity layers");
-    check(PianoModel::partials() == 32, "Meta Piano data contains 32 measured partial slots");
+    check(PianoModel::partials() == 48, "Meta Piano data contains 48 measured partial slots");
     check(PianoModel::envelopePoints() >= 24,
           "Meta Piano stores a dense, time-varying attack and note envelope");
     check(PianoModel::partialPoints() >= 10,
@@ -69,8 +69,10 @@ int main() {
             const float seconds = pianodata::kPartialTimes[point];
             const float value = PianoModel::partialAmplitude(dynamicNote, h, seconds);
             const float ratio = PianoModel::partialRatio(dynamicNote, h, seconds);
-            check(std::isfinite(value) && value >= 0.f && std::isfinite(ratio) && ratio > 0.f,
-                  "time-varying partial amplitude and frequency remain finite");
+            const float stereo = PianoModel::partialStereo(dynamicNote, h, seconds);
+            check(std::isfinite(value) && value >= 0.f && std::isfinite(ratio) && ratio > 0.f
+                  && std::isfinite(stereo) && stereo >= -0.9f && stereo <= 0.9f,
+                  "time-varying partial amplitude, frequency and stereo remain finite");
             if (previous >= 0.f && std::fabs(value - previous) > 1e-4f)
                 partialCurveChanges = true;
             previous = value;
