@@ -104,7 +104,10 @@ int main() {
     for (int note = 0; note <= 127; ++note) {
         for (int velocity : {0, 1, 30, 62, 94, 126, 127, 200, -10}) {
             const auto sample = PianoModel::sample(note, velocity);
-            check(std::isfinite(sample.cents) && std::isfinite(sample.inharmonicity), "sample pitch parameters are finite");
+            check(std::isfinite(sample.cents) && std::isfinite(sample.inharmonicity) &&
+                  std::isfinite(sample.sustainGain) && sample.sustainGain >= 0.5f &&
+                  sample.sustainGain <= 2.0f,
+                  "sample pitch and measured sustain-gain parameters are finite");
             for (int h = 0; h < PianoModel::partials(); ++h) {
                 const auto& p = sample.partial[h];
                 check(std::isfinite(p.phase) && std::isfinite(p.beatCents) &&
