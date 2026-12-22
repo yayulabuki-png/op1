@@ -4,6 +4,8 @@ project(FmvstPiano VERSION 1.0.0 LANGUAGES CXX)
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
+option(FMVST_BUILD_STANDALONE "Build the native Windows standalone piano app" ON)
+
 find_package(Python3 3.8 REQUIRED COMPONENTS Interpreter)
 set(FMVST_GENERATED_DATA_DIR "${CMAKE_CURRENT_BINARY_DIR}/generated-data")
 file(MAKE_DIRECTORY "${FMVST_GENERATED_DATA_DIR}")
@@ -57,6 +59,28 @@ if(FMVST_X86_TARGET)
   endif()
 endif()
 
+# The VST3/demo use the default dynamic MSVC CRT. The standalone deliberately
+# keeps its self-contained static CRT, so it links an identically optimized
+# SIMD library built with the matching runtime.
+set(FMVST_STANDALONE_SIMD_TARGET fmvst_simd)
+if(WIN32 AND MSVC AND FMVST_BUILD_STANDALONE)
+  add_library(fmvst_simd_standalone STATIC
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/dsp/SimdDispatch.cpp"
+  )
+  target_compile_features(fmvst_simd_standalone PUBLIC cxx_std_17)
+  target_compile_options(fmvst_simd_standalone PRIVATE /O2)
+  if(FMVST_X86_TARGET)
+    target_sources(fmvst_simd_standalone PRIVATE
+      "${CMAKE_CURRENT_SOURCE_DIR}/src/dsp/SimdAVX2.cpp"
+    )
+    target_compile_definitions(fmvst_simd_standalone PRIVATE FMVST_HAS_AVX2_OBJECT=1)
+  endif()
+  set_property(TARGET fmvst_simd_standalone PROPERTY
+    MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>"
+  )
+  set(FMVST_STANDALONE_SIMD_TARGET fmvst_simd_standalone)
+endif()
+
 add_executable(piano_demo demo.cpp)
 target_link_libraries(piano_demo PRIVATE fmvst_simd)
 target_include_directories(piano_demo PRIVATE
@@ -64,7 +88,6 @@ target_include_directories(piano_demo PRIVATE
   "${FMVST_GENERATED_DATA_DIR}"
 )
 
-option(FMVST_BUILD_STANDALONE "Build the native Windows standalone piano app" ON)
 if(WIN32 AND FMVST_BUILD_STANDALONE)
   add_executable(fmvst_standalone WIN32 standalone/windows_app.cpp)
   target_include_directories(fmvst_standalone PRIVATE
@@ -75,7 +98,7 @@ if(WIN32 AND FMVST_BUILD_STANDALONE)
   target_compile_definitions(fmvst_standalone PRIVATE
     UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN
   )
-  target_link_libraries(fmvst_standalone PRIVATE winmm comctl32 user32 gdi32 fmvst_simd)
+  target_link_libraries(fmvst_standalone PRIVATE winmm comctl32 user32 gdi32 ${FMVST_STANDALONE_SIMD_TARGET})
   if(MSVC)
     target_compile_options(fmvst_standalone PRIVATE /O2)
     set_property(TARGET fmvst_standalone PROPERTY
