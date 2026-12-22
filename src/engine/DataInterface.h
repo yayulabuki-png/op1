@@ -92,9 +92,13 @@ struct PianoModel {
         };
 
         float weightSum = 0.f;
-        for (int i = 0; i < 4; ++i)
+        float weightPowerSum = 0.f;
+        for (int i = 0; i < 4; ++i) {
             weightSum += w[i];
+            weightPowerSum += w[i] * w[i];
+        }
         const float invWeightSum = 1.f / std::max(weightSum, 1e-6f);
+        const float invWeightPower = 1.f / std::max(weightPowerSum, 1e-6f);
         float logB = 0.f;
         float rmsPower = 0.f;
         for (int i = 0; i < 4; ++i) {
@@ -107,7 +111,7 @@ struct PianoModel {
             out.stereoCorr += wn * src[i]->stereoCorr;
             out.stereoWidthDb += wn * src[i]->stereoWidthDb;
         }
-        out.rms = std::sqrt(std::max(0.f, rmsPower));
+        out.rms = std::sqrt(std::max(0.f, rmsPower * invWeightPower));
         out.inharmonicity = std::exp(logB);
 
         for (int point = 0; point < envelopePoints(); ++point) {
@@ -116,7 +120,7 @@ struct PianoModel {
                 const float value = src[i]->envelope[point];
                 energy += w[i] * w[i] * value * value;
             }
-            out.envelope[point] = std::sqrt(std::max(0.f, energy));
+            out.envelope[point] = std::sqrt(std::max(0.f, energy * invWeightPower));
         }
         for (int band = 0; band < noiseBands(); ++band) {
             for (int point = 0; point < partialPoints(); ++point) {
@@ -125,7 +129,7 @@ struct PianoModel {
                     const float value = src[i]->noise[band][point];
                     energy += w[i] * w[i] * value * value;
                 }
-                out.noise[band][point] = std::sqrt(std::max(0.f, energy));
+                out.noise[band][point] = std::sqrt(std::max(0.f, energy * invWeightPower));
             }
         }
         for (int mode = 0; mode < bodyModes(); ++mode) {
@@ -134,31 +138,37 @@ struct PianoModel {
                 const float value = src[i]->bodyAmp[mode];
                 energy += w[i] * w[i] * value * value;
             }
-            out.bodyAmp[mode] = std::sqrt(std::max(0.f, energy));
+            out.bodyAmp[mode] = std::sqrt(std::max(0.f, energy * invWeightPower));
         }
 
         for (int h = 0; h < partials(); ++h) {
             Partial& dst = out.partial[h];
             float validWeight = 0.f;
+            float validWeightPower = 0.f;
             for (int i = 0; i < 4; ++i) {
                 const auto& source = src[i]->partial[h];
-                float energy = 0.f;
+                float curveEnergy = 0.f;
                 for (int point = 0; point < partialPoints(); ++point)
-                    energy += source.amplitude[point];
-                if (energy <= 1e-7f)
+                    curveEnergy += source.amplitude[point] * source.amplitude[point];
+                if (curveEnergy <= 1e-10f)
                     continue;
                 validWeight += w[i];
+                validWeightPower += w[i] * w[i];
                 dst.beatCents += w[i] * source.beatCents;
                 for (int point = 0; point < partialPoints(); ++point) {
-                    dst.amplitude[point] += w[i] * source.amplitude[point];
+                    dst.amplitude[point] += w[i] * w[i] *
+                        source.amplitude[point] * source.amplitude[point];
                     dst.ratio[point] += w[i] * source.ratio[point];
                     dst.stereo[point] += w[i] * source.stereo[point];
                 }
             }
-            if (validWeight > 1e-5f) {
+            if (validWeight > 1e-5f && validWeightPower > 1e-8f) {
                 const float inv = 1.f / validWeight;
+                const float invPower = 1.f / validWeightPower;
                 dst.beatCents *= inv;
                 for (int point = 0; point < partialPoints(); ++point) {
+                    dst.amplitude[point] = std::sqrt(
+                        std::max(0.f, dst.amplitude[point] * invPower));
                     dst.ratio[point] = std::clamp(dst.ratio[point] * inv, 0.90f, 1.10f);
                     dst.stereo[point] = std::clamp(dst.stereo[point] * inv, -0.85f, 0.85f);
                 }
