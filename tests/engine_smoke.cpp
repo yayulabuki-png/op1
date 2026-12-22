@@ -184,6 +184,8 @@ int main() {
     voice.render(oversizedLeft, oversizedRight, kChunk + 1);
     check(oversizedLeft[kChunk] == 123.f, "oversized voice blocks are rejected safely");
 
+    check(Sympathetic::kStrings == 88 && Sympathetic::kLowest == 21,
+          "sympathetic resonator bank covers all 88 piano keys");
     Sympathetic sympathetic;
     sympathetic.prepare(0.0, -1.0);
     sympathetic.update([](int note) { return note == 60; });
