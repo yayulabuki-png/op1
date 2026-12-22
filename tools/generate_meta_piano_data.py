@@ -70,6 +70,16 @@ def parse_filename(name: str):
     return midi, layer
 
 
+def partial_analysis_windows(fundamental_hz: float):
+    """Choose short amplitude and longer frequency windows per piano register."""
+    fundamental = max(float(fundamental_hz), 1.0)
+    partial_window = float(np.clip(
+        5.0 / fundamental, MIN_PARTIAL_WINDOW_SECONDS, TRACK_WINDOW_SECONDS))
+    frequency_window = float(np.clip(
+        12.0 / fundamental, partial_window, 0.55))
+    return partial_window, frequency_window
+
+
 def expected_frequency(midi: int) -> float:
     return 440.0 * 2.0 ** ((midi - 69) / 12.0)
 
@@ -239,10 +249,7 @@ def analyze_wav(name: str, payload: bytes):
     # Partial magnitude and residual-noise windows need fewer periods than the
     # high-resolution tuning window. Keep five bass cycles but shorten treble
     # analysis to capture hammer-driven spectral evolution.
-    partial_window = float(np.clip(
-        5.0 / f0_expected, MIN_PARTIAL_WINDOW_SECONDS, TRACK_WINDOW_SECONDS))
-    frequency_window = float(np.clip(
-        12.0 / f0_expected, partial_window, 0.55))
+    partial_window, frequency_window = partial_analysis_windows(f0_expected)
     stable_centre = min(
         onset_s + max(0.34, stable_window * 0.70),
         max(onset_s + stable_window * 0.50, len(mono) / sr - stable_window * 0.50),
