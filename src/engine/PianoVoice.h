@@ -114,20 +114,24 @@ public:
             if (frequency >= std::min(19000.0, sr * 0.46))
                 continue;
 
-            const float split = std::clamp(
-                0.24f * p.beatCents + 0.70f * softAmt,
-                0.f, 1.8f);
-            const float timbreGain = partialGain(frequency, tone);
-            const float mainGain = (1.f - 0.10f * softAmt) * timbreGain;
+            float splitCents = std::clamp(p.beatCents, -12.f, 12.f);
+            float splitSign = splitCents < 0.f ? -1.f : 1.f;
+            if (std::fabs(splitCents) < 0.05f)
+                splitSign = (h & 1) ? 1.f : -1.f;
+            splitCents += splitSign * 0.70f * softAmt;
 
-            // The source recording already contains its natural unison beating.
-            // Reproduce that measured motion with one oscillator. Only add a
-            // quieter, slightly detuned companion when CC67 soft pedal is used.
-            add(frequency, mainGain, h, 0.f, 1.0f, p.phase);
-            if (softAmt > 0.02f && split > 0.05f) {
-                add(frequency * std::exp2(split / 1200.f),
-                    0.10f * softAmt * timbreGain, h, split, -0.65f,
-                    p.phase + 0.035f);
+            // The stable spectrum reveals the second unison-string peak.
+            // Normalize the measured pair by power so adding the companion
+            // preserves the note's local partial energy instead of doubling it.
+            const float naturalUnison = std::clamp(p.unisonLevel, 0.f, 0.90f);
+            const float unisonLevel = std::clamp(naturalUnison + 0.16f * softAmt, 0.f, 0.95f);
+            const float normalizer = 1.f / std::sqrt(1.f + unisonLevel * unisonLevel);
+            const float timbreGain = partialGain(frequency, tone);
+            add(frequency, normalizer * timbreGain, h, 0.f, 1.0f, p.phase);
+            const double companionHz = frequency * std::exp2(double(splitCents) / 1200.0);
+            if (unisonLevel > 0.015f && companionHz < std::min(19000.0, sr * 0.46)) {
+                add(float(companionHz), unisonLevel * normalizer * timbreGain,
+                    h, splitCents, -0.65f, p.phase + 0.035f);
             }
         }
 
