@@ -44,6 +44,8 @@ struct PianoModel {
 
     static Interp sample(int note, int velocityValue) {
         Interp out;
+        out.cents = out.attack = out.releaseT20 = out.rms = 0.f;
+        out.logB = 0.f;
         const int key = std::clamp(note, midi(0), midi(keys() - 1));
         int k0 = 0;
         while (k0 < keys() - 2 && key >= midi(k0 + 1))
@@ -90,8 +92,7 @@ struct PianoModel {
 
         for (int i = 0; i < 4; ++i) {
             out.cents += w[i] * src[i]->cents;
-            out.logB += w[i] * std::log(std::max(src[i]->inharmonicity, 1e-7f))
-                      - w[i] * std::log(0.0002f);
+            out.logB += w[i] * std::log(std::max(src[i]->inharmonicity, 1e-7f));
             out.attack += w[i] * src[i]->attack;
             out.releaseT20 += w[i] * src[i]->releaseT20;
             out.rms += w[i] * src[i]->rms;
