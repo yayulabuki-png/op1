@@ -69,7 +69,7 @@ public:
         const int effectiveVelocity = std::clamp(
             velocity - int(std::lround(8.f * softAmt)), 1, 127);
 
-        measured = PianoModel::sample(n, effectiveVelocity);
+        measured = PianoModel::lookup(n, effectiveVelocity);
         f0 = 440.0 * std::pow(
             2.0, (n - 69) / 12.0 + measured.cents / 1200.0);
         // Restore the measured absolute note RMS to the normalized synthesis
