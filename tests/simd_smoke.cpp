@@ -226,6 +226,10 @@ int main() {
         state.y1 = 0.004f * float(band + 1);
         state.y2 = -0.003f * float(band + 1);
         state.rng = 0x9e3779b9u * uint32_t(band + 1) | 1u;
+        if (band == 6) {
+            state = {};
+            state.rng = 0x1234567u;
+        }
         actualNoise[band] = expectedNoise[band] = state;
     }
     for (int frame = 0; frame < kFrames; ++frame) {
