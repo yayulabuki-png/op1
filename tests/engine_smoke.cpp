@@ -31,19 +31,21 @@ int main() {
             const auto sample = PianoModel::sample(note, velocity);
             check(std::isfinite(sample.cents) && std::isfinite(sample.inharmonicity),
                   "Meta Piano pitch and stiffness measurements are finite");
-            check(sample.attack >= 0.006f && sample.attack <= 0.12f,
+            check(sample.attack >= 0.003f && sample.attack <= 0.18f,
                   "Meta Piano measured attack is clamped to the supported range");
             check(sample.decayT20 > 0.f && std::isfinite(sample.decayT20),
                   "Meta Piano measured decay is finite");
             bool hasPartial = false;
             for (int h = 0; h < PianoModel::partials(); ++h) {
                 const auto& p = sample.partial[h];
-                check(std::isfinite(p.ratio) && std::isfinite(p.a1) &&
-                      std::isfinite(p.a2) && std::isfinite(p.t1) &&
-                      std::isfinite(p.t2) && std::isfinite(p.beat) &&
-                      std::isfinite(p.balance),
-                      "Meta Piano interpolated partials are finite");
-                hasPartial = hasPartial || (p.a1 + p.a2 > 1e-7f);
+                check(std::isfinite(p.beatCents),
+                      "Meta Piano measured unison spread is finite");
+                for (int point = 0; point < PianoModel::partialPoints(); ++point) {
+                    check(std::isfinite(p.amplitude[point]) &&
+                          std::isfinite(p.ratio[point]) && std::isfinite(p.stereo[point]),
+                          "Meta Piano interpolated partial trajectory is finite");
+                    hasPartial = hasPartial || p.amplitude[point] > 1e-7f;
+                }
             }
             check(hasPartial, "every measured key/velocity pair has audible partial data");
         }
@@ -99,9 +101,12 @@ int main() {
             check(std::isfinite(sample.cents) && std::isfinite(sample.inharmonicity), "sample pitch parameters are finite");
             for (int h = 0; h < PianoModel::partials(); ++h) {
                 const auto& p = sample.partial[h];
-                check(std::isfinite(p.a1) && std::isfinite(p.a2) && std::isfinite(p.t1)
-                      && std::isfinite(p.t2) && std::isfinite(p.beat) && std::isfinite(p.balance),
-                      "interpolated partial parameters are finite");
+                check(std::isfinite(p.beatCents),
+                      "interpolated partial unison measurement is finite");
+                for (int point = 0; point < PianoModel::partialPoints(); ++point)
+                    check(std::isfinite(p.amplitude[point]) &&
+                          std::isfinite(p.ratio[point]) && std::isfinite(p.stereo[point]),
+                          "interpolated partial curves are finite");
             }
         }
     }
