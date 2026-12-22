@@ -6,7 +6,7 @@ Windows-first measured piano instrument and synthesis engine.
 
 - **Windows x64 VST3 instrument** (Steinberg VST 3 SDK)
 - Standalone WAV demo
-- Engine and measurement-data restore smoke tests
+- Engine, data-restore, and VST3 validator checks
 
 CLAP is not part of this project.
 
@@ -20,7 +20,19 @@ cmake --build build --config Release --parallel
 ctest --test-dir build -C Release --output-on-failure
 ```
 
-The VST 3 SDK is fetched and pinned to a specific upstream commit. The resulting `.vst3` package is produced under the build directory. The Windows GitHub Actions workflow uploads it as `fmvst-piano-windows-vst3`.
+The VST 3 SDK is fetched and pinned to a specific upstream commit. The Windows CI builds the instrument, runs the Steinberg VST3 validator, and uploads `fmvst-piano-windows-vst3` with an installer and uninstaller script.
+
+To install from the VST3 artifact, extract the ZIP and run PowerShell as Administrator in the extracted folder:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\install_vst3.ps1
+```
+
+The installer copies `Fmvst Piano.vst3` to `%CommonProgramFiles%\VST3`. Use `-Force` to replace an existing installation; the previous bundle is kept as a timestamped backup. To uninstall:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\uninstall_vst3.ps1
+```
 
 To build only the standalone demo without fetching the VST 3 SDK:
 
@@ -31,7 +43,7 @@ cmake --build build-demo --config Release --parallel
 
 ## Instrument controls and MIDI
 
-The VST3 instrument accepts MIDI note-on/note-off events. Sustain pedal (CC64) and soft pedal (CC67) are mapped through the VST3 MIDI mapping interface; the corresponding host automation parameters are also available. Direct legacy CC events for all-sound-off (CC120) and all-notes-off (CC123) are handled when a host forwards them. Automatable controls are Brightness, Warmth, String Resonance, Room, Output, Sustain Pedal, and Soft Pedal. Parameter automation is applied at the event's sample offset, and the instrument saves/restores its parameter state.
+The VST3 instrument accepts MIDI note-on/note-off for the measured 88-key range (MIDI notes 21–108); notes outside this range are ignored. Sustain pedal (CC64) and soft pedal (CC67) are mapped through VST3 MIDI mapping; corresponding host automation parameters are also available. Direct legacy CC events for all-sound-off (CC120) and all-notes-off (CC123) are handled when a host forwards them. Automatable controls are Brightness, Warmth, String Resonance, Room, Output, Sustain Pedal, and Soft Pedal. Parameter automation is applied at the event's sample offset, and the instrument saves/restores its parameter state.
 
 The first VST3 milestone provides host parameter controls but does not yet include a custom graphical editor. A dedicated piano interface can be added after the plugin is loading and processing reliably in Windows hosts.
 
@@ -42,7 +54,7 @@ The first VST3 milestone provides host parameter controls but does not yet inclu
 - `src/data/encoded`: compact, ordered Base64 archive chunks and manifest
 - `vst3`: Windows VST3 wrapper
 - `tests`: engine and data-restore smoke tests
-- `tools`: data restore, package, analysis, and WAV validation scripts
+- `tools`: VST3 install scripts, data restore, package, analysis, and WAV validation scripts
 
 ## Measurement data
 
