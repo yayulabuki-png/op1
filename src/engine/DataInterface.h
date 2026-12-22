@@ -29,7 +29,7 @@ struct PianoModel {
         float secondaryPhase = 0.f;
         float beatCents = 0.f;
         float unisonLevel = 0.f;
-        float decayT20 = 2.5f;
+        float decayT20 = 0.f;
         float amplitude[pianodata::kPartialPoints] {};
         float ratio[pianodata::kPartialPoints] {};
         float stereo[pianodata::kPartialPoints] {};
@@ -199,6 +199,7 @@ struct PianoModel {
                     dst.stereo[point] = std::clamp(dst.stereo[point] * inv, -0.85f, 0.85f);
                 }
             } else {
+                dst.decayT20 = 2.5f;
                 for (int point = 0; point < partialPoints(); ++point)
                     dst.ratio[point] = 1.f;
             }
