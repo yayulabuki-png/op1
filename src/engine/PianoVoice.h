@@ -27,6 +27,7 @@ public:
     double detune = 1.0;
 
     void prepare(double rate) {
+        PianoModel::preload();
         sr = (std::isfinite(rate) && rate >= 8000.0 && rate <= 384000.0)
             ? rate : 48000.0;
         active = held = sustained = dying = damping = false;
