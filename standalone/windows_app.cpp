@@ -760,7 +760,7 @@ private:
         DrawTextW(dc, L"Measured piano engine  |  88-key range  |  48 kHz stereo",
                   -1, &tagline, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
         RECT instructions {24, 145, 640, 178};
-        DrawTextW(dc, L"Click the keys or play with your computer keyboard / MIDI controller.",
+        DrawTextW(dc, L"Click keys or use MIDI / computer keyboard. Space = full sustain.",
                   -1, &instructions, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
 
         drawPianoKeyboard(dc, client);
