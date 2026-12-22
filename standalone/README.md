@@ -1,0 +1,19 @@
+# Fmvst Piano — Standalone for Windows
+
+This is the independent desktop piano app. It does not require a DAW or VST host.
+
+## Run
+
+Double-click `Fmvst Piano.exe`.
+
+## Playing
+
+- Click the on-screen 88-key piano.
+- Use the computer keyboard: `Z` through `M` for the lower row and `Q` through `P` for the upper row.
+- Connect a MIDI keyboard, then select it in the MIDI INPUT list.
+- Use the Sustain pedal and Soft pedal checkboxes.
+- Adjust Brightness, Warmth, String Resonance, Room, and Output.
+
+Audio output uses the Windows waveOut device at 48 kHz stereo. Select the desired output device as the Windows default before launching the app.
+
+The standalone currently supports Windows x64. It shares the measured piano voice engine and DSP with the VST3 build.
