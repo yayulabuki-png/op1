@@ -962,6 +962,14 @@ def main():
             "measurement_schema": {
                 "partial_count": PARTIAL_COUNT,
                 "sustain_gain_calibration_time_seconds": 0.33,
+                "partial_decay_t20_fit": {
+                    "start_seconds": 0.20,
+                    "end_seconds": 10.5,
+                    "minimum_peak_relative_level": 0.015,
+                    "minimum_points": 4,
+                    "fallback": "note_decay_t20",
+                },
+                "exponential_t20_to_t60_factor": 3.0,
                 "partial_time_seconds": PARTIAL_TIMES,
                 "envelope_time_seconds": ENVELOPE_TIMES,
                 "noise_band_edges_hz": NOISE_EDGES,
