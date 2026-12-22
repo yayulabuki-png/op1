@@ -203,9 +203,8 @@ extern "C" void fmvst_process_noise_bands_avx2(
     __m256 y2 = _mm256_load_ps(y2Values);
     __m256i randomState = _mm256_load_si256(
         reinterpret_cast<const __m256i*>(randomValues));
-    const __m256 unsignedOffset = _mm256_set1_ps(4294967296.0f);
-    const __m256 randomScale = _mm256_set1_ps(1.0f / 2147483648.0f);
-    const __m256 minusOne = _mm256_set1_ps(-1.f);
+    const __m256 randomHiScale = _mm256_set1_ps(1.0f / 32768.0f);
+    const __m256 randomLoScale = _mm256_set1_ps(1.0f / 2147483648.0f);
     const __m256 one = _mm256_set1_ps(1.f);
     const __m256 zero = _mm256_setzero_ps();
     const __m256 activeMask = _mm256_cmp_ps(b0, zero, _CMP_NEQ_OQ);
@@ -222,13 +221,17 @@ extern "C" void fmvst_process_noise_bands_avx2(
         randomState = _mm256_blendv_epi8(
             randomState, nextRandomState, activeBits);
 
-        const __m256 signedRandom = _mm256_cvtepi32_ps(randomState);
-        const __m256 signMask = _mm256_castsi256_ps(
-            _mm256_srai_epi32(randomState, 31));
-        const __m256 unsignedRandom = _mm256_add_ps(
-            signedRandom, _mm256_and_ps(signMask, unsignedOffset));
+        // Split the uint32 into exact 16-bit halves. This preserves the
+        // original double-to-float xorshift mapping, including values near 0.
+        const __m256i highBits = _mm256_srli_epi32(randomState, 16);
+        const __m256i lowBits = _mm256_and_si256(
+            randomState, _mm256_set1_epi32(0xffff));
+        const __m256 high = _mm256_cvtepi32_ps(highBits);
+        const __m256 low = _mm256_cvtepi32_ps(lowBits);
+        const __m256 randomBase = _mm256_sub_ps(
+            _mm256_mul_ps(high, randomHiScale), one);
         const __m256 input = _mm256_fmadd_ps(
-            unsignedRandom, randomScale, minusOne);
+            low, randomLoScale, randomBase);
 
         const __m256 filterInput = _mm256_sub_ps(input, x2);
         __m256 filtered = _mm256_mul_ps(b0, filterInput);
