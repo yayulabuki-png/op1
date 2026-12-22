@@ -90,17 +90,18 @@ public:
                 0.5f * p.beatCents + 0.65f * softAmt,
                 0.06f, h < 8 ? 3.6f : 1.8f);
             const float phase = 0.35f * random();
+            const float timbreGain = partialGain(frequency, tone);
             const float stereo = std::clamp(p.stereo, -0.8f, 0.8f);
 
             // The three close components are a compact unison approximation.
             // Their amplitudes are normalized; the measured partial curve drives
             // all components so that decay and spectral evolution stay coherent.
             add(frequency * std::exp2(-0.62f * spread / 1200.f),
-                0.58f, h, -0.45f * spread, stereo, phase);
+                0.58f * timbreGain, h, -0.45f * spread, stereo, phase);
             add(frequency * std::exp2(0.22f * spread / 1200.f),
-                0.29f, h, 0.18f * spread, 0.75f * stereo, phase + 0.17f);
+                0.29f * timbreGain, h, 0.18f * spread, 0.75f * stereo, phase + 0.17f);
             add(frequency * std::exp2(0.92f * spread / 1200.f),
-                0.13f, h, 0.78f * spread, -0.55f * stereo,
+                0.13f * timbreGain, h, 0.78f * spread, -0.55f * stereo,
                 phase + 0.31f + 0.2f * random());
         }
 
@@ -121,6 +122,7 @@ public:
             const double om = 6.283185307179586 * modeHz / sr;
             const double radius = std::exp(-1.0 / (tau * sr));
             const float amplitude = measured.bodyAmp[m] * masterGain
+                                  * (0.82f + 0.34f * tone.warmth)
                                   * (1.f - 0.12f * softAmt);
             bre[m] = amplitude * std::cos(float(0.3 * random()));
             bim[m] = amplitude * std::sin(float(0.3 * random()));
@@ -377,6 +379,17 @@ private:
         if (frequency < 1800.f)
             return 0.63f;
         return 0.46f;
+    }
+
+    static float partialGain(float frequency, const PianoTone& tone) {
+        const float hz = std::max(frequency, 20.f);
+        const float brightnessWeight = std::clamp(
+            std::log2(hz / 500.f) / 3.5f, 0.f, 1.f);
+        const float warmCentre = std::log2(hz / 180.f);
+        const float warmthWeight = std::exp(-0.5f * warmCentre * warmCentre / (1.25f * 1.25f));
+        const float db = (tone.brightness - 0.5f) * 7.0f * brightnessWeight
+                       + (tone.warmth - 0.5f) * 3.0f * warmthWeight;
+        return std::pow(10.f, db / 20.f);
     }
 
     static float noiseTrim(int bandIndex) {
