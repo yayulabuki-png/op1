@@ -99,8 +99,8 @@ public:
                                 kStepCountContinuous, 0.45, flags, kSpaceId);
         parameters.addParameter(USTRING("Output"), USTRING("%"),
                                 kStepCountContinuous, 0.80, flags, kOutputId);
-        parameters.addParameter(USTRING("Sustain Pedal"), nullptr,
-                                kStepCountToggle, 0.0, flags, kSustainId);
+        parameters.addParameter(USTRING("Sustain Pedal"), USTRING("%"),
+                                kStepCountContinuous, 0.0, flags, kSustainId);
         parameters.addParameter(USTRING("Soft Pedal"), nullptr,
                                 kStepCountToggle, 0.0, flags, kSoftPedalId);
 
@@ -278,7 +278,7 @@ public:
         const ParamValue resonance = std::clamp<double>(values[2], 0.0, 1.0);
         const ParamValue room = std::clamp<double>(values[3], 0.0, 1.0);
         const ParamValue output = std::clamp<double>(values[4], 0.0, 1.0);
-        const ParamValue sustainValue = values[5] >= 0.5f ? 1.0 : 0.0;
+        const ParamValue sustainValue = std::clamp<ParamValue>(values[5], 0.0, 1.0);
         const ParamValue softValue = values[6] >= 0.5f ? 1.0 : 0.0;
 
         setParamNormalized(kBrightnessId, brightness);
@@ -355,16 +355,16 @@ private:
             case kResonanceId:  tone.resonance = value; break;
             case kSpaceId:      tone.space = value; break;
             case kOutputId:     outputGain = value; break;
-            case kSustainId:    setGlobalSustain(value >= 0.5f); break;
+            case kSustainId:    setGlobalSustain(value); break;
             case kSoftPedalId:  setGlobalSoftPedal(value >= 0.5f); break;
             default: break;
         }
     }
 
-    void setGlobalSustain(bool down) {
-        globalSustain = down;
+    void setGlobalSustain(float amount) {
+        globalSustain = std::clamp(amount, 0.f, 1.f);
         for (size_t channel = 0; channel < sustain.size(); ++channel) {
-            sustain[channel] = down ? 1.f : 0.f;
+            sustain[channel] = globalSustain;
             for (auto& voice : voices) {
                 if (voice.active && voice.channel == static_cast<int>(channel))
                     voice.setSustainAmount(sustain[channel]);
@@ -473,7 +473,7 @@ private:
         attackBank = MetaPianoAttackBank::loadShared(attackBankPath());
         for (auto& voice : voices)
             voice.prepare(sampleRate);
-        sustain.fill(globalSustain ? 1.f : 0.f);
+        sustain.fill(globalSustain);
         softPedal.fill(globalSoftPedal ? 1.0f : 0.0f);
         voiceStamp = 0;
         strings.prepare(sampleRate, 1.7);
@@ -533,7 +533,7 @@ private:
     uint64_t voiceStamp = 0;
     PianoTone tone {};
     float outputGain = 0.80f;
-    bool globalSustain = false;
+    float globalSustain = 0.f;
     bool globalSoftPedal = false;
     std::shared_ptr<const MetaPianoAttackBank> attackBank;
     std::array<PianoVoice, kVoiceCount> voices {};
