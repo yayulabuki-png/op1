@@ -223,6 +223,7 @@ public:
 
         float partialEnvelope[PianoModel::partials()][kChunk] {};
         float noiseEnvelope[PianoModel::noiseBands()][kChunk] {};
+        float noisePanEnvelope[PianoModel::noiseBands()][kChunk] {};
         float noteEnvelope[kChunk] {};
         int envelopeSegment = 0;
         int partialSegment = 0;
@@ -260,6 +261,9 @@ public:
                     measured.noise[b], partialSegment, partialFraction);
                 noiseEnvelope[b][k] = commonEnvelope * residual * masterGain
                                     * noiseTrim(b) * killGain * bodyDamper * additiveBlend;
+                noisePanEnvelope[b][k] = std::clamp(
+                    interpolateCurve(measured.noisePan[b], partialSegment, partialFraction),
+                    -0.85f, 0.85f);
             }
         }
 
@@ -315,8 +319,10 @@ public:
                 z.y2 = z.y1;
                 z.y1 = y;
                 const float noise = y * noiseEnvelope[b][k];
-                l += noise;
-                r += noise;
+                const float pan = noisePanEnvelope[b][k];
+                const float panNorm = 1.f / std::sqrt(1.f + pan * pan);
+                l += noise * (1.f - pan) * panNorm;
+                r += noise * (1.f + pan) * panNorm;
             }
 
             const float seconds = float(double(t + k) / sr);
