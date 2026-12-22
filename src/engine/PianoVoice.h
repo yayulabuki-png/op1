@@ -146,7 +146,7 @@ public:
 
     void setSustain(bool on) {
         sustained = on;
-        if (!on && !held) damp(damperSeconds());
+        if (!on && !held && !damping) damp(damperSeconds());
     }
 
     void kill() {
@@ -310,6 +310,7 @@ private:
     }
 
     void damp(double t60) {
+        if (damping) return;
         damping = true;
         const float gLow = float(std::exp(-6.9 / (t60 * sr)));
         const float gMid = float(std::exp(-6.9 * 1.6 / (t60 * sr)));

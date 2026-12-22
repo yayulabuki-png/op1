@@ -56,6 +56,25 @@ int main() {
     voice.setSustain(false);
     check(!voice.sustained, "releasing sustain clears the pedal state");
 
+    // Turning an already-off sustain pedal off must not apply the damper twice.
+    PianoVoice releaseOnly, releaseThenPedalOff;
+    releaseOnly.prepare(48000.0);
+    releaseThenPedalOff.prepare(48000.0);
+    releaseOnly.start(0, 60, 96, tone, 77);
+    releaseThenPedalOff.start(0, 60, 96, tone, 77);
+    releaseOnly.release();
+    releaseThenPedalOff.release();
+    releaseThenPedalOff.setSustain(false);
+    float onceL[kChunk] = {}, onceR[kChunk] = {};
+    float twiceL[kChunk] = {}, twiceR[kChunk] = {};
+    releaseOnly.render(onceL, onceR, kChunk);
+    releaseThenPedalOff.render(twiceL, twiceR, kChunk);
+    bool sameRelease = true;
+    for (int i = 0; i < kChunk; ++i)
+        sameRelease = sameRelease && std::fabs(onceL[i] - twiceL[i]) < 1e-7f
+                                  && std::fabs(onceR[i] - twiceR[i]) < 1e-7f;
+    check(sameRelease, "releasing an already-off sustain pedal does not double-damp a voice");
+
     voice.start(0, -12, 90, tone, 3);
     check(voice.note == 21, "low notes clamp to the lowest measured key");
     voice.start(0, 200, 90, tone, 4);
@@ -76,12 +95,25 @@ int main() {
     sympathetic.process(1.5f, left, right, kChunk);
     check(finiteBuffer(left, kChunk) && finiteBuffer(right, kChunk), "sympathetic output remains finite");
 
+    float untouchedLeft = 1.25f, untouchedRight = -0.75f;
+    Chorus unpreparedChorus;
+    Echo unpreparedEcho;
+    Reverb unpreparedReverb;
+    unpreparedChorus.process(0.5f, untouchedLeft, untouchedRight);
+    unpreparedEcho.process(0.5f, untouchedLeft, untouchedRight);
+    unpreparedReverb.process(0.5f, untouchedLeft, untouchedRight);
+    check(untouchedLeft == 1.25f && untouchedRight == -0.75f,
+          "unprepared effects safely leave the output untouched");
+
     Chorus chorus;
-    chorus.prepare(48000.0); chorus.set(0.8, 0.003, 0.012, 0.2);
+    chorus.prepare(-1.0); // Invalid sample rates fall back to a safe default.
+    chorus.set(NAN, NAN, NAN, NAN);
     Echo echo;
-    echo.prepare(48000.0); echo.set(0.24, 0.31, 0.3);
+    echo.prepare(0.0);
+    echo.set(NAN, NAN, NAN);
     Reverb reverb;
-    reverb.prepare(48000.0);
+    reverb.prepare(0.0, -1.0, NAN);
+    reverb.tune(NAN, NAN);
     float effectLeft = 0, effectRight = 0;
     for (int i = 0; i < 20000; ++i) {
         const float input = i == 0 ? 0.5f : 0.f;
