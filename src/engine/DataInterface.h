@@ -29,6 +29,7 @@ struct PianoModel {
         float secondaryPhase = 0.f;
         float beatCents = 0.f;
         float unisonLevel = 0.f;
+        float decayT20 = 2.5f;
         float amplitude[pianodata::kPartialPoints] {};
         float ratio[pianodata::kPartialPoints] {};
         float stereo[pianodata::kPartialPoints] {};
@@ -172,6 +173,7 @@ struct PianoModel {
                 validWeight += w[i];
                 dst.beatCents += w[i] * source.beatCents;
                 dst.unisonLevel += w[i] * source.unisonLevel;
+                dst.decayT20 += w[i] * source.decayT20;
                 phaseSin += w[i] * std::sin(source.phase);
                 phaseCos += w[i] * std::cos(source.phase);
                 secondaryPhaseSin += w[i] * std::sin(source.secondaryPhase);
@@ -187,6 +189,7 @@ struct PianoModel {
                 const float inv = 1.f / validWeight;
                 dst.beatCents *= inv;
                 dst.unisonLevel = std::clamp(dst.unisonLevel * inv, 0.f, 0.9f);
+                dst.decayT20 = std::clamp(dst.decayT20 * inv, 0.15f, 18.f);
                 dst.phase = std::atan2(phaseSin, phaseCos);
                 dst.secondaryPhase = std::atan2(secondaryPhaseSin, secondaryPhaseCos);
                 for (int point = 0; point < partialPoints(); ++point) {
