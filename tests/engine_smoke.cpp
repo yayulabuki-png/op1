@@ -95,8 +95,11 @@ int main() {
 
     for (int mode = 0; mode < PianoModel::bodyModes(); ++mode) {
         check(PianoModel::bodyModeHz(mode) > 0.f &&
-              PianoModel::bodyModeTau(mode) > 0.f,
-              "Meta Piano soundboard modes have positive frequency and decay");
+              PianoModel::bodyModeTau(mode) > 0.f &&
+              std::isfinite(dynamicNote.bodyPan[mode]) &&
+              dynamicNote.bodyPan[mode] >= -0.85f &&
+              dynamicNote.bodyPan[mode] <= 0.85f,
+              "Meta Piano soundboard modes have measured frequency, decay and stereo position");
     }
     for (int note = 0; note <= 127; ++note) {
         for (int velocity : {0, 1, 30, 62, 94, 126, 127, 200, -10}) {
