@@ -58,6 +58,16 @@ jobs:
             throw 'VST3 validator did not report zero failed tests.'
           }
 
+      - name: Test Windows VST3 installer
+        shell: pwsh
+        run: |
+          $bundle = Get-ChildItem -Path build -Recurse -Directory -Filter '*.vst3' |
+            Select-Object -First 1
+          if ($null -eq $bundle) {
+            throw 'VST3 bundle was not produced.'
+          }
+          & tools/test_install_vst3.ps1 -BundlePath $bundle.FullName
+
       - name: Package VST3 with installer scripts
         shell: pwsh
         run: |
