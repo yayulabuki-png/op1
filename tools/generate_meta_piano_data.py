@@ -309,6 +309,7 @@ def analyze_wav(name: str, payload: bytes):
     ratio_tracks = [[] for _ in range(PARTIAL_COUNT)]
     stereo_tracks = [[] for _ in range(PARTIAL_COUNT)]
     noise_tracks = [[] for _ in range(len(NOISE_EDGES) - 1)]
+    noise_pan_tracks = [[] for _ in range(len(NOISE_EDGES) - 1)]
     residual_stable = None
     residual_freqs = None
 
@@ -327,6 +328,8 @@ def analyze_wav(name: str, payload: bytes):
                     partials[h]["stable_stereo"] if partials[h] is not None else 0.0)
             for band in noise_tracks:
                 band.append(0.0)
+            for band in noise_pan_tracks:
+                band.append(0.0)
             continue
         tf, ta, ts, tw, phase_spectrum, window_start_s = profile
         if frequency_profile is not None:
@@ -336,6 +339,8 @@ def analyze_wav(name: str, payload: bytes):
         left_profile = fft_profile(left, sr, onset_s + relative_time, TRACK_WINDOW_SECONDS)
         right_profile = fft_profile(right, sr, onset_s + relative_time, TRACK_WINDOW_SECONDS)
         residual = ta.copy()
+        residual_left = left_profile[1].copy() if left_profile is not None else np.zeros_like(ta)
+        residual_right = right_profile[1].copy() if right_profile is not None else np.zeros_like(ta)
         current_frequencies = []
         for h in range(1, PARTIAL_COUNT + 1):
             p = partials[h - 1]
@@ -372,6 +377,12 @@ def analyze_wav(name: str, payload: bytes):
                 left_level = left_peak[1] if left_peak else 0.0
                 right_level = right_peak[1] if right_peak else 0.0
                 stereo_balance = (right_level - left_level) / max(right_level + left_level, 1e-15)
+                if left_peak is not None:
+                    radius_left = max(5.0, left_peak[0] * 0.007)
+                    residual_left[np.abs(left_profile[0] - left_peak[0]) <= radius_left] = 0.0
+                if right_peak is not None:
+                    radius_right = max(5.0, right_peak[0] * 0.007)
+                    residual_right[np.abs(right_profile[0] - right_peak[0]) <= radius_right] = 0.0
             else:
                 stereo_balance = p["stable_stereo"]
             stereo_tracks[h - 1].append(float(np.clip(stereo_balance, -0.85, 0.85)))
