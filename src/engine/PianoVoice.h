@@ -97,11 +97,11 @@ public:
             // Their amplitudes are normalized; the measured partial curve drives
             // all components so that decay and spectral evolution stay coherent.
             add(frequency * std::exp2(-0.62f * spread / 1200.f),
-                0.58f * timbreGain, h, -0.45f * spread, stereo, phase);
+                0.58f * timbreGain, h, -0.45f * spread, 1.0f, phase);
             add(frequency * std::exp2(0.22f * spread / 1200.f),
-                0.29f * timbreGain, h, 0.18f * spread, 0.75f * stereo, phase + 0.17f);
+                0.29f * timbreGain, h, 0.18f * spread, 0.75f, phase + 0.17f);
             add(frequency * std::exp2(0.92f * spread / 1200.f),
-                0.13f * timbreGain, h, 0.78f * spread, -0.55f * stereo,
+                0.13f * timbreGain, h, 0.78f * spread, -0.55f,
                 phase + 0.31f + 0.2f * random());
         }
 
@@ -301,7 +301,7 @@ private:
 
     PianoModel::Interp measured {};
     std::array<float, kOsc> re {}, im {}, cr {}, ci {}, omega {}, radius {};
-    std::array<float, kOsc> baseGain {}, gl {}, gr {}, splitCents {};
+    std::array<float, kOsc> baseGain {}, gl {}, gr {}, splitCents {}, panScale {};
     std::array<int, kOsc> partialIndex {};
     std::array<float, kBody> bre {}, bim {}, bcr {}, bci {}, bodyLeft {}, bodyRight {};
     std::array<Band, PianoModel::noiseBands()> band {};
@@ -317,11 +317,11 @@ private:
 
     void clearOscillator(int i) {
         re[i] = im[i] = cr[i] = ci[i] = omega[i] = radius[i] = baseGain[i] = 0.f;
-        gl[i] = gr[i] = splitCents[i] = 0.f;
+        gl[i] = gr[i] = splitCents[i] = panScale[i] = 0.f;
         partialIndex[i] = -1;
     }
 
-    void add(float hz, float gain, int harmonic, float split, float balance, float phase) {
+    void add(float hz, float gain, int harmonic, float split, float panMultiplier, float phase) {
         if (count >= kOsc || !std::isfinite(hz) || hz <= 0.f || gain <= 0.f)
             return;
         const int i = count++;
@@ -335,7 +335,9 @@ private:
         baseGain[i] = gain;
         partialIndex[i] = harmonic;
         splitCents[i] = split;
-        balance = std::clamp(balance, -0.80f, 0.80f);
+        panScale[i] = std::clamp(panMultiplier, -1.f, 1.f);
+        const float balance = std::clamp(
+            PianoModel::partialStereo(measured, harmonic, 0.16f) * panScale[i], -0.8f, 0.8f);
         gl[i] = 1.f - balance;
         gr[i] = 1.f + balance;
     }
@@ -352,6 +354,11 @@ private:
             omega[i] = float(om);
             cr[i] = float(radius[i] * std::cos(om));
             ci[i] = float(radius[i] * std::sin(om));
+            const float pan = std::clamp(
+                PianoModel::partialStereo(measured, harmonic, seconds) * panScale[i],
+                -0.8f, 0.8f);
+            gl[i] = 1.f - pan;
+            gr[i] = 1.f + pan;
         }
     }
 
@@ -454,6 +461,7 @@ private:
                 gl[write] = gl[i];
                 gr[write] = gr[i];
                 splitCents[write] = splitCents[i];
+                panScale[write] = panScale[i];
                 partialIndex[write] = partialIndex[i];
             }
             ++write;
