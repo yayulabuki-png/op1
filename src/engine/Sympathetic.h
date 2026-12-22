@@ -34,8 +34,8 @@ public:
             const float fundamentalExcitation = PianoModel::partialAmplitude(measuredNote, 0, 0.40f);
             coupling[i] = std::clamp(0.20f + 0.80f * fundamentalExcitation, 0.12f, 0.95f);
             re[i] = im[i] = 0.f;
-            open[i] = false;
-            set(i, false);
+            lift[i] = 0.f;
+            set(i, 0.f);
             cr[i] = targetCr[i];
             ci[i] = targetCi[i];
             drive[i] = targetDrive[i];
@@ -43,12 +43,13 @@ public:
     }
 
     template <class F>
-    void update(F damperUp) {
+    void update(F damperLift) {
         for (int i = 0; i < kStrings; ++i) {
             const int note = kLowest + i;
-            const bool up = note >= 90 || damperUp(note);
-            if (up != open[i])
-                set(i, up);
+            const float amount = note >= 90 ? 1.f :
+                std::clamp(static_cast<float>(damperLift(note)), 0.f, 1.f);
+            if (std::fabs(amount - lift[i]) > 0.001f)
+                set(i, amount);
         }
     }
 
@@ -107,15 +108,17 @@ public:
     }
 
 private:
-    void set(int i, bool up) {
+    void set(int i, float damperLift) {
         const int note = kLowest + i;
-        const double measuredT60 = PianoModel::sympatheticT60(note);
-        const double t60 = up ? std::clamp(measuredT60 * scale, 0.45, 7.0) : 0.075;
+        const float liftAmount = std::clamp(damperLift, 0.f, 1.f);
+        const double measuredT60 = std::clamp(
+            PianoModel::sympatheticT60(note) * scale, 0.45, 7.0);
+        const double t60 = 0.075 + liftAmount * (measuredT60 - 0.075);
         const double rad = std::exp(-6.90775527898 / (t60 * sr));
-        open[i] = up;
+        lift[i] = liftAmount;
         targetCr[i] = float(rad * std::cos(om[i]));
         targetCi[i] = float(rad * std::sin(om[i]));
-        targetDrive[i] = up ? float((1.0 - rad) * 0.30 * coupling[i]) : 0.f;
+        targetDrive[i] = float(liftAmount * (1.0 - rad) * 0.30 * coupling[i]);
     }
 
     std::array<float, kStrings> re {}, im {}, cr {}, ci {}, drive {};
@@ -123,7 +126,7 @@ private:
     std::array<float, kStrings> stepCr {}, stepCi {}, stepDrive {};
     std::array<float, kStrings> coupling {};
     std::array<double, kStrings> om {};
-    std::array<bool, kStrings> open {};
+    std::array<float, kStrings> lift {};
     double sr = 48000.0;
     double scale = 1.0;
 };
