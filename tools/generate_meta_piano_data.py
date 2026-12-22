@@ -706,8 +706,8 @@ def verify_checksums(zf: zipfile.ZipFile):
                 raise ValueError(f"source SHA-256 mismatch: {base}")
 
 
-def write_attack_bank(archive: Path, output: Path):
-    """Pack 400 ms after the detected attack onset as stereo PCM24."""
+def write_attack_bank(archive: Path, output: Path, measured_onsets: dict[str, int]):
+    """Pack 400 ms after each note's exact analyzed onset as stereo PCM24."""
     output.parent.mkdir(parents=True, exist_ok=True)
     sample_count = len(EXPECTED_KEYS) * len(LAYERS)
     header = struct.pack(
@@ -728,20 +728,16 @@ def write_attack_bank(archive: Path, output: Path):
 
         pcm_blocks = []
         for name in names:
+            onset_key = Path(name).name
+            if onset_key not in measured_onsets:
+                raise ValueError(f"missing measured onset for {onset_key}")
+            onset_frame = max(0, int(measured_onsets[onset_key]))
             payload = zf.read(name)
             with sf.SoundFile(io.BytesIO(payload), mode="r") as source:
                 if source.samplerate != 48000 or source.channels != 2 or source.subtype != "PCM_24":
                     raise ValueError(f"invalid attack sample format: {name}")
-                inspect_frames = min(int(source.frames), 2 * 48000)
-                inspection = source.read(inspect_frames, dtype="float32", always_2d=True)
-                mono = 0.5 * (inspection[:, 0].astype(np.float64) +
-                              inspection[:, 1].astype(np.float64))
-                env, env_step = frame_rms(mono, 48000)
-                onset_seconds = onset_from_envelope(env, env_step)
                 onset_frame = min(
-                    int(round(onset_seconds * 48000)),
-                    max(0, int(source.frames) - ATTACK_BANK_FRAMES),
-                )
+                    onset_frame, max(0, int(source.frames) - ATTACK_BANK_FRAMES))
                 source.seek(onset_frame)
                 audio = source.read(ATTACK_BANK_FRAMES, dtype="float32", always_2d=True)
 
@@ -827,7 +823,8 @@ def main():
         raise RuntimeError(json.dumps(failures[:20], indent=2))
     result = create_header(measurements, args.output, archive.name)
     if args.attack_bank:
-        result["attack_bank"] = write_attack_bank(archive, args.attack_bank)
+        measured_onsets = {item["file"]: item["onset_frame"] for item in measurements}
+        result["attack_bank"] = write_attack_bank(archive, args.attack_bank, measured_onsets)
     result["source_release"] = RELEASE_TAG
     result["source_archive"] = archive.name
     result["source_zip_sha256"] = hashlib.sha256(archive.read_bytes()).hexdigest()
