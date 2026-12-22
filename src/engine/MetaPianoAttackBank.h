@@ -50,7 +50,10 @@ public:
         return immutable;
     }
 
-    bool valid() const { return !pcm_.empty() && frames_ > 0; }
+    bool valid() const {
+        return !pcm_.empty() && frames_ > 0 &&
+               sourceOnsetFrames_.size() == size_t(kKeys * kLayers);
+    }
     int frames() const { return frames_; }
 
     const int32_t* sample(int midi, int layer) const {
