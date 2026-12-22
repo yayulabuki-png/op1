@@ -49,7 +49,7 @@ class PureSynthesisContractTests(unittest.TestCase):
         self.assertNotIn("static Interp sample(", adapter)
         self.assertNotIn("return sample(note", adapter)
         render_start = voice.index("void render(")
-        render_end = voice.index("\\nprivate:", render_start)
+        render_end = voice.index("\nprivate:", render_start)
         render_body = voice[render_start:render_end]
         self.assertNotIn("PianoModel::lookup(", render_body)
         self.assertIn("measured = PianoModel::lookup(", voice)
