@@ -49,6 +49,14 @@ void renderPartialEnvelopeBank(
     float* damperState, const float* damperStep,
     float* output, int outputStride) noexcept;
 
+void renderPartialEnvelopeBankScalar(
+    int partialCount, int frames,
+    const float* amplitudeBase, const float* amplitudeDelta,
+    const float* fraction, const float* commonEnvelope, const float* killGain,
+    float masterGain, bool damping,
+    float* damperState, const float* damperStep,
+    float* output, int outputStride) noexcept;
+
 void processNoiseBands(
     NoiseBandState* bands, int bandCount, int frames,
     const float* envelope, const float* pan, int bandStride,
