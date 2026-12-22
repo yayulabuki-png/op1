@@ -367,6 +367,8 @@ private:
             case WM_CREATE:
                 initializeUi();
                 renderer->prepare(kAudioRate, attackBankPath());
+                if (!renderer->hasAttackBank())
+                    setStatus(L"Meta Piano attack data missing. Reinstall the complete Standalone package.");
                 startAudio();
                 refreshMidiDevices();
                 SetTimer(hwnd, 1, 250, nullptr);
