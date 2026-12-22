@@ -310,7 +310,7 @@ public:
         streamer.writeFloat(tone.resonance);
         streamer.writeFloat(tone.space);
         streamer.writeFloat(outputGain);
-        streamer.writeFloat(globalSustain ? 1.0f : 0.0f);
+        streamer.writeFloat(globalSustain);
         streamer.writeFloat(globalSoftPedal ? 1.0f : 0.0f);
         return kResultOk;
     }
