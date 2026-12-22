@@ -18,6 +18,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <memory>
+#include <iterator>
 #include <windows.h>
 
 namespace Steinberg {
@@ -26,7 +27,7 @@ namespace {
 
 using namespace fmvst;
 
-void moduleAnchor() {}
+int moduleAnchor = 0;
 
 std::filesystem::path attackBankPath() {
     HMODULE module = nullptr;
