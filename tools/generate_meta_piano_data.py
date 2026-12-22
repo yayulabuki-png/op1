@@ -438,6 +438,15 @@ def analyze_wav(name: str, payload: bytes):
         p["ratio"] = ratio_tracks[h]
         p["stereo"] = np.clip(np.asarray(stereo_tracks[h], dtype=np.float64), -0.85, 0.85).tolist()
 
+    detected_partial_count = sum(1 for partial in partials if partial is not None)
+    searchable_partial_count = sum(
+        1 for harmonic in range(1, PARTIAL_COUNT + 1)
+        if harmonic * f0 < sr * 0.47
+    )
+    partial_detection_ratio = (
+        detected_partial_count / max(searchable_partial_count, 1)
+    )
+
     # Keep the spectral residual for shared modal-pole extraction.
     if residual_stable is None:
         residual_stable = np.zeros(FFT_SIZE // 2 + 1, dtype=np.float32)
@@ -463,6 +472,9 @@ def analyze_wav(name: str, payload: bytes):
         "duration": len(mono) / float(sr), "sample_rms": sample_rms,
         "peak_dbfs": db(float(np.max(np.abs(audio)))),
         "pitch_cents": 1200.0 * math.log2(f0 / f0_expected),
+        "partial_detected_count": detected_partial_count,
+        "partial_searchable_count": searchable_partial_count,
+        "partial_detection_ratio": partial_detection_ratio,
         "inharmonicity": inharmonicity, "attack": attack, "decay_t20": decay_t20,
         "envelope": envelope.tolist(), "partials": partials,
         "noise": [np.clip(np.asarray(track), 0.0, 8.0).tolist() for track in noise_tracks],
@@ -851,6 +863,11 @@ def main():
             "p10": percentile([m["inharmonicity"] for m in measurements], 10),
             "p90": percentile([m["inharmonicity"] for m in measurements], 90),
         },
+        "partial_detection_ratio": {
+            "median": percentile([m["partial_detection_ratio"] for m in measurements], 50),
+            "p10": percentile([m["partial_detection_ratio"] for m in measurements], 10),
+            "p90": percentile([m["partial_detection_ratio"] for m in measurements], 90),
+        },
         "decay_t20_s": {
             "median": percentile([m["decay_t20"] for m in measurements], 50),
             "p10": percentile([m["decay_t20"] for m in measurements], 10),
@@ -899,6 +916,9 @@ def main():
                 "peak_dbfs": item["peak_dbfs"],
                 "sample_rms": item["sample_rms"],
                 "pitch_cents": item["pitch_cents"],
+                "partial_detected_count": item["partial_detected_count"],
+                "partial_searchable_count": item["partial_searchable_count"],
+                "partial_detection_ratio": item["partial_detection_ratio"],
                 "inharmonicity": item["inharmonicity"],
                 "attack_seconds": item["attack"],
                 "decay_t20_seconds": item["decay_t20"],
