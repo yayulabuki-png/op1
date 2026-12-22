@@ -1,6 +1,7 @@
 #include "SimdKernels.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstdint>
 
 #if defined(_MSC_VER)
@@ -279,6 +280,8 @@ void processNoiseBandsScalar(
         const float* framePan = pan + frame * bandStride;
         for (int band = 0; band < bandCount; ++band) {
             NoiseBandState& z = bands[band];
+            if (z.b0 == 0.f)
+                continue;
             z.rng ^= z.rng << 13;
             z.rng ^= z.rng >> 17;
             z.rng ^= z.rng << 5;
