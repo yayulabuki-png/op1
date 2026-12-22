@@ -37,7 +37,7 @@ int main() {
     float cr[kOscillators] {}, ci[kOscillators] {};
     float gl[kOscillators] {}, gr[kOscillators] {}, baseGain[kOscillators] {};
     int partialIndex[kOscillators] {};
-    float envelope[kPartials][fmvst::kChunk] {};
+    float envelope[fmvst::kChunk][kPartials] {};
     float actualLeft[fmvst::kChunk][kKernelWidth] {};
     float actualRight[fmvst::kChunk][kKernelWidth] {};
     float expectedLeft[fmvst::kChunk][kKernelWidth] {};
@@ -46,7 +46,7 @@ int main() {
 
     for (int partial = 0; partial < kPartials; ++partial)
         for (int frame = 0; frame < fmvst::kChunk; ++frame)
-            envelope[partial][frame] = 0.25f + 0.015f * partial + 0.003f * frame;
+            envelope[frame][partial] = 0.25f + 0.015f * partial + 0.003f * frame;
 
     for (int i = 0; i < kOscillators; ++i) {
         const float phase = 0.07f * float(i + 1);
@@ -67,7 +67,7 @@ int main() {
                 const int index = oscillator + lane;
                 const int partial = partialIndex[index];
                 const float gain = partial >= 0
-                    ? envelope[partial][frame] * baseGain[index] : 0.f;
+                    ? envelope[frame][partial] * baseGain[index] : 0.f;
                 const float x = expectedRe[index];
                 const float y = expectedIm[index];
                 expectedRe[index] = x * cr[index] - y * ci[index];
@@ -80,7 +80,7 @@ int main() {
 
     renderOscillatorBank(
         re, im, cr, ci, gl, gr, baseGain, partialIndex, &envelope[0][0],
-        fmvst::kChunk, kOscillators, kFrames, &actualLeft[0][0],
+        kPartials, kOscillators, kFrames, &actualLeft[0][0],
         &actualRight[0][0], kKernelWidth);
 
     bool oscillatorMatch = true;
@@ -262,6 +262,77 @@ int main() {
             closeEnough(actualNoiseRight[frame], expectedNoiseRight[frame], 2.0e-6f);
     }
     check(noiseMatch, "AVX2/FMA3 noise-band filter matches scalar reference");
+
+
+    constexpr int kEnvelopePartials = 24;
+    float amplitudeBase[kEnvelopePartials] {};
+    float amplitudeDelta[kEnvelopePartials] {};
+    float envelopeFraction[kFrames] {};
+    float commonEnvelope[kFrames] {};
+    float killGain[kFrames] {};
+    float damperStep[kEnvelopePartials] {};
+    float actualDamper[kEnvelopePartials] {};
+    float expectedDamper[kEnvelopePartials] {};
+    float actualPartialEnvelope[kFrames][kEnvelopePartials] {};
+    float expectedPartialEnvelope[kFrames][kEnvelopePartials] {};
+    for (int partial = 0; partial < kEnvelopePartials; ++partial) {
+        amplitudeBase[partial] = 0.18f + 0.009f * float(partial);
+        amplitudeDelta[partial] = -0.035f + 0.0012f * float(partial);
+        damperStep[partial] = 0.996f - 0.00003f * float(partial);
+        actualDamper[partial] = expectedDamper[partial] =
+            0.92f + 0.002f * float(partial);
+    }
+    for (int frame = 0; frame < kFrames; ++frame) {
+        envelopeFraction[frame] = 0.03f * float(frame);
+        commonEnvelope[frame] = 0.91f - 0.012f * float(frame);
+        killGain[frame] = 1.f - 0.008f * float(frame);
+    }
+    constexpr float kEnvelopeMasterGain = 0.73f;
+    for (int partial = 0; partial < kEnvelopePartials; ++partial) {
+        for (int frame = 0; frame < kFrames; ++frame) {
+            const float amplitude = amplitudeBase[partial] +
+                amplitudeDelta[partial] * envelopeFraction[frame];
+            float value = commonEnvelope[frame] * amplitude * kEnvelopeMasterGain;
+            value *= expectedDamper[partial];
+            value *= killGain[frame];
+            expectedPartialEnvelope[frame][partial] = value;
+            expectedDamper[partial] *= damperStep[partial];
+        }
+    }
+    renderPartialEnvelopeBank(
+        kEnvelopePartials, kFrames, amplitudeBase, amplitudeDelta,
+        envelopeFraction, commonEnvelope, killGain, kEnvelopeMasterGain, true,
+        actualDamper, damperStep, &actualPartialEnvelope[0][0],
+        kEnvelopePartials);
+    bool partialEnvelopeMatch = true;
+    for (int partial = 0; partial < kEnvelopePartials; ++partial) {
+        partialEnvelopeMatch = partialEnvelopeMatch &&
+            closeEnough(actualDamper[partial], expectedDamper[partial], 2.0e-6f);
+    }
+    for (int frame = 0; frame < kFrames; ++frame) {
+        for (int partial = 0; partial < kEnvelopePartials; ++partial) {
+            partialEnvelopeMatch = partialEnvelopeMatch &&
+                closeEnough(actualPartialEnvelope[frame][partial],
+                            expectedPartialEnvelope[frame][partial], 2.0e-6f);
+        }
+    }
+    check(partialEnvelopeMatch,
+          "AVX2/FMA3 partial-envelope kernel matches scalar reference");
+
+    // With damping bypassed, the release-state array must remain untouched.
+    float dryDamper[kEnvelopePartials] {};
+    float dryDamperBefore[kEnvelopePartials] {};
+    float dryEnvelope[kFrames][kEnvelopePartials] {};
+    for (int partial = 0; partial < kEnvelopePartials; ++partial)
+        dryDamper[partial] = dryDamperBefore[partial] = 0.4f + 0.01f * partial;
+    renderPartialEnvelopeBank(
+        kEnvelopePartials, kFrames, amplitudeBase, amplitudeDelta,
+        envelopeFraction, commonEnvelope, killGain, kEnvelopeMasterGain, false,
+        dryDamper, damperStep, &dryEnvelope[0][0], kEnvelopePartials);
+    for (int partial = 0; partial < kEnvelopePartials; ++partial) {
+        check(closeEnough(dryDamper[partial], dryDamperBefore[partial]),
+              "partial damper state is unchanged while damping is bypassed");
+    }
 
     if (failures != 0) {
         std::fprintf(stderr, "%d SIMD test(s) failed\n", failures);
