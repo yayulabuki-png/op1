@@ -58,26 +58,31 @@ jobs:
             throw 'VST3 validator did not report zero failed tests.'
           }
 
-      - name: Package VST3
+      - name: Package VST3 with installer scripts
         shell: pwsh
         run: |
-          $bundle = Get-ChildItem -Path build -Recurse |
-            Where-Object { $_.Name -like '*.vst3' } |
+          $bundle = Get-ChildItem -Path build -Recurse -Directory -Filter '*.vst3' |
             Select-Object -First 1
           if ($null -eq $bundle) {
             throw 'VST3 bundle was not produced.'
           }
 
-          if ($bundle.PSIsContainer) {
-            $binary = Get-ChildItem -Path $bundle.FullName -Recurse -File |
-              Where-Object { $_.Extension -eq '.vst3' -or $_.Extension -eq '.dll' } |
-              Select-Object -First 1
-            if ($null -eq $binary) {
-              throw 'VST3 binary is missing from the bundle.'
-            }
+          $binary = Get-ChildItem -Path $bundle.FullName -Recurse -File |
+            Where-Object { $_.Extension -eq '.vst3' } |
+            Select-Object -First 1
+          if ($null -eq $binary) {
+            throw 'VST3 binary is missing from the bundle.'
           }
 
-          Compress-Archive -Path $bundle.FullName -DestinationPath 'Fmvst-Piano-Windows-x64-VST3.zip' -Force
+          $packageRoot = 'Fmvst-Piano-Windows-x64-VST3'
+          if (Test-Path $packageRoot) {
+            Remove-Item $packageRoot -Recurse -Force
+          }
+          New-Item -ItemType Directory -Path $packageRoot | Out-Null
+          Copy-Item -LiteralPath $bundle.FullName -Destination $packageRoot -Recurse
+          Copy-Item -LiteralPath 'tools/install_vst3.ps1' -Destination $packageRoot
+          Copy-Item -LiteralPath 'tools/uninstall_vst3.ps1' -Destination $packageRoot
+          Compress-Archive -Path "$packageRoot/*" -DestinationPath 'Fmvst-Piano-Windows-x64-VST3.zip' -Force
 
       - name: Upload VST3 package
         uses: actions/upload-artifact@v4
@@ -104,7 +109,7 @@ jobs:
       - name: Create release if RELEASE.md is present
         shell: pwsh
         env:
-          GH_TOKEN: ${{ github.token }}
+          GH_TOKEN: \${{ github.token }}
         run: |
           if (!(Test-Path 'RELEASE.md')) {
             Write-Host 'No RELEASE.md - skipping release.'
