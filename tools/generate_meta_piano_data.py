@@ -33,7 +33,7 @@ NOISE_EDGES = (35.0, 80.0, 160.0, 315.0, 630.0, 1250.0, 2500.0, 5000.0, 12000.0)
 ENVELOPE_TIMES = (
     0.000, 0.005, 0.010, 0.015, 0.020, 0.030, 0.040, 0.055, 0.075,
     0.100, 0.140, 0.200, 0.280, 0.400, 0.560, 0.800, 1.200, 1.800,
-    2.600, 3.800, 5.500, 8.000,
+    2.600, 3.800, 5.500, 8.000, 10.0, 12.0, 14.0, 16.0, 18.0,
 )
 PARTIAL_TIMES = (0.080, 0.160, 0.280, 0.450, 0.700, 1.050,
                  1.550, 2.250, 3.200, 4.500, 6.200, 8.500)
@@ -83,7 +83,7 @@ def frame_rms(signal: np.ndarray, sr: int, frame_ms: float = 2.5):
 def sample_curve(env: np.ndarray, step: float, onset_s: float, times):
     positions = (onset_s + np.asarray(times, dtype=np.float64)) / step - 0.5
     x = np.arange(len(env), dtype=np.float64)
-    values = np.interp(positions, x, env, left=0.0, right=float(env[-1]))
+    values = np.interp(positions, x, env, left=0.0, right=0.0)
     return np.maximum(values, 0.0)
 
 
@@ -295,7 +295,10 @@ def analyze_wav(name: str, payload: bytes):
                 current_frequencies.append(None)
                 continue
             phz, amplitude, _ = picked
-            partial_tracks[h - 1].append(float(amplitude / sample_rms))
+            envelope_at_time = float(np.interp(
+                relative_time, ENVELOPE_TIMES, envelope, left=0.0, right=0.0))
+            relative_amplitude = amplitude / max(sample_rms * envelope_at_time, 1e-12)
+            partial_tracks[h - 1].append(float(relative_amplitude))
             ratio_tracks[h - 1].append(float(phz / (h * f0)))
             current_frequencies.append(phz)
             radius = max(5.0, phz * 0.007)
@@ -306,7 +309,10 @@ def analyze_wav(name: str, payload: bytes):
             mask = (tf >= lo) & (tf < min(hi, sr * 0.5))
             band_rms = math.sqrt(float(np.sum(residual[mask] ** 2)) * 2.0 /
                                  max(float(np.count_nonzero(mask)), 1))
-            noise_tracks[band_index].append(float(band_rms / sample_rms))
+            envelope_at_time = float(np.interp(
+                relative_time, ENVELOPE_TIMES, envelope, left=0.0, right=0.0))
+            noise_tracks[band_index].append(
+                float(band_rms / max(sample_rms * envelope_at_time, 1e-12)))
 
         if time_index == 5:
             residual_stable = residual.astype(np.float32)
@@ -470,7 +476,10 @@ def create_header(measurements, output: Path, archive_name: str):
                 mask = np.abs(freqs - mode) <= radius
                 value = float(np.sqrt(np.sum(residual[mask] ** 2) /
                                       max(np.count_nonzero(mask), 1)))
-                body_amp.append(min(0.25, value * 0.035))
+                envelope_at_mode_time = float(np.interp(
+                    1.05, ENVELOPE_TIMES, item["envelope"], left=0.0, right=0.0))
+                normalized_mode = value / max(item["sample_rms"] * envelope_at_mode_time, 1e-12)
+                body_amp.append(min(0.30, normalized_mode * 0.025))
             lines.append("    {")
             scalar_fields = [
                 item["pitch_cents"], item["inharmonicity"], item["attack"],
