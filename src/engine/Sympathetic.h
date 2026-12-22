@@ -22,10 +22,12 @@ public:
             ? std::clamp(sustainScale, 0.1, 5.0) : 1.0;
         for (int i = 0; i < kStrings; ++i) {
             const int note = kLowest + i;
+            const double cents = PianoModel::pitchCents(note);
             const double b = PianoModel::inharmonicity(note);
-            const double base = 440.0 * std::pow(2.0, (note - 69) / 12.0);
-            // Fundamental remains at the measured key pitch; stiffness affects
-            // the coupled string's effective phase progression very slightly.
+            const double base = 440.0 * std::pow(
+                2.0, (note - 69) / 12.0 + cents / 1200.0);
+            // Keep the measured fundamental tuning and add a small stiffness
+            // correction to the resonator's effective centre frequency.
             const double f = base * std::sqrt((1.0 + b) / (1.0 + 0.35 * b));
             om[i] = 6.283185307179586 * f / sr;
             re[i] = im[i] = 0.f;
