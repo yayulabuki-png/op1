@@ -240,6 +240,11 @@ def analyze_wav(name: str, payload: bytes):
         })
         raw_amps.append(float(amp / max(fundamental_amp, 1e-30)))
 
+    if len(partials) < PARTIAL_COUNT:
+        missing = PARTIAL_COUNT - len(partials)
+        partials.extend([None] * missing)
+        raw_amps.extend([0.0] * missing)
+
     B = float(statistics.median(b_values)) if b_values else 0.0002
 
     # Track each partial at several points after the attack. The early and late
