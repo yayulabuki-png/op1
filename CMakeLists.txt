@@ -16,6 +16,7 @@ if(NOT EXISTS "${FMVST_META_PIANO_HEADER}")
             --cache "${CMAKE_CURRENT_BINARY_DIR}/downloads/meta-open-sound-meta-piano-wav.zip"
             --output "${FMVST_META_PIANO_HEADER}"
             --report "${FMVST_GENERATED_DATA_DIR}/MetaPianoData.provenance.json"
+            --measurements "${FMVST_GENERATED_DATA_DIR}/MetaPianoMeasurements.json"
     RESULT_VARIABLE FMVST_META_PIANO_RESULT
   )
   if(NOT FMVST_META_PIANO_RESULT EQUAL 0)
