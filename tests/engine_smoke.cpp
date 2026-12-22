@@ -29,11 +29,11 @@ int main() {
     for (int note = 21; note <= 108; ++note) {
         for (int velocity : {1, 24, 32, 48, 64, 80, 96, 112, 127}) {
             const auto sample = PianoModel::sample(note, velocity);
-            check(std::isfinite(sample.cents) && std::isfinite(sample.logB),
+            check(std::isfinite(sample.cents) && std::isfinite(sample.inharmonicity),
                   "Meta Piano pitch and stiffness measurements are finite");
             check(sample.attack >= 0.006f && sample.attack <= 0.12f,
                   "Meta Piano measured attack is clamped to the supported range");
-            check(sample.releaseT20 > 0.f && std::isfinite(sample.releaseT20),
+            check(sample.decayT20 > 0.f && std::isfinite(sample.decayT20),
                   "Meta Piano measured decay is finite");
             bool hasPartial = false;
             for (int h = 0; h < PianoModel::partials(); ++h) {
@@ -96,7 +96,7 @@ int main() {
     for (int note = 0; note <= 127; ++note) {
         for (int velocity : {0, 1, 30, 62, 94, 126, 127, 200, -10}) {
             const auto sample = PianoModel::sample(note, velocity);
-            check(std::isfinite(sample.cents) && std::isfinite(sample.logB), "sample pitch parameters are finite");
+            check(std::isfinite(sample.cents) && std::isfinite(sample.inharmonicity), "sample pitch parameters are finite");
             for (int h = 0; h < PianoModel::partials(); ++h) {
                 const auto& p = sample.partial[h];
                 check(std::isfinite(p.a1) && std::isfinite(p.a2) && std::isfinite(p.t1)
