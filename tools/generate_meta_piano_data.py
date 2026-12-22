@@ -618,6 +618,62 @@ def verify_checksums(zf: zipfile.ZipFile):
                 raise ValueError(f"source SHA-256 mismatch: {base}")
 
 
+def write_attack_bank(archive: Path, output: Path):
+    """Pack first 400 ms of every source WAV as interleaved stereo PCM24."""
+    output.parent.mkdir(parents=True, exist_ok=True)
+    header = struct.pack(
+        "<4s7I", b"MTPA", 1, 48000, ATTACK_BANK_FRAMES,
+        len(EXPECTED_KEYS), len(LAYERS), 2, 24,
+    )
+    digest = hashlib.sha256()
+    with zipfile.ZipFile(archive) as zf, output.open("wb") as stream:
+        stream.write(header)
+        digest.update(header)
+        names = sorted(
+            [name for name in zf.namelist() if name.lower().endswith(".wav")],
+            key=parse_filename,
+        )
+        expected_count = len(EXPECTED_KEYS) * len(LAYERS)
+        if len(names) != expected_count:
+            raise ValueError(f"expected {expected_count} attack samples, got {len(names)}")
+        for name in names:
+            payload = zf.read(name)
+            with sf.SoundFile(io.BytesIO(payload), mode="r") as source:
+                if source.samplerate != 48000 or source.channels != 2 or source.subtype != "PCM_24":
+                    raise ValueError(f"invalid attack sample format: {name}")
+                audio = source.read(ATTACK_BANK_FRAMES, dtype="float32", always_2d=True)
+            if len(audio) < ATTACK_BANK_FRAMES:
+                padded = np.zeros((ATTACK_BANK_FRAMES, 2), dtype=np.float32)
+                padded[:len(audio)] = audio
+                audio = padded
+            pcm = np.rint(
+                np.clip(audio, -1.0, 1.0 - (1.0 / 8388608.0)) * 8388608.0
+            ).astype(np.int32)
+            unsigned = pcm.astype(np.uint32) & 0xFFFFFF
+            packed = np.empty((ATTACK_BANK_FRAMES, 2, 3), dtype=np.uint8)
+            packed[..., 0] = unsigned & 0xFF
+            packed[..., 1] = (unsigned >> 8) & 0xFF
+            packed[..., 2] = (unsigned >> 16) & 0xFF
+            block = packed.tobytes(order="C")
+            stream.write(block)
+            digest.update(block)
+    expected_bytes = (len(header) + len(EXPECTED_KEYS) * len(LAYERS)
+                      * ATTACK_BANK_FRAMES * 2 * 3)
+    if output.stat().st_size != expected_bytes:
+        raise IOError(
+            f"attack bank size mismatch: {output.stat().st_size} != {expected_bytes}"
+        )
+    return {
+        "path": output.name,
+        "frames_per_sample": ATTACK_BANK_FRAMES,
+        "duration_seconds": ATTACK_BANK_SECONDS,
+        "samples": len(EXPECTED_KEYS) * len(LAYERS),
+        "format": "PCM_24_STEREO_48000",
+        "bytes": output.stat().st_size,
+        "sha256": digest.hexdigest(),
+    }
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--input", type=Path, help="full Meta Piano WAV release ZIP")
