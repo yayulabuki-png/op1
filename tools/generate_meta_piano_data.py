@@ -260,28 +260,34 @@ def analyze_wav(name: str, payload: bytes):
             found = peak_in_band(tf, ts, center, max(4.0, center * 0.025))
             tracks[h - 1].append(found[1] if found is not None else None)
 
-    # Noise-band proportions are estimated from early, post-attack energy.
+    # Noise-band proportions use the residual after removing measured partials.
     noise = []
     power = spectrum * spectrum
-    total = float(np.sum(power) + 1e-30)
+    residual = spectrum.copy()
+    for h, item in enumerate(partials, start=1):
+        if item is None:
+            continue
+        partial_hz = h * f0 * item["ratio"]
+        mask = np.abs(freqs - partial_hz) <= max(3.0, partial_hz * 0.006)
+        residual[mask] = 0.0
+    residual_power = float(np.sum(residual * residual)) + 1e-30
     for lo, hi in zip(NOISE_EDGES[:-1], NOISE_EDGES[1:]):
         mask = (freqs >= lo) & (freqs < min(hi, sr * 0.5))
-        noise.append(float(np.sqrt(np.sum(power[mask]) / total)))
+        noise.append(float(np.sqrt(np.sum(residual[mask] ** 2) / residual_power)))
+    body_profile = None
+    if 48 <= midi <= 84 and layer == 3:
+        body_profile = {
+            "freqs": freqs.astype(np.float32).tolist(),
+            "residual": (residual / max(float(np.max(residual)), 1e-15)).astype(np.float32).tolist(),
+        }
 
     return {
         "midi": midi, "layer": layer, "sha256": hashlib.sha256(payload).hexdigest(),
         "sample_rms": sample_rms, "pitch_cents": 1200.0 * math.log2(f0 / f0_expected),
         "inharmonicity": B, "attack": attack, "decay_t20": decay_t20,
         "partials": partials, "raw_amps": raw_amps, "tracks": tracks,
-        "track_times": track_times, "noise": noise,
+        "track_times": track_times, "noise": noise, "body_profile": body_profile,
     }
-
-
-def fmt(value: float) -> str:
-    x = float(value)
-    if not math.isfinite(x) or abs(x) < 1e-30:
-        x = 0.0
-    return f"{x:.8g}f"
 
 
 def create_header(measurements, output: Path, archive_name: str):
@@ -314,32 +320,42 @@ def create_header(measurements, output: Path, archive_name: str):
         "struct Note { float cents, inharmonicity, attack, releaseT20, rms; float noise[kNoiseBands]; Partial partial[kPartials]; };",
     ]
 
-    for m in measurements:
-        if 40 <= m["midi"] <= 88 and m["layer"] == 3:
-            continue
-    body_spectrum = None
     body_freqs = list(BODY_FALLBACK)
     body_tau = [0.22] * 10
-
-    # A low-cost aggregate residual spectrum identifies repeatable body resonances.
-    accum = None
-    accum_freqs = None
-    for midi in range(48, 85):
-        m = keyed[(midi, 3)]
-        # A compact spectrum from the midrange source, with harmonic bins removed.
-        # The generator re-reads the corresponding ZIP member to keep memory bounded.
-        # Resonance candidates are refined below only when raw spectra are available.
-    # The Meta Piano source is a close-miked upright; use measured spectral centroid
-    # statistics to nudge ten broad body poles around the observed midrange envelope.
-    mid_centroids = []
-    for m in measurements:
-        if 48 <= m["midi"] <= 84:
-            p = [x["raw"] for x in m["partials"] if x is not None]
-            if p:
-                mid_centroids.append(float(np.average(np.arange(1, len(p) + 1), weights=p)) * 180.0)
-    centre = float(np.median(mid_centroids)) if mid_centroids else 520.0
-    body_freqs = [float(np.clip(v * (0.92 + 0.16 * (centre / 520.0)), 38.0, 1800.0))
-                  for v in BODY_FALLBACK]
+    profiles = [m["body_profile"] for m in measurements if m.get("body_profile")]
+    if profiles:
+        reference_freqs = np.asarray(profiles[0]["freqs"], dtype=np.float64)
+        aligned = []
+        for profile in profiles:
+            freqs = np.asarray(profile["freqs"], dtype=np.float64)
+            residual = np.asarray(profile["residual"], dtype=np.float64)
+            if len(freqs) == len(reference_freqs) and np.allclose(freqs, reference_freqs):
+                aligned.append(residual)
+        if aligned:
+            aggregate = np.median(np.vstack(aligned), axis=0)
+            lo = int(np.searchsorted(reference_freqs, 45.0))
+            hi = int(np.searchsorted(reference_freqs, 1800.0))
+            candidates = []
+            for idx in range(max(lo + 1, 1), min(hi - 1, len(aggregate) - 1)):
+                if aggregate[idx] >= aggregate[idx - 1] and aggregate[idx] > aggregate[idx + 1]:
+                    candidates.append(idx)
+            candidates.sort(key=lambda idx: float(aggregate[idx]), reverse=True)
+            chosen = []
+            for idx in candidates:
+                hz = float(reference_freqs[idx])
+                if all(abs(hz - old) >= 24.0 for old in chosen):
+                    chosen.append(hz)
+                if len(chosen) == 10:
+                    break
+            if chosen:
+                chosen.sort()
+                body_freqs = chosen[:10]
+                while len(body_freqs) < 10:
+                    body_freqs.append(float(BODY_FALLBACK[len(body_freqs)]))
+    mid_decay = [m["decay_t20"] for m in measurements if 40 <= m["midi"] <= 84]
+    median_t20 = float(np.median(mid_decay)) if mid_decay else 2.5
+    body_base_tau = float(np.clip(median_t20 * 0.11, 0.08, 0.42))
+    body_tau = [float(np.clip(body_base_tau * (1.0 - 0.035 * i), 0.06, 0.45)) for i in range(10)]
 
     lines.append("inline constexpr float kBodyHz[kBodyModes] = { " + ", ".join(fmt(v) for v in body_freqs) + " };")
     lines.append("inline constexpr float kBodyTau[kBodyModes] = { " + ", ".join(fmt(v) for v in body_tau) + " };")
