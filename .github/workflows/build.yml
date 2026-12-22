@@ -30,7 +30,7 @@ jobs:
           New-Item -ItemType Directory -Force -Path 'build/meta-piano-release' | Out-Null
           New-Item -ItemType Directory -Force -Path 'build/generated-data' | Out-Null
           gh release download meta-piano-v1.0.1 --repo facebookincubator/Meta-open-sound --pattern 'meta-open-sound-meta-piano-wav.zip' --dir build/meta-piano-release
-          python tools/generate_meta_piano_data.py --input build/meta-piano-release/meta-open-sound-meta-piano-wav.zip --output build/generated-data/MetaPianoData.h --report build/generated-data/MetaPianoData.provenance.json
+          python tools/generate_meta_piano_data.py --input build/meta-piano-release/meta-open-sound-meta-piano-wav.zip --output build/generated-data/MetaPianoData.h --report build/generated-data/MetaPianoData.provenance.json --measurements build/generated-data/MetaPianoMeasurements.json
 
       - name: Configure
         run: cmake -B build -DCMAKE_BUILD_TYPE=Release -DFMVST_BUILD_VST3=ON
@@ -42,6 +42,7 @@ jobs:
           path: |
             build/generated-data/MetaPianoData.h
             build/generated-data/MetaPianoData.provenance.json
+            build/generated-data/MetaPianoMeasurements.json
           retention-days: 30
 
       - name: Build Steinberg validator
