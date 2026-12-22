@@ -91,7 +91,6 @@ public:
                 0.06f, h < 8 ? 3.6f : 1.8f);
             const float phase = 0.35f * random();
             const float timbreGain = partialGain(frequency, tone);
-            const float stereo = std::clamp(p.stereo, -0.8f, 0.8f);
 
             // The three close components are a compact unison approximation.
             // Their amplitudes are normalized; the measured partial curve drives
@@ -401,7 +400,7 @@ private:
 
     static float noiseTrim(int bandIndex) {
         static constexpr float trims[PianoModel::noiseBands()] = {
-            0.30f, 0.34f, 0.42f, 0.48f, 0.42f, 0.32f, 0.23f, 0.14f
+            0.26f, 0.30f, 0.34f, 0.40f, 0.46f, 0.44f, 0.37f, 0.29f, 0.20f, 0.12f
         };
         return trims[bandIndex];
     }
