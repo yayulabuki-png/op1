@@ -7,7 +7,7 @@
 #include "pluginterfaces/base/funknownimpl.h"
 #include "pluginterfaces/vst/ivstevents.h"
 #include "pluginterfaces/vst/ivstparameterchanges.h"
-#include "pluginterfaces/vst/ivstmidimapping.h"
+#include "pluginterfaces/vst/ivsteditcontroller.h"
 #include "pluginterfaces/vst/ivstmidicontrollers.h"
 #include "base/source/fstreamer.h"
 
@@ -60,7 +60,7 @@ public:
             return result;
 
         addAudioOutput(STR16("Stereo Out"), SpeakerArr::kStereo);
-        addEventInput(STR16("MIDI In"), 1);
+        addEventInput(STR16("MIDI In"), 16);
 
         const int32 flags = ParameterInfo::kCanAutomate;
         parameters.addParameter(USTRING("Brightness"), nullptr,
@@ -125,11 +125,11 @@ public:
                                                     ParamID& tag) SMTG_OVERRIDE {
         if (busIndex != 0)
             return kResultFalse;
-        if (midiControllerNumber == kCtrlSustain) {
+        if (midiControllerNumber == kCtrlSustainOnOff) {
             tag = kSustainId;
             return kResultTrue;
         }
-        if (midiControllerNumber == kCtrlSoftPedal) {
+        if (midiControllerNumber == kCtrlSoftPedalOnOff) {
             tag = kSoftPedalId;
             return kResultTrue;
         }
