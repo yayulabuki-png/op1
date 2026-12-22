@@ -46,6 +46,7 @@ struct PianoModel {
         float noise[pianodata::kNoiseBands][pianodata::kPartialPoints] {};
         float noisePan[pianodata::kNoiseBands][pianodata::kPartialPoints] {};
         float bodyAmp[pianodata::kBodyModes] {};
+        float bodyPan[pianodata::kBodyModes] {};
         Partial partial[pianodata::kPartials] {};
     };
 
@@ -141,11 +142,14 @@ struct PianoModel {
         }
         for (int mode = 0; mode < bodyModes(); ++mode) {
             float energy = 0.f;
+            float pan = 0.f;
             for (int i = 0; i < 4; ++i) {
                 const float value = src[i]->bodyAmp[mode];
                 energy += w[i] * w[i] * value * value;
+                pan += w[i] * invWeightSum * src[i]->bodyPan[mode];
             }
             out.bodyAmp[mode] = std::sqrt(std::max(0.f, energy * invWeightPower));
+            out.bodyPan[mode] = std::clamp(pan, -0.85f, 0.85f);
         }
 
         for (int h = 0; h < partials(); ++h) {
