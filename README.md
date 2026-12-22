@@ -4,11 +4,20 @@ Windows-first measured piano instrument and synthesis engine.
 
 ## Current build targets
 
+- **Windows x64 standalone desktop piano app** (native window, audio, MIDI input)
 - **Windows x64 VST3 instrument** (Steinberg VST 3 SDK)
 - Standalone WAV demo
-- Engine, data-restore, and VST3 validator checks
+- Engine, data-restore, installer, and VST3 validator checks
 
 CLAP is not part of this project.
+
+## Standalone Windows app
+
+The standalone app runs without a DAW. It includes an on-screen 88-key keyboard, computer-keyboard playing, Windows MIDI input selection, sustain/soft pedals, and Brightness, Warmth, String Resonance, Room, and Output controls. Audio is sent to the Windows default output device using waveOut at 48 kHz stereo.
+
+Download the `fmvst-piano-standalone-windows` artifact from GitHub Actions, extract it, and launch `Fmvst Piano.exe`. No separate VST host is required. Choose the Windows default audio device before launching.
+
+The standalone currently targets Windows x64. The CI runs its headless renderer self-test before packaging.
 
 ## Windows build
 
@@ -53,6 +62,7 @@ The first VST3 milestone provides host parameter controls but does not yet inclu
 - `src/dsp`: effects and SIMD helpers
 - `src/data/encoded`: compact, ordered Base64 archive chunks and manifest
 - `vst3`: Windows VST3 wrapper
+- `standalone`: native Windows desktop app
 - `tests`: engine and data-restore smoke tests
 - `tools`: VST3 install scripts, data restore, package, analysis, and WAV validation scripts
 
