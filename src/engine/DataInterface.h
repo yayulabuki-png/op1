@@ -47,6 +47,8 @@ struct PianoModel {
 
     static Interp sample(int note, int velocityValue) {
         Interp out {};
+        out.cents = out.attack = out.decayT20 = out.rms = 0.f;
+        out.stereoCorr = out.stereoWidthDb = 0.f;
         const int key = std::clamp(note, midi(0), midi(keys() - 1));
         int k0 = 0;
         while (k0 < keys() - 2 && key >= midi(k0 + 1))
@@ -89,37 +91,50 @@ struct PianoModel {
             &pianodata::kNotes[k1][v1]
         };
 
+        float weightSum = 0.f;
+        for (int i = 0; i < 4; ++i)
+            weightSum += w[i];
+        const float invWeightSum = 1.f / std::max(weightSum, 1e-6f);
         float logB = 0.f;
+        float rmsPower = 0.f;
         for (int i = 0; i < 4; ++i) {
-            out.cents += w[i] * src[i]->cents;
-            logB += w[i] * std::log(std::max(src[i]->inharmonicity, 1e-7f));
-            out.attack += w[i] * src[i]->attack;
-            out.decayT20 += w[i] * src[i]->decayT20;
-            out.rms += w[i] * src[i]->rms;
-            out.stereoCorr += w[i] * src[i]->stereoCorr;
-            out.stereoWidthDb += w[i] * src[i]->stereoWidthDb;
+            const float wn = w[i] * invWeightSum;
+            out.cents += wn * src[i]->cents;
+            logB += wn * std::log(std::max(src[i]->inharmonicity, 1e-7f));
+            out.attack += wn * src[i]->attack;
+            out.decayT20 += wn * src[i]->decayT20;
+            rmsPower += w[i] * w[i] * src[i]->rms * src[i]->rms;
+            out.stereoCorr += wn * src[i]->stereoCorr;
+            out.stereoWidthDb += wn * src[i]->stereoWidthDb;
         }
+        out.rms = std::sqrt(std::max(0.f, rmsPower));
         out.inharmonicity = std::exp(logB);
 
         for (int point = 0; point < envelopePoints(); ++point) {
-            float value = 0.f;
-            for (int i = 0; i < 4; ++i)
-                value += w[i] * src[i]->envelope[point];
-            out.envelope[point] = std::max(0.f, value);
+            float energy = 0.f;
+            for (int i = 0; i < 4; ++i) {
+                const float value = src[i]->envelope[point];
+                energy += w[i] * w[i] * value * value;
+            }
+            out.envelope[point] = std::sqrt(std::max(0.f, energy));
         }
         for (int band = 0; band < noiseBands(); ++band) {
             for (int point = 0; point < partialPoints(); ++point) {
-                float value = 0.f;
-                for (int i = 0; i < 4; ++i)
-                    value += w[i] * src[i]->noise[band][point];
-                out.noise[band][point] = std::max(0.f, value);
+                float energy = 0.f;
+                for (int i = 0; i < 4; ++i) {
+                    const float value = src[i]->noise[band][point];
+                    energy += w[i] * w[i] * value * value;
+                }
+                out.noise[band][point] = std::sqrt(std::max(0.f, energy));
             }
         }
         for (int mode = 0; mode < bodyModes(); ++mode) {
-            float value = 0.f;
-            for (int i = 0; i < 4; ++i)
-                value += w[i] * src[i]->bodyAmp[mode];
-            out.bodyAmp[mode] = std::max(0.f, value);
+            float energy = 0.f;
+            for (int i = 0; i < 4; ++i) {
+                const float value = src[i]->bodyAmp[mode];
+                energy += w[i] * w[i] * value * value;
+            }
+            out.bodyAmp[mode] = std::sqrt(std::max(0.f, energy));
         }
 
         for (int h = 0; h < partials(); ++h) {
