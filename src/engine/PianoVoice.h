@@ -27,6 +27,7 @@ public:
     double detune = 1.0;
 
     void prepare(double rate) {
+        (void)dsp::avx2FmaActive(); // Resolve CPU dispatch before audio rendering.
         PianoModel::preload();
         sr = (std::isfinite(rate) && rate >= 8000.0 && rate <= 384000.0)
             ? rate : 48000.0;
