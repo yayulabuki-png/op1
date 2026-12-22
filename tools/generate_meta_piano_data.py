@@ -564,6 +564,7 @@ def create_header(measurements, output: Path, archive_name: str):
         "struct Partial { float phase, secondaryPhase, beatCents, unisonLevel; float amplitude[kPartialPoints]; float ratio[kPartialPoints]; float stereo[kPartialPoints]; };",
         "struct Note { float cents, inharmonicity, attack, decayT20, rms, stereoCorr, stereoWidthDb; "
         "float envelope[kEnvelopePoints]; float noise[kNoiseBands][kPartialPoints]; "
+        "float noisePan[kNoiseBands][kPartialPoints]; "
         "float bodyAmp[kBodyModes]; Partial partial[kPartials]; };",
         "inline constexpr Note kNotes[kKeys][kLayers] = {",
     ]
@@ -596,6 +597,10 @@ def create_header(measurements, output: Path, archive_name: str):
             lines.append("      {")
             for band in item["noise"]:
                 lines.append("        { " + ", ".join(fmt(min(0.18, v * 0.018)) for v in band) + " },")
+            lines.append("      },")
+            lines.append("      {")
+            for band in item["noise_stereo"]:
+                lines.append("        { " + ", ".join(fmt(v) for v in band) + " },")
             lines.append("      },")
             lines.append("      { " + ", ".join(fmt(v) for v in body_amp) + " },")
             lines.append("      {")
@@ -850,6 +855,7 @@ def main():
                 "envelope_rms_relative_to_sample_rms": item["envelope"],
                 "partials": item["partials"],
                 "noise_band_rms_relative_to_sample_rms": item["noise"],
+                "noise_band_stereo_balance": item["noise_stereo"],
                 "body_mode_excitation": item["body_modes"],
             })
         payload = json.dumps(details, separators=(",", ":"), ensure_ascii=False, allow_nan=False)
