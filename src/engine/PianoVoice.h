@@ -249,8 +249,8 @@ public:
         updateOscillatorFrequencies(startSeconds);
 
         float partialEnvelope[PianoModel::partials()][kChunk] {};
-        float noiseEnvelope[PianoModel::noiseBands()][kChunk] {};
-        float noisePanEnvelope[PianoModel::noiseBands()][kChunk] {};
+        float noiseEnvelope[kChunk][PianoModel::noiseBands()] {};
+        float noisePanEnvelope[kChunk][PianoModel::noiseBands()] {};
         float noteEnvelope[kChunk] {};
         std::array<float, PianoModel::partials()> partialDamper = partialDamperState;
         float bodyDamper = bodyDamperState;
@@ -281,9 +281,9 @@ public:
             for (int b = 0; b < PianoModel::noiseBands(); ++b) {
                 const float residual = interpolateCurve(
                     measured.noise[b], partialSegment, partialFraction);
-                noiseEnvelope[b][k] = commonEnvelope * residual * masterGain
+                noiseEnvelope[k][b] = commonEnvelope * residual * masterGain
                                     * noiseTrim(b) * killGain * damperGain;
-                noisePanEnvelope[b][k] = std::clamp(
+                noisePanEnvelope[k][b] = std::clamp(
                     interpolateCurve(measured.noisePan[b], partialSegment, partialFraction),
                     -0.85f, 0.85f);
             }
@@ -308,6 +308,13 @@ public:
             bodyLeft.data(), bodyRight.data(), noteEnvelope,
             &bodyAccum[0][0][0], &bodyAccum[1][0][0], dsp::kKernelWidth);
 
+        float noiseLeft[kChunk] {};
+        float noiseRight[kChunk] {};
+        dsp::processNoiseBands(
+            band.data(), PianoModel::noiseBands(), n,
+            &noiseEnvelope[0][0], &noisePanEnvelope[0][0],
+            PianoModel::noiseBands(), noiseLeft, noiseRight);
+
         float peak = 0.f;
         for (int k = 0; k < n; ++k) {
             float l = 0.f;
@@ -319,22 +326,8 @@ public:
                 r += bodyAccum[1][k][lane];
             }
 
-            for (int b = 0; b < PianoModel::noiseBands(); ++b) {
-                Band& z = band[static_cast<size_t>(b)];
-                if (z.b0 == 0.f)
-                    continue;
-                const float input = random(z.rng);
-                const float y = z.b0 * (input - z.x2) - z.a1 * z.y1 - z.a2 * z.y2;
-                z.x2 = z.x1;
-                z.x1 = input;
-                z.y2 = z.y1;
-                z.y1 = y;
-                const float noise = y * noiseEnvelope[b][k];
-                const float pan = noisePanEnvelope[b][k];
-                const float panNorm = 1.f / std::sqrt(1.f + pan * pan);
-                l += noise * (1.f - pan) * panNorm;
-                r += noise * (1.f + pan) * panNorm;
-            }
+            l += noiseLeft[k];
+            r += noiseRight[k];
 
             const float additiveMid = 0.5f * (l + r);
             const float additiveSide = 0.5f * (l - r) * stereoWidthCorrection;
@@ -363,11 +356,7 @@ public:
     }
 
 private:
-    struct Band {
-        float b0 = 0.f, a1 = 0.f, a2 = 0.f;
-        float x1 = 0.f, x2 = 0.f, y1 = 0.f, y2 = 0.f;
-        uint32_t rng = 1;
-    };
+    using Band = dsp::NoiseBandState;
 
     PianoModel::Interp measured {};
     std::array<float, kOsc> re {}, im {}, cr {}, ci {}, omega {}, radius {};
