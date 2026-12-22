@@ -161,8 +161,11 @@ public:
             bim[m] = amplitude * std::sin(float(0.3 * random()));
             bcr[m] = float(radius * std::cos(om));
             bci[m] = float(radius * std::sin(om));
-            bodyLeft[m] = std::clamp(1.f - 0.12f * registerPan, 0.75f, 1.25f);
-            bodyRight[m] = std::clamp(1.f + 0.12f * registerPan, 0.75f, 1.25f);
+            const float modePan = std::clamp(
+                measured.bodyPan[m] + 0.10f * registerPan, -0.80f, 0.80f);
+            const float modePanNorm = 1.f / std::sqrt(1.f + modePan * modePan);
+            bodyLeft[m] = (1.f - modePan) * modePanNorm;
+            bodyRight[m] = (1.f + modePan) * modePanNorm;
         }
 
         fade = 1.f;
