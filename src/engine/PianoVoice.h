@@ -302,6 +302,12 @@ public:
             kChunk, used, n, &accum[0][0][0], &accum[1][0][0],
             dsp::kKernelWidth);
 
+        float bodyAccum[2][kChunk][dsp::kKernelWidth] = {};
+        dsp::renderBodyModes(
+            kBody, n, bre.data(), bim.data(), bcr.data(), bci.data(),
+            bodyLeft.data(), bodyRight.data(), noteEnvelope,
+            &bodyAccum[0][0][0], &bodyAccum[1][0][0], dsp::kKernelWidth);
+
         float peak = 0.f;
         for (int k = 0; k < n; ++k) {
             float l = 0.f;
@@ -309,15 +315,8 @@ public:
             for (int lane = 0; lane < dsp::kKernelWidth; ++lane) {
                 l += accum[0][k][lane];
                 r += accum[1][k][lane];
-            }
-
-            for (int m = 0; m < kBody; ++m) {
-                const float mode = bim[m] * noteEnvelope[k];
-                l += mode * bodyLeft[m];
-                r += mode * bodyRight[m];
-                const float nx = bre[m] * bcr[m] - bim[m] * bci[m];
-                bim[m] = bre[m] * bci[m] + bim[m] * bcr[m];
-                bre[m] = nx;
+                l += bodyAccum[0][k][lane];
+                r += bodyAccum[1][k][lane];
             }
 
             for (int b = 0; b < PianoModel::noiseBands(); ++b) {
