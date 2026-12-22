@@ -213,6 +213,8 @@ def analyze_wav(name: str, payload: bytes):
         raise ValueError(f"{name}: fundamental not found")
     f0, _, _ = fundamental
 
+    left_stable = fft_profile(left, sr, stable_centre, 0.24)
+    right_stable = fft_profile(right, sr, stable_centre, 0.24)
     stable_partials = []
     b_values = []
     for h in range(1, PARTIAL_COUNT + 1):
@@ -469,7 +471,7 @@ def create_header(measurements, output: Path, archive_name: str):
         f"inline constexpr int kPartials = {PARTIAL_COUNT};",
         f"inline constexpr int kEnvelopePoints = {len(ENVELOPE_TIMES)};",
         f"inline constexpr int kPartialPoints = {len(PARTIAL_TIMES)};",
-        "inline constexpr int kNoiseBands = 8;",
+        f"inline constexpr int kNoiseBands = {len(NOISE_EDGES) - 1};",
         "inline constexpr int kBodyModes = 10;",
         f"inline constexpr float kReferenceRms = {fmt(reference_rms)};",
         "inline constexpr int kMidi[kKeys] = { " + ", ".join(str(n) for n in EXPECTED_KEYS) + " };",
