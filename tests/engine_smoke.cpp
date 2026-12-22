@@ -38,7 +38,7 @@ int main() {
             bool hasPartial = false;
             for (int h = 0; h < PianoModel::partials(); ++h) {
                 const auto& p = sample.partial[h];
-                check(std::isfinite(p.phase) && std::isfinite(p.beatCents) &&
+                check(std::isfinite(p.phase) && std::isfinite(p.secondaryPhase) && std::isfinite(p.beatCents) &&
                       std::isfinite(p.unisonLevel) && p.unisonLevel >= 0.f && p.unisonLevel <= 0.9f,
                       "Meta Piano measured partial phase, beat split and unison strength are finite");
                 for (int point = 0; point < PianoModel::partialPoints(); ++point) {
