@@ -4,7 +4,6 @@
 // excitation are rendered continuously at the host sample rate.
 #pragma once
 #include "DataInterface.h"
-#include "MetaPianoAttackBank.h"
 #include "PianoTone.h"
 #include "../dsp/Simd.h"
 #include <algorithm>
@@ -49,8 +48,7 @@ public:
     int oscillators() const { return used; }
 
     void start(int ch, int n, int velocity, const PianoTone& tone,
-               uint64_t stamp, float softPedal = 0.f,
-               const MetaPianoAttackBank* attackBank = nullptr) {
+               uint64_t stamp, float softPedal = 0.f) {
         n = std::clamp(n, 21, 108);
         velocity = std::clamp(velocity, 1, 127);
         channel = ch;
@@ -71,36 +69,11 @@ public:
         const int effectiveVelocity = std::clamp(
             velocity - int(std::lround(8.f * softAmt)), 1, 127);
 
-        attackSamples[0] = attackSamples[1] = nullptr;
-        attackFrames = 0;
-        attackSourceFrames = 0;
-        attackWeight[0] = 1.f;
-        attackWeight[1] = 0.f;
-        if (attackBank != nullptr && attackBank->valid()) {
-            int layer0 = 0, layer1 = 0;
-            float velocityBlend = 0.f;
-            selectVelocityLayers(effectiveVelocity, layer0, layer1, velocityBlend);
-            if (layer0 == layer1) {
-                attackWeight[0] = 1.f;
-                attackWeight[1] = 0.f;
-            } else {
-                attackWeight[0] = std::cos(velocityBlend * 1.57079632679f);
-                attackWeight[1] = std::sin(velocityBlend * 1.57079632679f);
-            }
-            attackSamples[0] = attackBank->sample(n, layer0 + 1);
-            attackSamples[1] = attackBank->sample(n, layer1 + 1);
-            attackSourceFrames = attackSamples[0] != nullptr ? attackBank->frames() : 0;
-            attackFrames = static_cast<int>(std::lround(
-                double(attackSourceFrames) * sr / MetaPianoAttackBank::kSampleRate));
-            if (layer0 != layer1 && attackSamples[1] == nullptr)
-                attackWeight[1] = 0.f;
-        }
         measured = PianoModel::sample(n, effectiveVelocity);
         f0 = 440.0 * std::pow(
             2.0, (n - 69) / 12.0 + measured.cents / 1200.0);
-        // Partial/noise/body curves are normalized to the measured note RMS.
-        // Restore that absolute RMS here so the additive sustain joins the raw
-        // PCM24 attack at the same gain instead of jumping at the crossfade.
+        // Restore the measured absolute note RMS to the normalized synthesis
+        // partials, noise bands and resonant-body model.
         masterGain = measured.rms * measured.sustainGain * (1.f - 0.18f * softAmt);
         {
             double totalWidthEnergy = 0.0;
@@ -277,7 +250,6 @@ public:
         float noiseEnvelope[PianoModel::noiseBands()][kChunk] {};
         float noisePanEnvelope[PianoModel::noiseBands()][kChunk] {};
         float noteEnvelope[kChunk] {};
-        float bodyDamperCurve[kChunk] {};
         std::array<float, PianoModel::partials()> partialDamper = partialDamperState;
         float bodyDamper = bodyDamperState;
         int envelopeSegment = 0;
@@ -294,16 +266,13 @@ public:
                 measured.envelope, envelopeSegment, envelopeFraction);
             const float killGain = dying ? std::max(0.f, fade - fadeStep * k) : 1.f;
             const float damperGain = damping ? bodyDamper : 1.f;
-            bodyDamperCurve[k] = damperGain;
-            const float sampleBlend = attackFrames > 0 ? attackSampleBlend(seconds) : 0.f;
-            const float additiveBlend = 1.f - sampleBlend;
-            noteEnvelope[k] = commonEnvelope * killGain * damperGain * additiveBlend;
+            noteEnvelope[k] = commonEnvelope * killGain * damperGain;
             for (int h = 0; h < PianoModel::partials(); ++h) {
                 const float partial = interpolateCurve(
                     measured.partial[h].amplitude, partialSegment, partialFraction);
                 const float partialRelease = damping ? partialDamper[h] : 1.f;
                 partialEnvelope[h][k] = commonEnvelope * partial * masterGain
-                                      * partialRelease * killGain * additiveBlend;
+                                      * partialRelease * killGain;
                 if (damping)
                     partialDamper[h] *= partialDamperStep[h];
             }
@@ -311,7 +280,7 @@ public:
                 const float residual = interpolateCurve(
                     measured.noise[b], partialSegment, partialFraction);
                 noiseEnvelope[b][k] = commonEnvelope * residual * masterGain
-                                    * noiseTrim(b) * killGain * damperGain * additiveBlend;
+                                    * noiseTrim(b) * killGain * damperGain;
                 noisePanEnvelope[b][k] = std::clamp(
                     interpolateCurve(measured.noisePan[b], partialSegment, partialFraction),
                     -0.85f, 0.85f);
@@ -387,32 +356,7 @@ public:
             l = additiveMid + additiveSide;
             r = additiveMid - additiveSide;
 
-            const float seconds = float(double(t + k) / sr);
-            if (attackFrames > 0) {
-                const int frame = static_cast<int>(t + k);
-                if (frame >= 0 && frame < attackFrames && attackSourceFrames > 0) {
-                    const double sourcePosition =
-                        double(frame) * MetaPianoAttackBank::kSampleRate / sr;
-                    const int sourceFrame = std::clamp(
-                        static_cast<int>(sourcePosition), 0, attackSourceFrames - 1);
-                    const float fraction = float(sourcePosition - sourceFrame);
-                    const float sampleL =
-                        attackWeight[0] * interpolateAttackSample(
-                            attackSamples[0], sourceFrame, 0, fraction, attackSourceFrames) +
-                        attackWeight[1] * interpolateAttackSample(
-                            attackSamples[1], sourceFrame, 0, fraction, attackSourceFrames);
-                    const float sampleR =
-                        attackWeight[0] * interpolateAttackSample(
-                            attackSamples[0], sourceFrame, 1, fraction, attackSourceFrames) +
-                        attackWeight[1] * interpolateAttackSample(
-                            attackSamples[1], sourceFrame, 1, fraction, attackSourceFrames);
-                    const float sampleDamper = bodyDamperCurve[k];
-                    const float sampleBlend = attackSampleBlend(seconds);
-                    l += sampleL * sampleDamper * sampleBlend * (1.f - 0.12f * softAmt);
-                    r += sampleR * sampleDamper * sampleBlend * (1.f - 0.12f * softAmt);
-                }
-            }
-            if (dying)
+                        if (dying)
                 fade = std::max(0.f, fade - fadeStep);
             l *= fade;
             r *= fade;
@@ -441,10 +385,6 @@ private:
     };
 
     PianoModel::Interp measured {};
-    const int32_t* attackSamples[2] {nullptr, nullptr};
-    float attackWeight[2] {1.f, 0.f};
-    int attackFrames = 0;
-    int attackSourceFrames = 0;
     std::array<float, kOsc> re {}, im {}, cr {}, ci {}, omega {}, radius {};
     std::array<float, kOsc> baseGain {}, gl {}, gr {}, splitCents {}, panScale {};
     std::array<float, PianoModel::partials()> partialDamperState {};
@@ -609,38 +549,6 @@ private:
         } else {
             lower = upper = 3;
         }
-    }
-
-    static float attackSampleBlend(float seconds) {
-        if (seconds <= 0.26f)
-            return 1.f;
-        const float x = std::clamp((seconds - 0.26f) / 0.14f, 0.f, 1.f);
-        const float smooth = x * x * (3.f - 2.f * x);
-        return 1.f - smooth;
-    }
-
-    static float interpolateAttackSample(const int32_t* source, int frame,
-                                         int channel, float fraction, int frameCount) {
-        if (source == nullptr || frameCount <= 0)
-            return 0.f;
-        const int i1 = std::clamp(frame, 0, frameCount - 1);
-        const int i0 = std::max(0, i1 - 1);
-        const int i2 = std::min(frameCount - 1, i1 + 1);
-        const int i3 = std::min(frameCount - 1, i1 + 2);
-        const auto read = [&](int index) {
-            return MetaPianoAttackBank::toFloat(
-                source[size_t(index) * 2u + size_t(channel)]);
-        };
-        const float p0 = read(i0);
-        const float p1 = read(i1);
-        const float p2 = read(i2);
-        const float p3 = read(i3);
-        const float t = std::clamp(fraction, 0.f, 1.f);
-        const float a = 2.f * p1;
-        const float b = -p0 + p2;
-        const float c = 2.f * p0 - 5.f * p1 + 4.f * p2 - p3;
-        const float d = -p0 + 3.f * p1 - 3.f * p2 + p3;
-        return 0.5f * (a + b * t + c * t * t + d * t * t * t);
     }
 
     static float damperT60(float frequency) {
