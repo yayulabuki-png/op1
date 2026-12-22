@@ -24,7 +24,7 @@ extern "C" void fmvst_render_oscillator_bank_avx2(
         for (int lane = 0; lane < 8; ++lane) {
             const int partial = partialIndex[oscillator + lane];
             validLane[lane] = partial >= 0 ? -1 : 0;
-            gatherIndex[lane] = partial >= 0 ? partial * partialStride : 0;
+            gatherIndex[lane] = partial >= 0 ? partial : 0;
         }
         const __m256i indices = _mm256_load_si256(
             reinterpret_cast<const __m256i*>(gatherIndex));
@@ -35,7 +35,7 @@ extern "C" void fmvst_render_oscillator_bank_avx2(
         __m256 y = y0;
         for (int frame = 0; frame < frames; ++frame) {
             const __m256 gathered = _mm256_i32gather_ps(
-                partialEnvelope + frame, indices, 4);
+                partialEnvelope + frame * partialStride, indices, 4);
             const __m256 gain = _mm256_mul_ps(
                 _mm256_and_ps(gathered, mask), base);
             // FMA3 reduces the recurrence to two fused operations per sample.
