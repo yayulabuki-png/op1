@@ -100,7 +100,7 @@ public:
         // Partial/noise/body curves are normalized to the measured note RMS.
         // Restore that absolute RMS here so the additive sustain joins the raw
         // PCM24 attack at the same gain instead of jumping at the crossfade.
-        masterGain = measured.rms * (1.f - 0.18f * softAmt);
+        masterGain = measured.rms * measured.sustainGain * (1.f - 0.18f * softAmt);
         for (int h = 0; h < PianoModel::partials(); ++h)
             partialDamperT60[h] = damperT60(float((h + 1) * f0));
 
