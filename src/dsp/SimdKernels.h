@@ -7,6 +7,7 @@ namespace fmvst::dsp {
 // The audio kernels use a fixed 8-lane layout so the same caller-side buffers
 // work with AVX2/FMA3 and the portable fallback.
 constexpr int kKernelWidth = 8;
+constexpr int kResonatorAccumWidth = 4;
 
 const char* backendName() noexcept;
 bool avx2FmaActive() noexcept;
