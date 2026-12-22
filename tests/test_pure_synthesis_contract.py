@@ -48,6 +48,10 @@ class PureSynthesisContractTests(unittest.TestCase):
         self.assertNotIn("PianoModel::sample(", voice)
         self.assertNotIn("static Interp sample(", adapter)
         self.assertNotIn("return sample(note", adapter)
+        prepare_start = voice.index("void prepare(")
+        prepare_end = voice.index("int oscillators()", prepare_start)
+        prepare_body = voice[prepare_start:prepare_end]
+        self.assertIn("PianoModel::preload();", prepare_body)
         render_start = voice.index("void render(")
         render_end = voice.index("\nprivate:", render_start)
         render_body = voice[render_start:render_end]
