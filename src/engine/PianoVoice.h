@@ -181,10 +181,9 @@ public:
 
     void release() {
         held = false;
+        sustained = note < 90 && sustainAmount > 0.005f;
         if (note < 90)
             beginDamper();
-        else
-            sustained = false;
         // The upper register is mapped as undamped one-shot material.
     }
 
