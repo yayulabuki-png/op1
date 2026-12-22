@@ -165,6 +165,34 @@ int main() {
                                   && std::fabs(onceR[i] - twiceR[i]) < 1e-7f;
     check(sameRelease, "releasing an already-off sustain pedal does not double-damp a voice");
 
+    PianoVoice longRelease;
+    longRelease.prepare(48000.0);
+    longRelease.start(0, 60, 96, tone, 78);
+    for (int block = 0; block < 12; ++block) {
+        float preL[kChunk] = {}, preR[kChunk] = {};
+        longRelease.render(preL, preR, kChunk);
+    }
+    longRelease.release();
+    double earlyReleaseEnergy = 0.0;
+    double lateReleaseEnergy = 0.0;
+    bool releaseFinite = true;
+    for (int block = 0; block < 160; ++block) {
+        float relL[kChunk] = {}, relR[kChunk] = {};
+        longRelease.render(relL, relR, kChunk);
+        releaseFinite = releaseFinite && finiteBuffer(relL, kChunk)
+                        && finiteBuffer(relR, kChunk);
+        double blockEnergy = 0.0;
+        for (int i = 0; i < kChunk; ++i)
+            blockEnergy += double(relL[i]) * relL[i] + double(relR[i]) * relR[i];
+        if (block < 16)
+            earlyReleaseEnergy += blockEnergy;
+        if (block >= 144)
+            lateReleaseEnergy += blockEnergy;
+    }
+    check(releaseFinite, "recursive damper decay remains finite across audio blocks");
+    check(earlyReleaseEnergy > 0.0 && lateReleaseEnergy < earlyReleaseEnergy,
+          "recursive damper decay continuously reduces released-note energy");
+
     voice.start(0, -12, 90, tone, 3);
     check(voice.note == 21, "low notes clamp to the lowest measured key");
     voice.start(0, 200, 90, tone, 4);
