@@ -289,6 +289,8 @@ def analyze_wav(name: str, payload: bytes):
                 partial_tracks[h].append(0.0)
                 ratio_tracks[h].append(
                     partials[h]["stable_ratio"] if partials[h] is not None else 1.0)
+                stereo_tracks[h].append(
+                    partials[h]["stable_stereo"] if partials[h] is not None else 0.0)
             for band in noise_tracks:
                 band.append(0.0)
             continue
