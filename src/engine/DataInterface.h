@@ -26,9 +26,9 @@ struct PianoModel {
 
     struct Partial {
         float beatCents = 0.f;
-        float stereo = 0.f;
         float amplitude[pianodata::kPartialPoints] {};
         float ratio[pianodata::kPartialPoints] {};
+        float stereo[pianodata::kPartialPoints] {};
     };
 
     struct Interp {
@@ -149,19 +149,18 @@ struct PianoModel {
                     continue;
                 validWeight += w[i];
                 dst.beatCents += w[i] * source.beatCents;
-                dst.stereo += w[i] * source.stereo;
                 for (int point = 0; point < partialPoints(); ++point) {
                     dst.amplitude[point] += w[i] * source.amplitude[point];
                     dst.ratio[point] += w[i] * source.ratio[point];
+                    dst.stereo[point] += w[i] * source.stereo[point];
                 }
             }
             if (validWeight > 1e-5f) {
                 const float inv = 1.f / validWeight;
                 dst.beatCents *= inv;
-                dst.stereo *= inv;
                 for (int point = 0; point < partialPoints(); ++point) {
-                    dst.amplitude[point] *= inv;
                     dst.ratio[point] = std::clamp(dst.ratio[point] * inv, 0.90f, 1.10f);
+                    dst.stereo[point] = std::clamp(dst.stereo[point] * inv, -0.85f, 0.85f);
                 }
             } else {
                 for (int point = 0; point < partialPoints(); ++point)
@@ -205,6 +204,13 @@ struct PianoModel {
         if (partial < 0 || partial >= partials())
             return 1.f;
         return curve(data.partial[partial].ratio, pianodata::kPartialTimes,
+                     partialPoints(), seconds);
+    }
+
+    static float partialStereo(const Interp& data, int partial, float seconds) {
+        if (partial < 0 || partial >= partials())
+            return 0.f;
+        return curve(data.partial[partial].stereo, pianodata::kPartialTimes,
                      partialPoints(), seconds);
     }
 
