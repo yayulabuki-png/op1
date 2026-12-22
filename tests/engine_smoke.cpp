@@ -202,8 +202,8 @@ int main() {
     sympathetic.update([](int) { return false; });
     bool transitionFinite = true;
     for (int block = 0; block < 32; ++block) {
-        std::fill(std::begin(left), std::end(left), 0.f);
-        std::fill(std::begin(right), std::end(right), 0.f);
+        std::fill(left, left + kChunk, 0.f);
+        std::fill(right, right + kChunk, 0.f);
         sympathetic.process(1.5f, left, right, kChunk);
         transitionFinite = transitionFinite && finiteBuffer(left, kChunk)
                            && finiteBuffer(right, kChunk);
