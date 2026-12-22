@@ -8,7 +8,6 @@ extern "C" void fmvst_render_oscillator_bank_avx2(
     const float* partialEnvelope, int partialStride,
     int oscillatorCount, int frames,
     float* accumLeft, float* accumRight, int outputStride) noexcept {
-    const __m256i zero = _mm256_setzero_si256();
     for (int oscillator = 0; oscillator < oscillatorCount; oscillator += 8) {
         const __m256 x0 = _mm256_loadu_ps(re + oscillator);
         const __m256 y0 = _mm256_loadu_ps(im + oscillator);
@@ -57,7 +56,7 @@ extern "C" void fmvst_render_oscillator_bank_avx2(
         _mm256_storeu_ps(re + oscillator, x);
         _mm256_storeu_ps(im + oscillator, y);
     }
-    (void)zero;
+    _mm256_zeroupper();
 }
 
 extern "C" void fmvst_process_sympathetic_bank_avx2(
@@ -66,8 +65,6 @@ extern "C" void fmvst_process_sympathetic_bank_avx2(
     const float* cr, const float* ci, const float* drive,
     const float* stepCr, const float* stepCi, const float* stepDrive,
     float* accumEven, float* accumOdd, int outputStride) noexcept {
-    const __m256 one = _mm256_set1_ps(1.f);
-    (void)one;
     for (int string = 0; string < stringCount; string += 8) {
         __m256 x = _mm256_loadu_ps(re + string);
         __m256 y = _mm256_loadu_ps(im + string);
@@ -100,4 +97,5 @@ extern "C" void fmvst_process_sympathetic_bank_avx2(
         _mm256_storeu_ps(re + string, x);
         _mm256_storeu_ps(im + string, y);
     }
+    _mm256_zeroupper();
 }
