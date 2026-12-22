@@ -5,17 +5,17 @@ set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
 find_package(Python3 3.8 REQUIRED COMPONENTS Interpreter)
-set(FMVST_GENERATED_DATA_DIR "\${CMAKE_CURRENT_BINARY_DIR}/generated-data")
-file(MAKE_DIRECTORY "\${FMVST_GENERATED_DATA_DIR}")
-set(FMVST_META_PIANO_HEADER "\${FMVST_GENERATED_DATA_DIR}/MetaPianoData.h")
-if(NOT EXISTS "\${FMVST_META_PIANO_HEADER}")
+set(FMVST_GENERATED_DATA_DIR "${CMAKE_CURRENT_BINARY_DIR}/generated-data")
+file(MAKE_DIRECTORY "${FMVST_GENERATED_DATA_DIR}")
+set(FMVST_META_PIANO_HEADER "${FMVST_GENERATED_DATA_DIR}/MetaPianoData.h")
+if(NOT EXISTS "${FMVST_META_PIANO_HEADER}")
   execute_process(
-    COMMAND "\${Python3_EXECUTABLE}"
-            "\${CMAKE_CURRENT_SOURCE_DIR}/tools/generate_meta_piano_data.py"
+    COMMAND "${Python3_EXECUTABLE}"
+            "${CMAKE_CURRENT_SOURCE_DIR}/tools/generate_meta_piano_data.py"
             --download
-            --cache "\${CMAKE_CURRENT_BINARY_DIR}/downloads/meta-open-sound-meta-piano-wav.zip"
-            --output "\${FMVST_META_PIANO_HEADER}"
-            --report "\${FMVST_GENERATED_DATA_DIR}/MetaPianoData.provenance.json"
+            --cache "${CMAKE_CURRENT_BINARY_DIR}/downloads/meta-open-sound-meta-piano-wav.zip"
+            --output "${FMVST_META_PIANO_HEADER}"
+            --report "${FMVST_GENERATED_DATA_DIR}/MetaPianoData.provenance.json"
     RESULT_VARIABLE FMVST_META_PIANO_RESULT
   )
   if(NOT FMVST_META_PIANO_RESULT EQUAL 0)
