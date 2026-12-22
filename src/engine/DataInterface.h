@@ -214,6 +214,10 @@ struct PianoModel {
         return curve(data.noise[band], pianodata::kPartialTimes, partialPoints(), seconds);
     }
 
+    static float pitchCents(int note) {
+        return sample(note, 80).cents;
+    }
+
     static float inharmonicity(int note) {
         return sample(note, 80).inharmonicity;
     }
