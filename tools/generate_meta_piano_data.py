@@ -457,13 +457,14 @@ def analyze_wav(name: str, payload: bytes):
                 left=ratios[valid][0], right=ratios[valid][-1])
         ratios = np.clip(ratios, p["stable_ratio"] * 0.985, p["stable_ratio"] * 1.015)
         ratio_tracks[h] = ratios.tolist()
+        partial_envelope = np.interp(
+            PARTIAL_TIMES, ENVELOPE_TIMES, envelope, left=0.0, right=0.0)
+        analysis_amplitudes = np.clip(amplitudes, 0.0, 64.0)
+        p["decay_t20"], p["decay_fit_points"] = partial_decay_fit_t20(
+            PARTIAL_TIMES, analysis_amplitudes, partial_envelope, decay_t20)
         p["amplitude"] = np.clip(amplitudes, 0.0, 8.0).tolist()
         p["ratio"] = ratio_tracks[h]
         p["stereo"] = np.clip(np.asarray(stereo_tracks[h], dtype=np.float64), -0.85, 0.85).tolist()
-        partial_envelope = np.interp(
-            PARTIAL_TIMES, ENVELOPE_TIMES, envelope, left=0.0, right=0.0)
-        p["decay_t20"], p["decay_fit_points"] = partial_decay_fit_t20(
-            PARTIAL_TIMES, p["amplitude"], partial_envelope, decay_t20)
 
     detected_partial_count = sum(1 for partial in partials if partial is not None)
     searchable_partial_count = sum(
