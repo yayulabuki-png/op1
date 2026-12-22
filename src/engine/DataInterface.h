@@ -44,6 +44,7 @@ struct PianoModel {
         float stereoWidthDb = 0.f;
         float envelope[pianodata::kEnvelopePoints] {};
         float noise[pianodata::kNoiseBands][pianodata::kPartialPoints] {};
+        float noisePan[pianodata::kNoiseBands][pianodata::kPartialPoints] {};
         float bodyAmp[pianodata::kBodyModes] {};
         Partial partial[pianodata::kPartials] {};
     };
@@ -128,11 +129,14 @@ struct PianoModel {
         for (int band = 0; band < noiseBands(); ++band) {
             for (int point = 0; point < partialPoints(); ++point) {
                 float energy = 0.f;
+                float pan = 0.f;
                 for (int i = 0; i < 4; ++i) {
                     const float value = src[i]->noise[band][point];
                     energy += w[i] * w[i] * value * value;
+                    pan += w[i] * invWeightSum * src[i]->noisePan[band][point];
                 }
                 out.noise[band][point] = std::sqrt(std::max(0.f, energy * invWeightPower));
+                out.noisePan[band][point] = std::clamp(pan, -0.85f, 0.85f);
             }
         }
         for (int mode = 0; mode < bodyModes(); ++mode) {
@@ -233,6 +237,13 @@ struct PianoModel {
         if (partial < 0 || partial >= partials())
             return 0.f;
         return curve(data.partial[partial].stereo, pianodata::kPartialTimes,
+                     partialPoints(), seconds);
+    }
+
+    static float noiseStereo(const Interp& data, int band, float seconds) {
+        if (band < 0 || band >= noiseBands())
+            return 0.f;
+        return curve(data.noisePan[band], pianodata::kPartialTimes,
                      partialPoints(), seconds);
     }
 
