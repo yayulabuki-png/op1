@@ -129,6 +129,11 @@ public:
             }
 
             strings.update([this](int note) {
+                // A depressed sustain pedal lifts every damper, including unplayed strings.
+                for (bool pedal : sustain) {
+                    if (pedal)
+                        return true;
+                }
                 for (const auto& voice : voices) {
                     if (voice.active && (voice.held || voice.sustained) && voice.note == note)
                         return true;
