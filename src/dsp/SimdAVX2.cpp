@@ -1,0 +1,103 @@
+#include <immintrin.h>
+
+extern "C" void fmvst_render_oscillator_bank_avx2(
+    float* re, float* im,
+    const float* cr, const float* ci,
+    const float* gl, const float* gr,
+    const float* baseGain, const int* partialIndex,
+    const float* partialEnvelope, int partialStride,
+    int oscillatorCount, int frames,
+    float* accumLeft, float* accumRight, int outputStride) noexcept {
+    const __m256i zero = _mm256_setzero_si256();
+    for (int oscillator = 0; oscillator < oscillatorCount; oscillator += 8) {
+        const __m256 x0 = _mm256_loadu_ps(re + oscillator);
+        const __m256 y0 = _mm256_loadu_ps(im + oscillator);
+        const __m256 c = _mm256_loadu_ps(cr + oscillator);
+        const __m256 s = _mm256_loadu_ps(ci + oscillator);
+        const __m256 panL = _mm256_loadu_ps(gl + oscillator);
+        const __m256 panR = _mm256_loadu_ps(gr + oscillator);
+        const __m256 base = _mm256_loadu_ps(baseGain + oscillator);
+
+        alignas(32) int gatherIndex[8];
+        alignas(32) int validLane[8];
+        for (int lane = 0; lane < 8; ++lane) {
+            const int partial = partialIndex[oscillator + lane];
+            validLane[lane] = partial >= 0 ? -1 : 0;
+            gatherIndex[lane] = partial >= 0 ? partial * partialStride : 0;
+        }
+        const __m256i indices = _mm256_load_si256(
+            reinterpret_cast<const __m256i*>(gatherIndex));
+        const __m256 mask = _mm256_castsi256_ps(_mm256_load_si256(
+            reinterpret_cast<const __m256i*>(validLane)));
+
+        __m256 x = x0;
+        __m256 y = y0;
+        for (int frame = 0; frame < frames; ++frame) {
+            const __m256 gathered = _mm256_i32gather_ps(
+                partialEnvelope + frame, indices, 4);
+            const __m256 gain = _mm256_mul_ps(
+                _mm256_and_ps(gathered, mask), base);
+            // FMA3 reduces the recurrence to two fused operations per sample.
+            const __m256 nextX = _mm256_fnmadd_ps(
+                y, s, _mm256_mul_ps(x, c));
+            const __m256 nextY = _mm256_fmadd_ps(
+                x, s, _mm256_mul_ps(y, c));
+            x = nextX;
+            y = nextY;
+
+            float* outL = accumLeft + frame * outputStride;
+            float* outR = accumRight + frame * outputStride;
+            const __m256 leftGain = _mm256_mul_ps(gain, panL);
+            const __m256 rightGain = _mm256_mul_ps(gain, panR);
+            const __m256 left = _mm256_loadu_ps(outL);
+            const __m256 right = _mm256_loadu_ps(outR);
+            _mm256_storeu_ps(outL, _mm256_fmadd_ps(y, leftGain, left));
+            _mm256_storeu_ps(outR, _mm256_fmadd_ps(y, rightGain, right));
+        }
+        _mm256_storeu_ps(re + oscillator, x);
+        _mm256_storeu_ps(im + oscillator, y);
+    }
+    (void)zero;
+}
+
+extern "C" void fmvst_process_sympathetic_bank_avx2(
+    const float* input, int frames, int stringCount,
+    float* re, float* im,
+    const float* cr, const float* ci, const float* drive,
+    const float* stepCr, const float* stepCi, const float* stepDrive,
+    float* accumEven, float* accumOdd, int outputStride) noexcept {
+    const __m256 one = _mm256_set1_ps(1.f);
+    (void)one;
+    for (int string = 0; string < stringCount; string += 8) {
+        __m256 x = _mm256_loadu_ps(re + string);
+        __m256 y = _mm256_loadu_ps(im + string);
+        const __m256 c0 = _mm256_loadu_ps(cr + string);
+        const __m256 s0 = _mm256_loadu_ps(ci + string);
+        const __m256 d0 = _mm256_loadu_ps(drive + string);
+        const __m256 dc = _mm256_loadu_ps(stepCr + string);
+        const __m256 ds = _mm256_loadu_ps(stepCi + string);
+        const __m256 dd = _mm256_loadu_ps(stepDrive + string);
+        float* output = (((string / 8) & 1) == 0) ? accumEven : accumOdd;
+
+        for (int frame = 0; frame < frames; ++frame) {
+            const __m256 position = _mm256_set1_ps(float(frame + 1));
+            const __m256 c = _mm256_fmadd_ps(dc, position, c0);
+            const __m256 s = _mm256_fmadd_ps(ds, position, s0);
+            const __m256 d = _mm256_fmadd_ps(dd, position, d0);
+            const __m256 excitation = _mm256_set1_ps(input[frame]);
+            const __m256 nextX = _mm256_fmadd_ps(
+                excitation, d,
+                _mm256_fnmadd_ps(y, s, _mm256_mul_ps(x, c)));
+            const __m256 nextY = _mm256_fmadd_ps(
+                x, s, _mm256_mul_ps(y, c));
+            x = nextX;
+            y = nextY;
+
+            float* out = output + frame * outputStride;
+            _mm256_storeu_ps(out, _mm256_add_ps(
+                _mm256_loadu_ps(out), y));
+        }
+        _mm256_storeu_ps(re + string, x);
+        _mm256_storeu_ps(im + string, y);
+    }
+}
