@@ -191,6 +191,7 @@ public:
 
         float partialEnvelope[PianoModel::partials()][kChunk] {};
         float noiseEnvelope[PianoModel::noiseBands()][kChunk] {};
+        float noteEnvelope[kChunk] {};
         int envelopeSegment = 0;
         int partialSegment = 0;
         for (int k = 0; k < n; ++k) {
@@ -204,6 +205,11 @@ public:
             const float commonEnvelope = interpolateCurve(
                 measured.envelope, envelopeSegment, envelopeFraction);
             const float killGain = dying ? std::max(0.f, fade - fadeStep * k) : 1.f;
+            const float elapsedRelease = damping
+                ? std::max(0.f, seconds - float(dampStartSeconds)) : 0.f;
+            const float bodyDamper = damping
+                ? std::exp(-6.90775527898f * elapsedRelease / 0.80f) : 1.f;
+            noteEnvelope[k] = commonEnvelope * killGain * bodyDamper;
             for (int h = 0; h < PianoModel::partials(); ++h) {
                 float damperGain = 1.f;
                 if (damping) {
@@ -219,7 +225,7 @@ public:
                 const float residual = interpolateCurve(
                     measured.noise[b], partialSegment, partialFraction);
                 noiseEnvelope[b][k] = commonEnvelope * residual * masterGain
-                                    * noiseTrim(b) * killGain;
+                                    * noiseTrim(b) * killGain * bodyDamper;
             }
         }
 
@@ -255,10 +261,8 @@ public:
             float l = accum[0][k][0] + accum[0][k][1] + accum[0][k][2] + accum[0][k][3];
             float r = accum[1][k][0] + accum[1][k][1] + accum[1][k][2] + accum[1][k][3];
 
-            const float seconds = float(double(t + k) / sr);
-            const float commonEnvelope = PianoModel::envelope(measured, seconds);
             for (int m = 0; m < kBody; ++m) {
-                const float mode = bim[m] * commonEnvelope;
+                const float mode = bim[m] * noteEnvelope[k];
                 l += mode * bodyLeft[m];
                 r += mode * bodyRight[m];
                 const float nx = bre[m] * bcr[m] - bim[m] * bci[m];
@@ -377,10 +381,15 @@ private:
 
     void updateOscillatorFrequencies(float seconds) {
         const double glideRatio = std::clamp(glideCurrent, 0.25, 4.0);
+        float measuredRatio[PianoModel::partials()] {};
+        float measuredStereo[PianoModel::partials()] {};
+        for (int h = 0; h < PianoModel::partials(); ++h) {
+            measuredRatio[h] = PianoModel::partialRatio(measured, h, seconds);
+            measuredStereo[h] = PianoModel::partialStereo(measured, h, seconds);
+        }
         for (int i = 0; i < count; ++i) {
             const int harmonic = partialIndex[i];
-            const float measuredRatio = PianoModel::partialRatio(measured, harmonic, seconds);
-            const double hz = (harmonic + 1) * f0 * measuredRatio
+            const double hz = (harmonic + 1) * f0 * measuredRatio[harmonic]
                             * std::exp2(double(splitCents[i]) / 1200.0)
                             * glideRatio;
             const double om = 6.283185307179586 * hz / sr;
@@ -388,8 +397,7 @@ private:
             cr[i] = float(radius[i] * std::cos(om));
             ci[i] = float(radius[i] * std::sin(om));
             const float pan = std::clamp(
-                PianoModel::partialStereo(measured, harmonic, seconds) * panScale[i],
-                -0.8f, 0.8f);
+                measuredStereo[harmonic] * panScale[i], -0.8f, 0.8f);
             gl[i] = 1.f - pan;
             gr[i] = 1.f + pan;
         }
