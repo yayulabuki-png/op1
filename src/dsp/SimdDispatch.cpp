@@ -337,6 +337,35 @@ void processNoiseBands(
         outputLeft, outputRight);
 }
 
+void renderPartialEnvelopeBankScalar(
+    int partialCount, int frames,
+    const float* amplitudeBase, const float* amplitudeDelta,
+    const float* fraction, const float* commonEnvelope, const float* killGain,
+    float masterGain, bool damping,
+    float* damperState, const float* damperStep,
+    float* output, int outputStride) noexcept {
+    if (!validPartialEnvelopeArgs(
+            partialCount, frames, amplitudeBase, amplitudeDelta,
+            fraction, commonEnvelope, killGain, damperState, damperStep,
+            output, outputStride))
+        return;
+    for (int partial = 0; partial < partialCount; ++partial) {
+        float release = damperState[partial];
+        for (int frame = 0; frame < frames; ++frame) {
+            const float amplitude = amplitudeBase[partial] +
+                amplitudeDelta[partial] * fraction[frame];
+            float value = commonEnvelope[frame] * amplitude * masterGain;
+            value *= damping ? release : 1.f;
+            value *= killGain[frame];
+            output[frame * outputStride + partial] = value;
+            if (damping)
+                release *= damperStep[partial];
+        }
+        if (damping)
+            damperState[partial] = release;
+    }
+}
+
 void renderPartialEnvelopeBank(
     int partialCount, int frames,
     const float* amplitudeBase, const float* amplitudeDelta,
@@ -358,21 +387,10 @@ void renderPartialEnvelopeBank(
         return;
     }
 #endif
-    for (int partial = 0; partial < partialCount; ++partial) {
-        float release = damperState[partial];
-        for (int frame = 0; frame < frames; ++frame) {
-            const float amplitude = amplitudeBase[partial] +
-                amplitudeDelta[partial] * fraction[frame];
-            float value = commonEnvelope[frame] * amplitude * masterGain;
-            value *= damping ? release : 1.f;
-            value *= killGain[frame];
-            output[frame * outputStride + partial] = value;
-            if (damping)
-                release *= damperStep[partial];
-        }
-        if (damping)
-            damperState[partial] = release;
-    }
+    renderPartialEnvelopeBankScalar(
+        partialCount, frames, amplitudeBase, amplitudeDelta,
+        fraction, commonEnvelope, killGain, masterGain, damping,
+        damperState, damperStep, output, outputStride);
 }
 
 
