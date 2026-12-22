@@ -74,6 +74,7 @@ The previous piano measurement bank has been replaced by **Meta Piano v1.0.1**, 
 - `src/engine/DataInterface.h` exposes the bank through `PianoModel`. It performs energy-preserving velocity-layer crossfades and time-curve interpolation without coupling the DSP to the archive layout.
 - `MetaPianoMeasurements.json` is also emitted as a full, machine-readable per-key/per-velocity dataset, including each partial's phase, amplitude/frequency/stereo curves, noise-band curves, note envelope, and measured body-mode excitation. This is the detailed measurement source for future analysis and model revisions.
 - `src/engine/PianoVoice.h` follows the measured partial curves and initial phase during playback. It uses one measured oscillator per partial so recorded beating is not generated twice, then adds a quieter detuned companion only under CC67 soft pedal. Measured envelope/noise/body layers are rendered alongside the partial bank; damper release adds three frequency-dependent decay groups.
+- The hybrid attack layer preserves the first 400 ms of each of the 352 source WAVs as stereo PCM24 in `MetaPianoAttackBank.bin`. The voice plays this measured waveform through 260 ms, crossfades to the time-varying additive engine between 260–400 ms, and uses the additive model for the long tail, sympathetic strings and room response. The bank is loaded once at startup, not read from disk in the audio callback.
 - CMake generates `MetaPianoData.h` in the build directory. The original WAV archive and generated bank are not committed to the repository.
 - The 10 body poles are selected from the aggregate mid-register spectral residual. Their decay constants are seeded from note-tail measurements, and the per-note mode excitation is measured from each note's residual spectrum. These are synthesis-model estimates, not isolated laboratory measurements of soundboard impulse responses.
 - The SFZ reference uses an 800 ms note-off fade below MIDI 90 and undamped one-shot playback from MIDI 90 upward. The source does not provide separate key-release, damper-noise, or pedal-transition recordings, so those actions remain modeled rather than falsely labelled as directly measured recordings.
@@ -82,7 +83,7 @@ To prepare the bank manually (for an offline build), download the `meta-open-sou
 
 ```powershell
 python -m pip install numpy soundfile
-python tools/generate_meta_piano_data.py --input .\meta-open-sound-meta-piano-wav.zip --output .\build\generated-data\MetaPianoData.h --report .\build\generated-data\MetaPianoData.provenance.json
+python tools/generate_meta_piano_data.py --input .\meta-open-sound-meta-piano-wav.zip --output .\build\generated-data\MetaPianoData.h --report .\build\generated-data\MetaPianoData.provenance.json --measurements .\build\generated-data\MetaPianoMeasurements.json --attack-bank .\build\generated-data\MetaPianoAttackBank.bin
 ```
 
 The Windows CI performs this generation from the pinned source release before building the standalone and VST3 targets and uploads the generated measured parameter bank separately.
