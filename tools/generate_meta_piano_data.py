@@ -937,6 +937,10 @@ def main():
                 p["decay_fit_points"] for m in measurements for p in m["partials"] if p is not None
             ], 90),
         },
+        "partial_decay_t20_fit_success_ratio": percentile([
+            1.0 if p["decay_t20_fitted"] else 0.0
+            for m in measurements for p in m["partials"] if p is not None
+        ], 50),
         "decay_t20_s": {
             "median": percentile([m["decay_t20"] for m in measurements], 50),
             "p10": percentile([m["decay_t20"] for m in measurements], 10),
