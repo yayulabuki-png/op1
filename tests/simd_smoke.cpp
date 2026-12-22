@@ -96,8 +96,8 @@ int main() {
     float resonatorRe[kStrings] {}, resonatorIm[kStrings] {};
     float resonatorCr[kStrings] {}, resonatorCi[kStrings] {}, drive[kStrings] {};
     float stepCr[kStrings] {}, stepCi[kStrings] {}, stepDrive[kStrings] {};
-    float actualEven[kChunk][kKernelWidth] {}, actualOdd[kChunk][kKernelWidth] {};
-    float expectedEven[kChunk][kKernelWidth] {}, expectedOdd[kChunk][kKernelWidth] {};
+    float actualEven[kChunk][kResonatorAccumWidth] {}, actualOdd[kChunk][kResonatorAccumWidth] {};
+    float expectedEven[kChunk][kResonatorAccumWidth] {}, expectedOdd[kChunk][kResonatorAccumWidth] {};
     float expectedResonatorRe[kStrings] {}, expectedResonatorIm[kStrings] {};
     for (int frame = 0; frame < kFrames; ++frame)
         input[frame] = 0.18f * std::sin(0.11f * float(frame + 1));
@@ -113,22 +113,24 @@ int main() {
     }
 
     for (int string = 0; string < kStrings; string += kKernelWidth) {
-        float (*expected)[kKernelWidth] =
-            (((string / kKernelWidth) & 1) == 0) ? expectedEven : expectedOdd;
-        for (int frame = 0; frame < kFrames; ++frame) {
-            const float position = float(frame + 1);
-            for (int lane = 0; lane < kKernelWidth; ++lane) {
-                const int index = string + lane;
-                const float c = resonatorCr[index] + stepCr[index] * position;
-                const float s = resonatorCi[index] + stepCi[index] * position;
-                const float d = drive[index] + stepDrive[index] * position;
-                const float x = expectedResonatorRe[index];
-                const float y = expectedResonatorIm[index];
-                expectedResonatorRe[index] =
-                    x * c - y * s + input[frame] * d;
-                expectedResonatorIm[index] = x * s + y * c;
-                expected[frame][lane] +=
-                    expectedResonatorIm[index];
+        for (int half = 0; half < 2; ++half) {
+            float (*expected)[kResonatorAccumWidth] =
+                half == 0 ? expectedEven : expectedOdd;
+            const int start = string + half * 4;
+            for (int frame = 0; frame < kFrames; ++frame) {
+                const float position = float(frame + 1);
+                for (int lane = 0; lane < kResonatorAccumWidth; ++lane) {
+                    const int index = start + lane;
+                    const float c = resonatorCr[index] + stepCr[index] * position;
+                    const float s = resonatorCi[index] + stepCi[index] * position;
+                    const float d = drive[index] + stepDrive[index] * position;
+                    const float x = expectedResonatorRe[index];
+                    const float y = expectedResonatorIm[index];
+                    expectedResonatorRe[index] =
+                        x * c - y * s + input[frame] * d;
+                    expectedResonatorIm[index] = x * s + y * c;
+                    expected[frame][lane] += expectedResonatorIm[index];
+                }
             }
         }
     }
@@ -136,7 +138,7 @@ int main() {
     processSympatheticBank(
         input, kFrames, kStrings, resonatorRe, resonatorIm,
         resonatorCr, resonatorCi, drive, stepCr, stepCi, stepDrive,
-        &actualEven[0][0], &actualOdd[0][0], kKernelWidth);
+        &actualEven[0][0], &actualOdd[0][0], kResonatorAccumWidth);
 
     bool resonatorMatch = true;
     for (int i = 0; i < kStrings; ++i)
@@ -144,7 +146,7 @@ int main() {
             closeEnough(resonatorRe[i], expectedResonatorRe[i]) &&
             closeEnough(resonatorIm[i], expectedResonatorIm[i]);
     for (int frame = 0; frame < kFrames; ++frame)
-        for (int lane = 0; lane < kKernelWidth; ++lane)
+        for (int lane = 0; lane < kResonatorAccumWidth; ++lane)
             resonatorMatch = resonatorMatch &&
                 closeEnough(actualEven[frame][lane], expectedEven[frame][lane]) &&
                 closeEnough(actualOdd[frame][lane], expectedOdd[frame][lane]);
