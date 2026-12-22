@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Reassemble and integrity-check the checked-in piano measurement archive."""
+from __future__ import annotations
 from pathlib import Path
 import base64
 import binascii

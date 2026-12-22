@@ -21,7 +21,7 @@ Fmvst-Piano/
 ├── demo.cpp
 ├── RELEASE.md
 ├── src/
-│   ├── data/encoded/*.b64
+│   ├── data/encoded/{manifest.txt,*.b64}
 │   ├── dsp/{Effects.h,Simd.h}
 │   └── engine/{DataInterface.h,Piano.h,PianoTone.h,PianoVoice.h,Sympathetic.h}
 ├── tests/engine_smoke.cpp
