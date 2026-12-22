@@ -52,6 +52,18 @@ jobs:
       - name: Build
         run: cmake --build build --config Release --parallel
 
+      - name: Install Meta Piano attack bank into VST3 bundle
+        shell: pwsh
+        run: |
+          $bundle = Get-ChildItem -Path build -Recurse -Directory -Filter '*.vst3' |
+            Select-Object -First 1
+          if ($null -eq $bundle) {
+            throw 'VST3 bundle was not produced.'
+          }
+          $resources = Join-Path $bundle.FullName 'Contents/Resources'
+          New-Item -ItemType Directory -Force -Path $resources | Out-Null
+          Copy-Item -LiteralPath 'build/generated-data/MetaPianoAttackBank.bin' -Destination (Join-Path $resources 'MetaPianoAttackBank.bin') -Force
+
       - name: Run tests
         run: ctest --test-dir build -C Release --output-on-failure
 
