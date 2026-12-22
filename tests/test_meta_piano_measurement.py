@@ -56,5 +56,16 @@ class PartialDecayFitTests(unittest.TestCase):
         self.assertEqual(measured, 18.0)
 
 
+    def test_soundboard_fallback_returns_24_valid_modes(self):
+        modes = MEASUREMENT.select_body_modes([])
+        self.assertEqual(len(modes), MEASUREMENT.BODY_MODE_COUNT)
+        self.assertEqual(modes, sorted(modes))
+        self.assertTrue(all(np.isfinite(mode) and mode > 0.0 for mode in modes))
+        self.assertTrue(all(
+            (modes[i + 1] - modes[i]) >= 22.0
+            for i in range(len(modes) - 1)
+        ))
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
