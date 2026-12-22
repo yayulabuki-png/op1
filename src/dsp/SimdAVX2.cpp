@@ -247,9 +247,17 @@ extern "C" void fmvst_process_noise_bands_avx2(
         const __m256 frameEnvelope = _mm256_loadu_ps(
             envelope + frame * bandStride);
         const __m256 balance = _mm256_loadu_ps(pan + frame * bandStride);
-        const __m256 norm = _mm256_div_ps(
-            one, _mm256_sqrt_ps(_mm256_add_ps(
-                one, _mm256_mul_ps(balance, balance))));
+        const __m256 normSquared = _mm256_add_ps(
+            one, _mm256_mul_ps(balance, balance));
+        // Refine AVX2's fast reciprocal-square-root estimate once. This keeps
+        // scalar-reference parity while avoiding the per-frame vector divide.
+        __m256 norm = _mm256_rsqrt_ps(normSquared);
+        const __m256 halfNormSquared = _mm256_mul_ps(
+            normSquared, _mm256_set1_ps(0.5f));
+        const __m256 correction = _mm256_fnmadd_ps(
+            halfNormSquared, _mm256_mul_ps(norm, norm),
+            _mm256_set1_ps(1.5f));
+        norm = _mm256_mul_ps(norm, correction);
         const __m256 noise = _mm256_mul_ps(filtered, frameEnvelope);
         const __m256 left = _mm256_mul_ps(
             _mm256_mul_ps(noise, _mm256_sub_ps(one, balance)), norm);
