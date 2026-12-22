@@ -176,13 +176,13 @@ def partial_decay_fit_t20(times, relative_amplitude, note_envelope, fallback):
     mask = ((times >= 0.20) & (times <= 10.5) &
             (absolute >= max(peak * 0.015, 1e-7)))
     if np.count_nonzero(mask) < 4:
-        return float(fallback), int(np.count_nonzero(mask))
+        return float(fallback), int(np.count_nonzero(mask)), False
     levels = 20.0 * np.log10(np.maximum(absolute[mask], 1e-12))
     slope = float(np.polyfit(times[mask], levels, 1)[0])
     if not math.isfinite(slope) or slope >= -0.05:
         return float(fallback), int(np.count_nonzero(mask))
     value = float(np.clip(-20.0 / slope, 0.15, 18.0))
-    return value, int(np.count_nonzero(mask))
+    return value, int(np.count_nonzero(mask)), True
 
 
 def decay_fit_t20(env: np.ndarray, step: float, peak_idx: int):
@@ -460,7 +460,7 @@ def analyze_wav(name: str, payload: bytes):
         partial_envelope = np.interp(
             PARTIAL_TIMES, ENVELOPE_TIMES, envelope, left=0.0, right=0.0)
         analysis_amplitudes = np.clip(amplitudes, 0.0, 64.0)
-        p["decay_t20"], p["decay_fit_points"] = partial_decay_fit_t20(
+        p["decay_t20"], p["decay_fit_points"], p["decay_t20_fitted"] = partial_decay_fit_t20(
             PARTIAL_TIMES, analysis_amplitudes, partial_envelope, decay_t20)
         p["amplitude"] = np.clip(amplitudes, 0.0, 8.0).tolist()
         p["ratio"] = ratio_tracks[h]
@@ -1007,6 +1007,10 @@ def main():
                 "partials": item["partials"],
                 "partial_decay_fit_points": [
                     p["decay_fit_points"] if p is not None else 0
+                    for p in item["partials"]
+                ],
+                "partial_decay_t20_fitted": [
+                    p["decay_t20_fitted"] if p is not None else False
                     for p in item["partials"]
                 ],
                 "noise_band_rms_relative_to_sample_rms": item["noise"],
