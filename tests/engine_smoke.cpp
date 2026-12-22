@@ -165,6 +165,23 @@ int main() {
                                   && std::fabs(onceR[i] - twiceR[i]) < 1e-7f;
     check(sameRelease, "releasing an already-off sustain pedal does not double-damp a voice");
 
+    PianoVoice halfPedalVoice;
+    halfPedalVoice.prepare(48000.0);
+    halfPedalVoice.start(0, 60, 96, tone, 79);
+    halfPedalVoice.setSustainAmount(0.5f);
+    halfPedalVoice.release();
+    check(halfPedalVoice.sustained &&
+          std::fabs(halfPedalVoice.sustainPedalAmount() - 0.5f) < 1e-6f,
+          "half-pedal holds released voice with a continuous damper-lift amount");
+    halfPedalVoice.setSustainAmount(0.85f);
+    check(halfPedalVoice.sustained &&
+          std::fabs(halfPedalVoice.sustainPedalAmount() - 0.85f) < 1e-6f,
+          "increasing pedal depth updates released-note damping without restarting its envelope");
+    halfPedalVoice.setSustainAmount(0.f);
+    check(!halfPedalVoice.sustained &&
+          halfPedalVoice.sustainPedalAmount() == 0.f,
+          "lifting a half pedal starts full damper closure");
+
     PianoVoice longRelease;
     longRelease.prepare(48000.0);
     longRelease.start(0, 60, 96, tone, 78);
@@ -242,6 +259,23 @@ int main() {
                            && finiteBuffer(right, kChunk);
     }
     check(transitionFinite, "damper closure smoothly transitions all sympathetic strings");
+
+    sympathetic.update([](int) { return 0.5f; });
+    for (int block = 0; block < 8; ++block) {
+        std::fill(left, left + kChunk, 0.f);
+        std::fill(right, right + kChunk, 0.f);
+        sympathetic.process(1.5f, left, right, kChunk);
+        check(finiteBuffer(left, kChunk) && finiteBuffer(right, kChunk),
+              "half-pedal sympathetic resonators remain finite");
+    }
+    sympathetic.update([](int note) { return note == 60 ? 0.25f : 0.0f; });
+    for (int block = 0; block < 8; ++block) {
+        std::fill(left, left + kChunk, 0.f);
+        std::fill(right, right + kChunk, 0.f);
+        sympathetic.process(1.5f, left, right, kChunk);
+        check(finiteBuffer(left, kChunk) && finiteBuffer(right, kChunk),
+              "per-string half-pedal depth transitions remain finite");
+    }
 
     float untouchedLeft = 1.25f, untouchedRight = -0.75f;
     Chorus unpreparedChorus;
