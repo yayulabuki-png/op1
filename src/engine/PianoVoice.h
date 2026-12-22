@@ -72,6 +72,7 @@ public:
 
         attackSamples[0] = attackSamples[1] = nullptr;
         attackFrames = 0;
+        attackSourceFrames = 0;
         attackWeight[0] = 1.f;
         attackWeight[1] = 0.f;
         if (attackBank != nullptr && attackBank->valid()) {
@@ -87,7 +88,9 @@ public:
             }
             attackSamples[0] = attackBank->sample(n, layer0 + 1);
             attackSamples[1] = attackBank->sample(n, layer1 + 1);
-            attackFrames = attackSamples[0] != nullptr ? attackBank->frames() : 0;
+            attackSourceFrames = attackSamples[0] != nullptr ? attackBank->frames() : 0;
+            attackFrames = static_cast<int>(std::lround(
+                double(attackSourceFrames) * sr / MetaPianoAttackBank::kSampleRate));
             if (layer0 != layer1 && attackSamples[1] == nullptr)
                 attackWeight[1] = 0.f;
         }
@@ -319,18 +322,37 @@ public:
             const float seconds = float(double(t + k) / sr);
             if (attackFrames > 0) {
                 const int frame = static_cast<int>(t + k);
-                if (frame >= 0 && frame < attackFrames) {
-                    const size_t base = size_t(frame) * 2u;
-                    const float sampleL =
-                        MetaPianoAttackBank::toFloat(attackSamples[0][base]) * attackWeight[0] +
+                if (frame >= 0 && frame < attackFrames && attackSourceFrames > 0) {
+                    const double sourcePosition =
+                        double(frame) * MetaPianoAttackBank::kSampleRate / sr;
+                    const int sourceFrame = std::clamp(
+                        static_cast<int>(sourcePosition), 0, attackSourceFrames - 1);
+                    const int nextFrame = std::min(sourceFrame + 1, attackSourceFrames - 1);
+                    const float fraction = float(sourcePosition - sourceFrame);
+                    const size_t base0 = size_t(sourceFrame) * 2u;
+                    const size_t base1 = size_t(nextFrame) * 2u;
+                    const float sampleL0 =
+                        MetaPianoAttackBank::toFloat(attackSamples[0][base0]) * attackWeight[0] +
                         (attackSamples[1] != nullptr
-                            ? MetaPianoAttackBank::toFloat(attackSamples[1][base]) * attackWeight[1]
+                            ? MetaPianoAttackBank::toFloat(attackSamples[1][base0]) * attackWeight[1]
                             : 0.f);
-                    const float sampleR =
-                        MetaPianoAttackBank::toFloat(attackSamples[0][base + 1]) * attackWeight[0] +
+                    const float sampleR0 =
+                        MetaPianoAttackBank::toFloat(attackSamples[0][base0 + 1]) * attackWeight[0] +
                         (attackSamples[1] != nullptr
-                            ? MetaPianoAttackBank::toFloat(attackSamples[1][base + 1]) * attackWeight[1]
+                            ? MetaPianoAttackBank::toFloat(attackSamples[1][base0 + 1]) * attackWeight[1]
                             : 0.f);
+                    const float sampleL1 =
+                        MetaPianoAttackBank::toFloat(attackSamples[0][base1]) * attackWeight[0] +
+                        (attackSamples[1] != nullptr
+                            ? MetaPianoAttackBank::toFloat(attackSamples[1][base1]) * attackWeight[1]
+                            : 0.f);
+                    const float sampleR1 =
+                        MetaPianoAttackBank::toFloat(attackSamples[0][base1 + 1]) * attackWeight[0] +
+                        (attackSamples[1] != nullptr
+                            ? MetaPianoAttackBank::toFloat(attackSamples[1][base1 + 1]) * attackWeight[1]
+                            : 0.f);
+                    const float sampleL = sampleL0 + (sampleL1 - sampleL0) * fraction;
+                    const float sampleR = sampleR0 + (sampleR1 - sampleR0) * fraction;
                     const float sampleDamper = damping
                         ? std::exp(-6.90775527898f *
                             std::max(0.f, seconds - float(dampStartSeconds)) / 0.80f)
@@ -372,6 +394,7 @@ private:
     const int32_t* attackSamples[2] {nullptr, nullptr};
     float attackWeight[2] {1.f, 0.f};
     int attackFrames = 0;
+    int attackSourceFrames = 0;
     std::array<float, kOsc> re {}, im {}, cr {}, ci {}, omega {}, radius {};
     std::array<float, kOsc> baseGain {}, gl {}, gr {}, splitCents {}, panScale {};
     std::array<float, PianoModel::partials()> partialDamperT60 {};
