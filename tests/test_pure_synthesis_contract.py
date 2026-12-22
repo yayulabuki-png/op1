@@ -44,6 +44,8 @@ class PureSynthesisContractTests(unittest.TestCase):
         self.assertIn("PianoModel::lookup(", voice)
         self.assertIn("static Interp lookup(", adapter)
         self.assertNotIn("PianoModel::sample(", voice)
+        self.assertNotIn("static Interp sample(", adapter)
+        self.assertNotIn("return sample(note", adapter)
 
     def test_generator_exports_only_measurement_parameter_data(self):
         generator = (ROOT / "tools/generate_meta_piano_data.py").read_text(
