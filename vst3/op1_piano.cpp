@@ -355,7 +355,9 @@ private:
 
         if (event.type == Event::kNoteOnEvent) {
             const int channel = std::clamp<int>(event.noteOn.channel, 0, 15);
-            const int note = std::clamp<int>(event.noteOn.pitch, 0, 127);
+            const int note = event.noteOn.pitch;
+            if (note < 21 || note > 108)
+                return;
             const float velocity = std::clamp(event.noteOn.velocity, 0.0f, 1.0f);
             if (velocity <= 0.0f) {
                 noteOff(channel, note);
@@ -392,8 +394,10 @@ private:
         }
 
         if (event.type == Event::kNoteOffEvent) {
-            noteOff(std::clamp<int>(event.noteOff.channel, 0, 15),
-                    std::clamp<int>(event.noteOff.pitch, 0, 127));
+            const int note = event.noteOff.pitch;
+            if (note >= 21 && note <= 108) {
+                noteOff(std::clamp<int>(event.noteOff.channel, 0, 15), note);
+            }
             return;
         }
 
@@ -465,12 +469,8 @@ private:
         }
 
         strings.update([this](int note) {
-            for (bool pedalDown : sustain) {
-                if (pedalDown)
-                    return true;
-            }
             for (const auto& voice : voices) {
-                if (voice.active && voice.held && voice.note == note)
+                if (voice.active && (voice.held || voice.sustained) && voice.note == note)
                     return true;
             }
             return false;
