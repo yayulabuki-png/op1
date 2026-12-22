@@ -329,8 +329,9 @@ public:
                         ? std::exp(-6.90775527898f *
                             std::max(0.f, seconds - float(dampStartSeconds)) / 0.80f)
                         : 1.f;
-                    l += sampleL * sampleDamper * (1.f - 0.12f * softAmt);
-                    r += sampleR * sampleDamper * (1.f - 0.12f * softAmt);
+                    const float sampleBlend = attackSampleBlend(seconds);
+                    l += sampleL * sampleDamper * sampleBlend * (1.f - 0.12f * softAmt);
+                    r += sampleR * sampleDamper * sampleBlend * (1.f - 0.12f * softAmt);
                 }
             }
             if (dying)
