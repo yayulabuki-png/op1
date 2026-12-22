@@ -41,6 +41,14 @@ void renderBodyModes(
     const float* panLeft, const float* panRight, const float* envelope,
     float* accumLeft, float* accumRight, int outputStride) noexcept;
 
+void renderPartialEnvelopeBank(
+    int partialCount, int frames,
+    const float* amplitudeBase, const float* amplitudeDelta,
+    const float* fraction, const float* commonEnvelope, const float* killGain,
+    float masterGain, bool damping,
+    float* damperState, const float* damperStep,
+    float* output, int outputStride) noexcept;
+
 void processNoiseBands(
     NoiseBandState* bands, int bandCount, int frames,
     const float* envelope, const float* pan, int bandStride,
