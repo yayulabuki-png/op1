@@ -26,7 +26,39 @@ if(NOT EXISTS "${FMVST_META_PIANO_HEADER}")
   endif()
 endif()
 
+add_library(fmvst_simd STATIC
+  "${CMAKE_CURRENT_SOURCE_DIR}/src/dsp/SimdDispatch.cpp"
+)
+target_compile_features(fmvst_simd PUBLIC cxx_std_17)
+
+set(FMVST_X86_TARGET OFF)
+if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64|i[3-6]86)$" OR
+   MSVC_CXX_ARCHITECTURE_ID MATCHES "^(X64|X86)$")
+  set(FMVST_X86_TARGET ON)
+endif()
+
+if(FMVST_X86_TARGET)
+  target_sources(fmvst_simd PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/dsp/SimdAVX2.cpp"
+  )
+  target_compile_definitions(fmvst_simd PRIVATE FMVST_HAS_AVX2_OBJECT=1)
+  if(MSVC)
+    set_source_files_properties(
+      src/dsp/SimdAVX2.cpp
+      PROPERTIES COMPILE_OPTIONS "/O2;/arch:AVX2;/fp:fast"
+    )
+    target_compile_options(fmvst_simd PRIVATE /O2)
+  else()
+    set_source_files_properties(
+      src/dsp/SimdAVX2.cpp
+      PROPERTIES COMPILE_OPTIONS "-O3;-mavx2;-mfma"
+    )
+    target_compile_options(fmvst_simd PRIVATE -O3)
+  endif()
+endif()
+
 add_executable(piano_demo demo.cpp)
+target_link_libraries(piano_demo PRIVATE fmvst_simd)
 target_include_directories(piano_demo PRIVATE
   "${CMAKE_CURRENT_SOURCE_DIR}"
   "${FMVST_GENERATED_DATA_DIR}"
@@ -43,7 +75,7 @@ if(WIN32 AND FMVST_BUILD_STANDALONE)
   target_compile_definitions(fmvst_standalone PRIVATE
     UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN
   )
-  target_link_libraries(fmvst_standalone PRIVATE winmm comctl32 user32 gdi32)
+  target_link_libraries(fmvst_standalone PRIVATE winmm comctl32 user32 gdi32 fmvst_simd)
   if(MSVC)
     target_compile_options(fmvst_standalone PRIVATE /O2)
     set_property(TARGET fmvst_standalone PROPERTY
@@ -95,7 +127,7 @@ if(FMVST_BUILD_VST3)
   )
   target_compile_features(op1_piano PRIVATE cxx_std_17)
   target_compile_definitions(op1_piano PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
-  target_link_libraries(op1_piano PRIVATE sdk)
+  target_link_libraries(op1_piano PRIVATE sdk fmvst_simd)
   if(MSVC)
     target_compile_options(op1_piano PRIVATE /O2)
   endif()
@@ -108,5 +140,6 @@ if(BUILD_TESTING)
     "${CMAKE_CURRENT_SOURCE_DIR}"
     "${FMVST_GENERATED_DATA_DIR}"
   )
+  target_link_libraries(piano_engine_tests PRIVATE fmvst_simd)
   add_test(NAME piano_engine_smoke COMMAND piano_engine_tests)
 endif()
