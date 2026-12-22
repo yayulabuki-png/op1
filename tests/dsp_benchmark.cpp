@@ -206,12 +206,13 @@ int main() {
     const double frequencySpeedup = cachedFrequencyMs > 0.0
         ? uncachedFrequencyMs / cachedFrequencyMs : 0.0;
     std::printf(
-        "Oscillator frequency-update microbenchmark (256 oscillators, 128 partials, 12000 blocks)\\n"
-        "  recomputed split: %.3f ms\\n"
-        "  cached split:     %.3f ms\\n"
-        "  speedup: %.3fx\\n",
+        "Oscillator frequency-update microbenchmark (256 oscillators, 128 partials, 12000 blocks)\n"
+        "  recomputed split: %.3f ms\n"
+        "  cached split:     %.3f ms\n"
+        "  speedup: %.3fx\n",
         uncachedFrequencyMs, cachedFrequencyMs, frequencySpeedup);
 
     return std::isfinite(scalarMs) && std::isfinite(selectedMs) &&
-           std::isfinite(scalarEnvelopeMs) && std::isfinite(selectedEnvelopeMs) ? 0 : 1;
+           std::isfinite(scalarEnvelopeMs) && std::isfinite(selectedEnvelopeMs) &&
+           std::isfinite(uncachedFrequencyMs) && std::isfinite(cachedFrequencyMs) ? 0 : 1;
 }
