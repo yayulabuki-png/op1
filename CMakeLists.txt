@@ -5,18 +5,25 @@ set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
 find_package(Python3 3.8 REQUIRED COMPONENTS Interpreter)
-set(FMVST_GENERATED_DATA_DIR "${CMAKE_CURRENT_BINARY_DIR}/generated-data")
-set(FMVST_DATA_ARCHIVE "${CMAKE_CURRENT_BINARY_DIR}/PianoData.zip")
-file(MAKE_DIRECTORY "${FMVST_GENERATED_DATA_DIR}")
-execute_process(
-  COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tools/restore_piano_data.py"
-          "${CMAKE_CURRENT_SOURCE_DIR}/src/data/encoded" "${FMVST_DATA_ARCHIVE}"
-  RESULT_VARIABLE FMVST_RESTORE_RESULT
-)
-if(NOT FMVST_RESTORE_RESULT EQUAL 0)
-  message(FATAL_ERROR "Failed to restore the piano measurement data")
+set(FMVST_GENERATED_DATA_DIR "\${CMAKE_CURRENT_BINARY_DIR}/generated-data")
+file(MAKE_DIRECTORY "\${FMVST_GENERATED_DATA_DIR}")
+set(FMVST_META_PIANO_HEADER "\${FMVST_GENERATED_DATA_DIR}/MetaPianoData.h")
+if(NOT EXISTS "\${FMVST_META_PIANO_HEADER}")
+  execute_process(
+    COMMAND "\${Python3_EXECUTABLE}"
+            "\${CMAKE_CURRENT_SOURCE_DIR}/tools/generate_meta_piano_data.py"
+            --download
+            --cache "\${CMAKE_CURRENT_BINARY_DIR}/downloads/meta-open-sound-meta-piano-wav.zip"
+            --output "\${FMVST_META_PIANO_HEADER}"
+            --report "\${FMVST_GENERATED_DATA_DIR}/MetaPianoData.provenance.json"
+    RESULT_VARIABLE FMVST_META_PIANO_RESULT
+  )
+  if(NOT FMVST_META_PIANO_RESULT EQUAL 0)
+    message(FATAL_ERROR
+      "Failed to generate Meta Piano data. Install Python packages with "
+      "'python -m pip install numpy soundfile' and retry configure.")
+  endif()
 endif()
-file(ARCHIVE_EXTRACT INPUT "${FMVST_DATA_ARCHIVE}" DESTINATION "${FMVST_GENERATED_DATA_DIR}")
 
 add_executable(piano_demo demo.cpp)
 target_include_directories(piano_demo PRIVATE
@@ -101,7 +108,4 @@ if(BUILD_TESTING)
     "${FMVST_GENERATED_DATA_DIR}"
   )
   add_test(NAME piano_engine_smoke COMMAND piano_engine_tests)
-  add_test(NAME piano_data_restore_smoke
-    COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tools/test_restore_piano_data.py"
-            "${CMAKE_CURRENT_SOURCE_DIR}/tools/restore_piano_data.py")
 endif()
