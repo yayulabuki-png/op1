@@ -399,6 +399,19 @@ def analyze_wav(name: str, payload: bytes):
                 relative_time, ENVELOPE_TIMES, envelope, left=0.0, right=0.0))
             noise_tracks[band_index].append(
                 float(band_rms / max(sample_rms * envelope_at_time, 1e-12)))
+            left_mask = ((left_profile[0] >= lo) &
+                         (left_profile[0] < min(hi, sr * 0.5))) if left_profile is not None else mask
+            right_mask = ((right_profile[0] >= lo) &
+                          (right_profile[0] < min(hi, sr * 0.5))) if right_profile is not None else mask
+            left_band_rms = math.sqrt(
+                float(np.sum(residual_left[left_mask] ** 2)) * 2.0 /
+                max(float(np.count_nonzero(left_mask)), 1))
+            right_band_rms = math.sqrt(
+                float(np.sum(residual_right[right_mask] ** 2)) * 2.0 /
+                max(float(np.count_nonzero(right_mask)), 1))
+            noise_pan = (right_band_rms - left_band_rms) / max(
+                right_band_rms + left_band_rms, 1e-15)
+            noise_pan_tracks[band_index].append(float(np.clip(noise_pan, -0.85, 0.85)))
 
         if time_index == BODY_MEASURE_INDEX:
             residual_stable = residual.astype(np.float32)
@@ -445,6 +458,8 @@ def analyze_wav(name: str, payload: bytes):
         "inharmonicity": inharmonicity, "attack": attack, "decay_t20": decay_t20,
         "envelope": envelope.tolist(), "partials": partials,
         "noise": [np.clip(np.asarray(track), 0.0, 8.0).tolist() for track in noise_tracks],
+        "noise_stereo": [np.clip(np.asarray(track), -0.85, 0.85).tolist()
+                         for track in noise_pan_tracks],
         "stereo_corr": stereo_corr, "stereo_width_db": stereo_width_db,
         "body_freqs": residual_freqs, "body_residual": residual_stable,
     }
