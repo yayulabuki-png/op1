@@ -117,7 +117,7 @@ public:
             voice.prepare(rate);
         strings.prepare(rate, 1.7);
         reverb.prepare(rate, 2.4, 4200.0);
-        sustain.fill(false);
+        sustain.fill(0.f);
         softPedal.fill(0.0f);
     }
 
@@ -148,16 +148,18 @@ public:
             }
 
             strings.update([this](int note) {
-                // A depressed sustain pedal lifts every damper, including unplayed strings.
-                for (bool pedal : sustain) {
-                    if (pedal)
-                        return true;
-                }
+                float lift = 0.f;
+                for (float pedal : sustain)
+                    lift = std::max(lift, pedal);
                 for (const auto& voice : voices) {
-                    if (voice.active && (voice.held || voice.sustained) && voice.note == note)
-                        return true;
+                    if (!voice.active || voice.note != note)
+                        continue;
+                    if (voice.held)
+                        return 1.f;
+                    if (voice.sustained)
+                        lift = std::max(lift, voice.sustainPedalAmount());
                 }
-                return false;
+                return lift;
             });
             strings.process(tone.resonance * 3.6f, left, right, count);
 
@@ -220,8 +222,8 @@ private:
         selected->start(channel, note, std::clamp(velocity, 1, 127), tone,
                         ++voiceStamp, softPedal[static_cast<size_t>(channel)],
                         attackBank.get());
-        if (sustain[static_cast<size_t>(channel)])
-            selected->setSustain(true);
+        if (sustain[static_cast<size_t>(channel)] > 0.005f)
+            selected->setSustainAmount(sustain[static_cast<size_t>(channel)]);
     }
 
     void noteOff(int channel, int note) {
@@ -240,10 +242,10 @@ private:
             return;
         const size_t ch = static_cast<size_t>(channel);
         if (controller == 64) {
-            sustain[ch] = value >= 64;
+            sustain[ch] = float(std::clamp(value, 0, 127)) / 127.f;
             for (auto& voice : voices) {
                 if (voice.active && voice.channel == channel)
-                    voice.setSustain(sustain[ch]);
+                    voice.setSustainAmount(sustain[ch]);
             }
         } else if (controller == 67) {
             softPedal[ch] = value >= 64 ? 1.0f : 0.0f;
@@ -275,7 +277,7 @@ private:
     CommandQueue& commandQueue;
     std::shared_ptr<const MetaPianoAttackBank> attackBank;
     std::array<PianoVoice, kVoiceCount> voices {};
-    std::array<bool, 16> sustain {};
+    std::array<float, 16> sustain {};
     std::array<float, 16> softPedal {};
     PianoTone tone {};
     Sympathetic strings;
