@@ -30,6 +30,9 @@ public:
             // correction to the resonator's effective centre frequency.
             const double f = base * std::sqrt((1.0 + b) / (1.0 + 0.35 * b));
             om[i] = 6.283185307179586 * f / sr;
+            const auto measuredNote = PianoModel::sample(note, 80);
+            const float fundamentalExcitation = PianoModel::partialAmplitude(measuredNote, 0, 0.40f);
+            coupling[i] = std::clamp(0.20f + 0.80f * fundamentalExcitation, 0.12f, 0.95f);
             re[i] = im[i] = 0.f;
             open[i] = false;
             set(i, false);
@@ -109,18 +112,16 @@ private:
         const double measuredT60 = PianoModel::sympatheticT60(note);
         const double t60 = up ? std::clamp(measuredT60 * scale, 0.45, 7.0) : 0.075;
         const double rad = std::exp(-6.90775527898 / (t60 * sr));
-        const auto measuredNote = PianoModel::sample(note, 80);
-        const float fundamentalExcitation = PianoModel::partialAmplitude(measuredNote, 0, 0.40f);
-        const float coupling = std::clamp(0.20f + 0.80f * fundamentalExcitation, 0.12f, 0.95f);
         open[i] = up;
         targetCr[i] = float(rad * std::cos(om[i]));
         targetCi[i] = float(rad * std::sin(om[i]));
-        targetDrive[i] = up ? float((1.0 - rad) * 0.30 * coupling) : 0.f;
+        targetDrive[i] = up ? float((1.0 - rad) * 0.30 * coupling[i]) : 0.f;
     }
 
     std::array<float, kStrings> re {}, im {}, cr {}, ci {}, drive {};
     std::array<float, kStrings> targetCr {}, targetCi {}, targetDrive {};
     std::array<float, kStrings> stepCr {}, stepCi {}, stepDrive {};
+    std::array<float, kStrings> coupling {};
     std::array<double, kStrings> om {};
     std::array<bool, kStrings> open {};
     double sr = 48000.0;
