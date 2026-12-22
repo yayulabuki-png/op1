@@ -182,6 +182,40 @@ int main() {
           halfPedalVoice.sustainPedalAmount() == 0.f,
           "lifting a half pedal starts full damper closure");
 
+    PianoVoice shallowPedalVoice, deepPedalVoice;
+    shallowPedalVoice.prepare(48000.0);
+    deepPedalVoice.prepare(48000.0);
+    shallowPedalVoice.start(0, 60, 96, tone, 80);
+    deepPedalVoice.start(0, 60, 96, tone, 80);
+    shallowPedalVoice.setSustainAmount(0.25f);
+    deepPedalVoice.setSustainAmount(0.90f);
+    for (int block = 0; block < 12; ++block) {
+        float shallowL[kChunk] = {}, shallowR[kChunk] = {};
+        float deepL[kChunk] = {}, deepR[kChunk] = {};
+        shallowPedalVoice.render(shallowL, shallowR, kChunk);
+        deepPedalVoice.render(deepL, deepR, kChunk);
+    }
+    shallowPedalVoice.release();
+    deepPedalVoice.release();
+    double shallowLateEnergy = 0.0;
+    double deepLateEnergy = 0.0;
+    for (int block = 0; block < 96; ++block) {
+        float shallowL[kChunk] = {}, shallowR[kChunk] = {};
+        float deepL[kChunk] = {}, deepR[kChunk] = {};
+        shallowPedalVoice.render(shallowL, shallowR, kChunk);
+        deepPedalVoice.render(deepL, deepR, kChunk);
+        if (block >= 64) {
+            for (int i = 0; i < kChunk; ++i) {
+                shallowLateEnergy += double(shallowL[i]) * shallowL[i] +
+                                     double(shallowR[i]) * shallowR[i];
+                deepLateEnergy += double(deepL[i]) * deepL[i] +
+                                  double(deepR[i]) * deepR[i];
+            }
+        }
+    }
+    check(deepLateEnergy > shallowLateEnergy * 1.05,
+          "deeper half-pedal preserves more released-note energy");
+
     PianoVoice longRelease;
     longRelease.prepare(48000.0);
     longRelease.start(0, 60, 96, tone, 78);
