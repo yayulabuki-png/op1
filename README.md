@@ -21,7 +21,7 @@ The standalone currently targets Windows x64. The CI runs its headless renderer 
 
 ## Windows build
 
-Requirements: Visual Studio 2022 C++ workload, CMake 3.25+, Git, and Python 3.8+.
+Requirements: Visual Studio 2022 C++ workload, CMake 3.25+, Git, and Python 3.8+ with NumPy and SoundFile (`python -m pip install numpy soundfile`). The first configure downloads the pinned Meta Piano v1.0.1 24-bit / 48 kHz WAV release and generates a compact measured parameter bank; keep network access available for that first configure.
 
 ```powershell
 cmake -S . -B build -A x64 -DFMVST_BUILD_VST3=ON
@@ -66,9 +66,24 @@ The first VST3 milestone provides host parameter controls but does not yet inclu
 - `tests`: engine and data-restore smoke tests
 - `tools`: VST3 install scripts, data restore, package, analysis, and WAV validation scripts
 
-## Measurement data
+## Meta Piano measurement data
 
-The measurement archive is reconstructed and CRC-checked by `tools/restore_piano_data.py` during CMake configure. The extracted generated headers are build outputs and are not committed.
+The previous piano measurement bank has been replaced by **Meta Piano v1.0.1**, a CC0 felt-damped upright piano. The source contains 352 stereo WAV masters covering all 88 keys (MIDI 21–108) and four velocity layers, supplied as 24-bit / 48 kHz PCM.
+
+- `tools/generate_meta_piano_data.py` verifies the source release SHA-256 manifest and measures key/layer pitch, inharmonicity, 32 partials, two-stage partial decay, attack, noise-band energy, stereo balance, and common spectral-residual body modes.
+- `src/engine/DataInterface.h` exposes the generated bank through `PianoModel`; the DSP code does not depend on the source archive layout.
+- CMake generates `MetaPianoData.h` in the build directory. The original WAV archive and generated bank are not committed to the repository.
+- The 10 body modes are identified from the aggregate mid-register spectral residual. Their decay constants are seeded from measured note decay, so they are model parameters rather than isolated laboratory measurements of the soundboard.
+- The SFZ reference uses an 800 ms note-off fade below MIDI 90 and undamped one-shot playback from MIDI 90 upward. This project models that behaviour in the additive engine; the source does not include separate key-release, damper-noise, or pedal-transition recordings.
+
+To prepare the bank manually (for an offline build), download the `meta-open-sound-meta-piano-wav.zip` asset from the `meta-piano-v1.0.1` release, then run:
+
+```powershell
+python -m pip install numpy soundfile
+python tools/generate_meta_piano_data.py --input .\meta-open-sound-meta-piano-wav.zip --output .\build\generated-data\MetaPianoData.h --report .\build\generated-data\MetaPianoData.provenance.json
+```
+
+The Windows CI performs this generation from the pinned source release before building the standalone and VST3 targets and uploads the generated measured parameter bank separately.
 
 ## Licensing note
 
