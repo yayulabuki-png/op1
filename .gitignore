@@ -12,6 +12,9 @@ out/
 # Demo output
 piano.wav
 
+# Rebuilt from committed Base64 chunks by tools/package_piano_data.py
+src/data/PianoData.zip
+
 # IDE / editor
 .vscode/
 .idea/

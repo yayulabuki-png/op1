@@ -37,11 +37,11 @@ ctest --test-dir build --output-on-failure
 ./build/piano_demo             # piano.wav 생성
 ```
 
-`piano_engine_tests`는 MIDI 입력 범위, 음색 데이터 보간, 보이스 수명주기, 공명 및 이펙트 출력의 유한성을 검사합니다.
+`piano_engine_tests`는 MIDI 입력 범위, 음색 데이터 보간, 보이스 수명주기, 공명 및 이펙트 출력의 유한성을 검사합니다. `piano_data_restore_smoke`는 작은 테스트 아카이브를 manifest 조각에서 정상 복원하는지 확인합니다.
 
 ## 측정 데이터 갱신
 
-Salamander Grand Piano v3 녹음 분석을 변경하려면 `tools/analyze_piano.py`로 측정 헤더와 분할 include 파일을 생성한 뒤 `python3 tools/package_piano_data.py`를 실행합니다. 생성된 Base64 조각을 커밋하면 CMake가 빌드 때 ZIP을 복원합니다.
+Salamander Grand Piano v3 녹음 분석을 변경하려면 `tools/analyze_piano.py`로 측정 헤더와 분할 include 파일을 생성한 뒤 `python3 tools/package_piano_data.py`를 실행합니다. 생성된 Base64 조각과 `src/data/encoded/manifest.txt`를 함께 커밋하면 CMake가 빌드 때 ZIP을 복원합니다. manifest는 조각의 개수와 순서를 기록하므로 데이터 크기가 바뀌어도 복원 스크립트를 수정할 필요가 없습니다.
 
 현재 포함된 데이터는 업로드된 프로젝트의 설명에 따라 **Salamander Grand Piano v3 (Alexander Holm, CC BY 3.0)** 측정 데이터로 표기되어 있습니다. 배포 시 해당 출처 표기를 유지하세요.
 

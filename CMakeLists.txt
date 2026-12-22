@@ -40,4 +40,7 @@ if(BUILD_TESTING)
     "${FMVST_GENERATED_DATA_DIR}"
   )
   add_test(NAME piano_engine_smoke COMMAND piano_engine_tests)
+  add_test(NAME piano_data_restore_smoke
+    COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tools/test_restore_piano_data.py"
+            "${CMAKE_CURRENT_SOURCE_DIR}/tools/restore_piano_data.py")
 endif()
