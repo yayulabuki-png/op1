@@ -43,6 +43,7 @@ PARTIAL_TIMES = (
 BODY_MEASURE_INDEX = 10
 BODY_MEASURE_TIME = PARTIAL_TIMES[BODY_MEASURE_INDEX]
 TRACK_WINDOW_SECONDS = 0.180
+MIN_PARTIAL_WINDOW_SECONDS = 0.050
 FFT_SIZE = 16384
 BODY_MODE_COUNT = 24
 BODY_FALLBACK = tuple(float(v) for v in np.linspace(45.0, 2200.0, BODY_MODE_COUNT))
@@ -105,12 +106,12 @@ def fft_profile(x: np.ndarray, sr: int, centre_s: float, duration_s: float = TRA
     half = 0.5 * duration_s
     start_s = max(0.0, centre_s - half)
     stop_s = min(len(x) / float(sr), centre_s + half)
-    if stop_s - start_s < 0.11:
+    if stop_s - start_s < 0.030:
         return None
     start = int(start_s * sr)
     stop = min(len(x), int(stop_s * sr))
     segment = np.array(x[start:stop], dtype=np.float64, copy=True)
-    if len(segment) < int(0.11 * sr):
+    if len(segment) < int(0.030 * sr):
         return None
     segment -= float(np.mean(segment))
     window = np.hanning(len(segment))
@@ -234,8 +235,14 @@ def analyze_wav(name: str, payload: bytes):
 
     f0_expected = expected_frequency(midi)
     # Longer analysis windows resolve low piano strings; high notes keep short windows.
-    stable_window = float(np.clip(16.0 / f0_expected, 0.24, 1.20))
-    frequency_window = float(np.clip(16.0 / f0_expected, TRACK_WINDOW_SECONDS, 0.70))
+    stable_window = float(np.clip(48.0 / f0_expected, 0.24, 1.50))
+    # Partial magnitude and residual-noise windows need fewer periods than the
+    # high-resolution tuning window. Keep five bass cycles but shorten treble
+    # analysis to capture hammer-driven spectral evolution.
+    partial_window = float(np.clip(
+        5.0 / f0_expected, MIN_PARTIAL_WINDOW_SECONDS, TRACK_WINDOW_SECONDS))
+    frequency_window = float(np.clip(
+        12.0 / f0_expected, partial_window, 0.55))
     stable_centre = min(
         onset_s + max(0.34, stable_window * 0.70),
         max(onset_s + stable_window * 0.50, len(mono) / sr - stable_window * 0.50),
@@ -333,7 +340,8 @@ def analyze_wav(name: str, payload: bytes):
     residual_freqs = None
 
     for time_index, relative_time in enumerate(PARTIAL_TIMES):
-        profile = fft_profile(mono, sr, onset_s + relative_time, TRACK_WINDOW_SECONDS)
+        partial_centre = max(relative_time, 0.5 * partial_window)
+        profile = fft_profile(mono, sr, onset_s + partial_centre, partial_window)
         # At the beginning of the note, a centred window would extend
         # before the strike. Shift it forward so the first bass-frequency
         # estimate uses the onset-to-window interval rather than a late sustain
@@ -359,8 +367,8 @@ def analyze_wav(name: str, payload: bytes):
             ff, fa = frequency_profile[0], frequency_profile[1]
         else:
             ff, fa = freqs, amp
-        left_profile = fft_profile(left, sr, onset_s + relative_time, TRACK_WINDOW_SECONDS)
-        right_profile = fft_profile(right, sr, onset_s + relative_time, TRACK_WINDOW_SECONDS)
+        left_profile = fft_profile(left, sr, onset_s + partial_centre, partial_window)
+        right_profile = fft_profile(right, sr, onset_s + partial_centre, partial_window)
         residual = ta.copy()
         residual_left = left_profile[1].copy() if left_profile is not None else np.zeros_like(ta)
         residual_right = right_profile[1].copy() if right_profile is not None else np.zeros_like(ta)
@@ -505,6 +513,7 @@ def analyze_wav(name: str, payload: bytes):
         "midi": midi, "layer": layer, "sha256": hashlib.sha256(payload).hexdigest(),
         "sample_rate": sr, "subtype": info.subtype, "channels": info.channels,
         "stable_fft_window_seconds": stable_window,
+        "partial_amplitude_window_seconds": partial_window,
         "frequency_tracking_window_seconds": frequency_window,
         "onset_seconds": onset_s,
         "onset_frame": int(round(onset_s * sr)),
@@ -887,6 +896,7 @@ def main():
                     "fallback": "note_decay_t20",
                 },
                 "exponential_t20_to_t60_factor": 3.0,
+                "partial_amplitude_window_range_seconds": [MIN_PARTIAL_WINDOW_SECONDS, TRACK_WINDOW_SECONDS],
                 "partial_time_seconds": PARTIAL_TIMES,
                 "envelope_time_seconds": ENVELOPE_TIMES,
                 "noise_band_edges_hz": NOISE_EDGES,
@@ -904,6 +914,7 @@ def main():
                 "subtype": item["subtype"],
                 "channels": item["channels"],
                 "stable_fft_window_seconds": item["stable_fft_window_seconds"],
+                "partial_amplitude_window_seconds": item["partial_amplitude_window_seconds"],
                 "frequency_tracking_window_seconds": item["frequency_tracking_window_seconds"],
                 "onset_seconds": item["onset_seconds"],
                 "onset_frame": item["onset_frame"],
