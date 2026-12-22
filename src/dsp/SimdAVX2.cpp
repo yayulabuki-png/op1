@@ -101,3 +101,41 @@ extern "C" void fmvst_process_sympathetic_bank_avx2(
     }
     _mm256_zeroupper();
 }
+
+
+extern "C" void fmvst_render_body_modes_avx2(
+    int modeCount, int frames,
+    float* re, float* im,
+    const float* cr, const float* ci,
+    const float* panLeft, const float* panRight, const float* envelope,
+    float* accumLeft, float* accumRight, int outputStride) noexcept {
+    for (int mode = 0; mode < modeCount; mode += 8) {
+        __m256 x = _mm256_loadu_ps(re + mode);
+        __m256 y = _mm256_loadu_ps(im + mode);
+        const __m256 c = _mm256_loadu_ps(cr + mode);
+        const __m256 s = _mm256_loadu_ps(ci + mode);
+        const __m256 leftPan = _mm256_loadu_ps(panLeft + mode);
+        const __m256 rightPan = _mm256_loadu_ps(panRight + mode);
+
+        for (int frame = 0; frame < frames; ++frame) {
+            const __m256 scaled = _mm256_mul_ps(
+                y, _mm256_set1_ps(envelope[frame]));
+            float* outLeft = accumLeft + frame * outputStride;
+            float* outRight = accumRight + frame * outputStride;
+            _mm256_storeu_ps(outLeft, _mm256_fmadd_ps(
+                scaled, leftPan, _mm256_loadu_ps(outLeft)));
+            _mm256_storeu_ps(outRight, _mm256_fmadd_ps(
+                scaled, rightPan, _mm256_loadu_ps(outRight)));
+
+            const __m256 nextX = _mm256_fnmadd_ps(
+                y, s, _mm256_mul_ps(x, c));
+            const __m256 nextY = _mm256_fmadd_ps(
+                x, s, _mm256_mul_ps(y, c));
+            x = nextX;
+            y = nextY;
+        }
+        _mm256_storeu_ps(re + mode, x);
+        _mm256_storeu_ps(im + mode, y);
+    }
+    _mm256_zeroupper();
+}
