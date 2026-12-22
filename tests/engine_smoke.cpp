@@ -22,22 +22,22 @@ int main() {
     check(PianoModel::layers() == 4, "Meta Piano data contains four velocity layers");
     check(PianoModel::partials() == 128, "Meta Piano data contains 128 measured partial slots");
     check(PianoModel::envelopePoints() >= 24,
-          "Meta Piano stores a dense, time-varying attack and note envelope");
+          "Meta Piano stores a dense, time-varying synthesized excitation envelope");
     check(PianoModel::partialPoints() >= 16,
           "Meta Piano stores time-varying partial trajectories");
 
     for (int note = 21; note <= 108; ++note) {
         for (int velocity : {1, 24, 32, 48, 64, 80, 96, 112, 127}) {
-            const auto sample = PianoModel::lookup(note, velocity);
-            check(std::isfinite(sample.cents) && std::isfinite(sample.inharmonicity),
+            const auto noteData = PianoModel::lookup(note, velocity);
+            check(std::isfinite(noteData.cents) && std::isfinite(noteData.inharmonicity),
                   "Meta Piano pitch and stiffness measurements are finite");
-            check(sample.attack >= 0.003f && sample.attack <= 0.18f,
+            check(noteData.attack >= 0.003f && noteData.attack <= 0.18f,
                   "Meta Piano measured attack is clamped to the supported range");
-            check(sample.decayT20 > 0.f && std::isfinite(sample.decayT20),
+            check(noteData.decayT20 > 0.f && std::isfinite(noteData.decayT20),
                   "Meta Piano measured decay is finite");
             bool hasPartial = false;
             for (int h = 0; h < PianoModel::partials(); ++h) {
-                const auto& p = sample.partial[h];
+                const auto& p = noteData.partial[h];
                 check(std::isfinite(p.phase) && std::isfinite(p.secondaryPhase) && std::isfinite(p.beatCents) &&
                       std::isfinite(p.unisonLevel) && p.unisonLevel >= 0.f && p.unisonLevel <= 0.9f &&
                       std::isfinite(p.decayT20) && p.decayT20 >= 0.15f && p.decayT20 <= 18.f,
@@ -106,13 +106,13 @@ int main() {
     }
     for (int note = 0; note <= 127; ++note) {
         for (int velocity : {0, 1, 30, 62, 94, 126, 127, 200, -10}) {
-            const auto sample = PianoModel::lookup(note, velocity);
-            check(std::isfinite(sample.cents) && std::isfinite(sample.inharmonicity) &&
+            const auto noteData = PianoModel::lookup(note, velocity);
+            check(std::isfinite(noteData.cents) && std::isfinite(noteData.inharmonicity) &&
                   std::isfinite(sample.sustainGain) && sample.sustainGain >= 0.5f &&
                   sample.sustainGain <= 2.0f,
-                  "sample pitch and measured sustain-gain parameters are finite");
+                  "note pitch and measured sustain-gain parameters are finite");
             for (int h = 0; h < PianoModel::partials(); ++h) {
-                const auto& p = sample.partial[h];
+                const auto& p = noteData.partial[h];
                 check(std::isfinite(p.phase) && std::isfinite(p.beatCents) &&
                       std::isfinite(p.unisonLevel) && p.unisonLevel >= 0.f && p.unisonLevel <= 0.9f,
                       "interpolated partial phase and unison measurements are finite");
