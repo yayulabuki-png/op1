@@ -77,11 +77,13 @@ struct PianoModel {
             v0 = v1 = 3;
         }
 
+        const float vLower = std::cos(vx * 1.57079632679f);
+        const float vUpper = std::sin(vx * 1.57079632679f);
         const float w[4] = {
-            (1.f - kx) * (1.f - vx),
-            kx * (1.f - vx),
-            (1.f - kx) * vx,
-            kx * vx
+            (1.f - kx) * vLower,
+            kx * vLower,
+            (1.f - kx) * vUpper,
+            kx * vUpper
         };
         const pianodata::Note* src[4] = {
             &pianodata::kNotes[k0][v0],
