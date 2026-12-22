@@ -52,7 +52,7 @@ int main() {
             check(hasPartial, "every measured key/velocity pair has audible partial data");
         }
     }
-    const auto dynamicNote = PianoModel::sample(60, 96);
+    const auto dynamicNote = PianoModel::lookup(60, 96);
     float previousEnvelope = -1.f;
     bool envelopeChanges = false;
     for (int point = 0; point < PianoModel::envelopePoints(); ++point) {
