@@ -31,6 +31,7 @@ public:
         PianoModel::preload();
         sr = (std::isfinite(rate) && rate >= 8000.0 && rate <= 384000.0)
             ? rate : 48000.0;
+        radiansPerHz = 6.283185307179586 / sr;
         active = held = sustained = dying = damping = false;
         age = 0;
         level = 0.f;
@@ -388,8 +389,9 @@ private:
     using Band = dsp::NoiseBandState;
 
     PianoModel::Interp measured {};
-    std::array<float, kOsc> re {}, im {}, cr {}, ci {}, omega {}, radius {};
-    std::array<float, kOsc> baseGain {}, gl {}, gr {}, splitCents {}, panScale {};
+    std::array<float, kOsc> re {}, im {}, cr {}, ci {};
+    std::array<double, kOsc> frequencyBase {};
+    std::array<float, kOsc> baseGain {}, gl {}, gr {}, panScale {};
     std::array<float, PianoModel::partials()> partialDamperState {};
     std::array<float, PianoModel::partials()> partialDamperStep {};
     std::array<float, PianoModel::partials()> partialDamperClosedStep {};
@@ -404,6 +406,7 @@ private:
     std::array<float, kBody> bre {}, bim {}, bcr {}, bci {}, bodyLeft {}, bodyRight {};
     std::array<Band, PianoModel::noiseBands()> band {};
     double sr = 48000.0;
+    double radiansPerHz = 6.283185307179586 / 48000.0;
     double f0 = 440.0;
     long t = 0;
     int count = 0, used = 0, blocks = 0;
@@ -435,8 +438,9 @@ private:
     }
 
     void clearOscillator(int i) {
-        re[i] = im[i] = cr[i] = ci[i] = omega[i] = radius[i] = baseGain[i] = 0.f;
-        gl[i] = gr[i] = splitCents[i] = panScale[i] = 0.f;
+        re[i] = im[i] = cr[i] = ci[i] = baseGain[i] = 0.f;
+        frequencyBase[i] = 0.0;
+        gl[i] = gr[i] = panScale[i] = 0.f;
         partialIndex[i] = -1;
     }
 
@@ -444,16 +448,17 @@ private:
         if (count >= kOsc || !std::isfinite(hz) || hz <= 0.f || gain <= 0.f)
             return;
         const int i = count++;
-        const double om = 6.283185307179586 * hz / sr;
-        omega[i] = float(om);
-        radius[i] = 1.f;
+        const double om = hz * radiansPerHz;
+        // The unison split is static for the life of this voice. Fold it into
+        // the base frequency once instead of evaluating exp2() every block.
+        frequencyBase[i] = double(harmonic + 1) * f0 *
+                           std::exp2(double(split) / 1200.0);
         cr[i] = float(std::cos(om));
         ci[i] = float(std::sin(om));
         re[i] = std::cos(phase);
         im[i] = std::sin(phase);
         baseGain[i] = gain;
         partialIndex[i] = harmonic;
-        splitCents[i] = split;
         panScale[i] = std::clamp(panMultiplier, -1.f, 1.f);
         const float balance = std::clamp(
             PianoModel::partialStereo(measured, harmonic, 0.16f) * panScale[i], -0.8f, 0.8f);
@@ -471,13 +476,10 @@ private:
         }
         for (int i = 0; i < count; ++i) {
             const int harmonic = partialIndex[i];
-            const double hz = (harmonic + 1) * f0 * measuredRatio[harmonic]
-                            * std::exp2(double(splitCents[i]) / 1200.0)
-                            * glideRatio;
-            const double om = 6.283185307179586 * hz / sr;
-            omega[i] = float(om);
-            cr[i] = float(radius[i] * std::cos(om));
-            ci[i] = float(radius[i] * std::sin(om));
+            const double hz = frequencyBase[i] * measuredRatio[harmonic] * glideRatio;
+            const double om = hz * radiansPerHz;
+            cr[i] = float(std::cos(om));
+            ci[i] = float(std::sin(om));
             const float pan = std::clamp(
                 measuredStereo[harmonic] * panScale[i], -0.8f, 0.8f);
             gl[i] = 1.f - pan;
@@ -629,12 +631,10 @@ private:
                 im[write] = im[i];
                 cr[write] = cr[i];
                 ci[write] = ci[i];
-                omega[write] = omega[i];
-                radius[write] = radius[i];
+                frequencyBase[write] = frequencyBase[i];
                 baseGain[write] = baseGain[i];
                 gl[write] = gl[i];
                 gr[write] = gr[i];
-                splitCents[write] = splitCents[i];
                 panScale[write] = panScale[i];
                 partialIndex[write] = partialIndex[i];
             }

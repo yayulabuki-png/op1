@@ -78,6 +78,47 @@ double runEnvelopeKernel(
     return std::chrono::duration<double, std::milli>(stop - start).count();
 }
 
+
+double runFrequencyUpdateBenchmark(bool cached) {
+    constexpr int oscillators = 256;
+    constexpr int partials = 128;
+    constexpr int blocks = 12000;
+    constexpr double sampleRate = 48000.0;
+    constexpr double f0 = 440.0;
+    constexpr double radiansPerHz = 6.283185307179586 / sampleRate;
+    double frequencyBase[oscillators] {};
+    double splitCents[oscillators] {};
+    float measuredRatio[partials] {};
+    int harmonic[oscillators] {};
+    double sum = 0.0;
+    for (int i = 0; i < oscillators; ++i) {
+        harmonic[i] = i % partials;
+        splitCents[i] = (i & 1) ? 4.3 : -3.7;
+        frequencyBase[i] = double(harmonic[i] + 1) * f0 *
+                           std::exp2(splitCents[i] / 1200.0);
+    }
+    const auto start = std::chrono::steady_clock::now();
+    for (int block = 0; block < blocks; ++block) {
+        const double glide = 0.997 + 0.0000004 * double(block);
+        for (int h = 0; h < partials; ++h)
+            measuredRatio[h] = 1.f + 0.00001f * float((block + h) % 37);
+        for (int i = 0; i < oscillators; ++i) {
+            const int h = harmonic[i];
+            const double hz = cached
+                ? frequencyBase[i] * measuredRatio[h] * glide
+                : double(h + 1) * f0 * measuredRatio[h] *
+                  std::exp2(splitCents[i] / 1200.0) * glide;
+            const double om = cached
+                ? hz * radiansPerHz
+                : 6.283185307179586 * hz / sampleRate;
+            sum += std::cos(om) * 0.25 + std::sin(om) * 0.125;
+        }
+    }
+    const auto stop = std::chrono::steady_clock::now();
+    checksumSink += sum;
+    return std::chrono::duration<double, std::milli>(stop - start).count();
+}
+
 }
 
 int main() {
@@ -160,6 +201,18 @@ int main() {
         "  speedup: %.3fx\n",
         scalarEnvelopeMs, selectedEnvelopeMs, envelopeSpeedup);
 
+    const double uncachedFrequencyMs = runFrequencyUpdateBenchmark(false);
+    const double cachedFrequencyMs = runFrequencyUpdateBenchmark(true);
+    const double frequencySpeedup = cachedFrequencyMs > 0.0
+        ? uncachedFrequencyMs / cachedFrequencyMs : 0.0;
+    std::printf(
+        "Oscillator frequency-update microbenchmark (256 oscillators, 128 partials, 12000 blocks)\n"
+        "  recomputed split: %.3f ms\n"
+        "  cached split:     %.3f ms\n"
+        "  speedup: %.3fx\n",
+        uncachedFrequencyMs, cachedFrequencyMs, frequencySpeedup);
+
     return std::isfinite(scalarMs) && std::isfinite(selectedMs) &&
-           std::isfinite(scalarEnvelopeMs) && std::isfinite(selectedEnvelopeMs) ? 0 : 1;
+           std::isfinite(scalarEnvelopeMs) && std::isfinite(selectedEnvelopeMs) &&
+           std::isfinite(uncachedFrequencyMs) && std::isfinite(cachedFrequencyMs) ? 0 : 1;
 }
