@@ -29,6 +29,34 @@ jobs:
       - name: Run tests
         run: ctest --test-dir build -C Release --output-on-failure
 
+      - name: Run standalone renderer self-test
+        shell: pwsh
+        run: |
+          & 'build/Release/fmvst_standalone.exe' --self-test
+          if ($LASTEXITCODE -ne 0) {
+            throw "Standalone renderer self-test failed with exit code $LASTEXITCODE."
+          }
+
+      - name: Package standalone Windows app
+        shell: pwsh
+        run: |
+          $app = Resolve-Path 'build/Release/fmvst_standalone.exe'
+          $packageRoot = 'Fmvst-Piano-Standalone-Windows-x64'
+          if (Test-Path $packageRoot) {
+            Remove-Item $packageRoot -Recurse -Force
+          }
+          New-Item -ItemType Directory -Path $packageRoot | Out-Null
+          Copy-Item -LiteralPath $app.Path -Destination (Join-Path $packageRoot 'Fmvst Piano.exe')
+          Copy-Item -LiteralPath 'standalone/README.md' -Destination $packageRoot
+          Compress-Archive -Path "$packageRoot/*" -DestinationPath 'Fmvst-Piano-Standalone-Windows-x64.zip' -Force
+
+      - name: Upload standalone Windows app
+        uses: actions/upload-artifact@v4
+        with:
+          name: fmvst-piano-standalone-windows
+          path: Fmvst-Piano-Standalone-Windows-x64.zip
+          retention-days: 14
+
       - name: Run demo
         shell: cmd
         run: |
