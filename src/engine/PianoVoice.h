@@ -248,48 +248,77 @@ public:
         const float startSeconds = float(double(t) / sr);
         updateOscillatorFrequencies(startSeconds);
 
-        float partialEnvelope[PianoModel::partials()][kChunk] {};
+        float partialEnvelope[kChunk][PianoModel::partials()] {};
         float noiseEnvelope[kChunk][PianoModel::noiseBands()] {};
         float noisePanEnvelope[kChunk][PianoModel::noiseBands()] {};
         float noteEnvelope[kChunk] {};
         std::array<float, PianoModel::partials()> partialDamper = partialDamperState;
         float bodyDamper = bodyDamperState;
+        float partialFraction[kChunk] {};
+        float partialCommonEnvelope[kChunk] {};
+        float partialKillGain[kChunk] {};
+        int partialSegmentAtFrame[kChunk] {};
         int envelopeSegment = 0;
         int partialSegment = 0;
         for (int k = 0; k < n; ++k) {
             const float seconds = float(double(t + k) / sr);
             float envelopeFraction = 0.f;
-            float partialFraction = 0.f;
+            float fraction = 0.f;
             locateCurve(pianodata::kEnvelopeTimes, PianoModel::envelopePoints(),
                         seconds, envelopeSegment, envelopeFraction);
             locateCurve(pianodata::kPartialTimes, PianoModel::partialPoints(),
-                        seconds, partialSegment, partialFraction);
+                        seconds, partialSegment, fraction);
             const float commonEnvelope = interpolateCurve(
                 measured.envelope, envelopeSegment, envelopeFraction);
             const float killGain = dying ? std::max(0.f, fade - fadeStep * k) : 1.f;
             const float damperGain = damping ? bodyDamper : 1.f;
             noteEnvelope[k] = commonEnvelope * killGain * damperGain;
-            for (int h = 0; h < PianoModel::partials(); ++h) {
-                const float partial = interpolateCurve(
-                    measured.partial[h].amplitude, partialSegment, partialFraction);
-                const float partialRelease = damping ? partialDamper[h] : 1.f;
-                partialEnvelope[h][k] = commonEnvelope * partial * masterGain
-                                      * partialRelease * killGain;
-                if (damping)
-                    partialDamper[h] *= partialDamperStep[h];
-            }
+            partialFraction[k] = fraction;
+            partialCommonEnvelope[k] = commonEnvelope;
+            partialKillGain[k] = killGain;
+            partialSegmentAtFrame[k] = partialSegment;
             for (int b = 0; b < PianoModel::noiseBands(); ++b) {
                 const float residual = interpolateCurve(
-                    measured.noise[b], partialSegment, partialFraction);
+                    measured.noise[b], partialSegment, fraction);
                 noiseEnvelope[k][b] = commonEnvelope * residual * masterGain
                                     * noiseTrim(b) * killGain * damperGain;
                 noisePanEnvelope[k][b] = std::clamp(
-                    interpolateCurve(measured.noisePan[b], partialSegment, partialFraction),
+                    interpolateCurve(measured.noisePan[b], partialSegment, fraction),
                     -0.85f, 0.85f);
             }
             if (damping)
                 bodyDamper *= bodyDamperStep;
         }
+
+        // Partial curves are piecewise linear. Pack the current segment into
+        // SoA arrays once, then interpolate all 128 harmonics eight at a time.
+        float amplitudeBase[PianoModel::partials()] {};
+        float amplitudeDelta[PianoModel::partials()] {};
+        int envelopeFrame = 0;
+        while (envelopeFrame < n) {
+            const int segment = partialSegmentAtFrame[envelopeFrame];
+            int segmentEnd = envelopeFrame + 1;
+            while (segmentEnd < n &&
+                   partialSegmentAtFrame[segmentEnd] == segment)
+                ++segmentEnd;
+            for (int h = 0; h < PianoModel::partials(); ++h) {
+                const auto& curve = measured.partial[h].amplitude;
+                amplitudeBase[h] = curve[segment];
+                amplitudeDelta[h] = curve[segment + 1] - curve[segment];
+            }
+            dsp::renderPartialEnvelopeBank(
+                PianoModel::partials(), segmentEnd - envelopeFrame,
+                amplitudeBase, amplitudeDelta,
+                partialFraction + envelopeFrame,
+                partialCommonEnvelope + envelopeFrame,
+                partialKillGain + envelopeFrame,
+                masterGain, damping, partialDamper.data(),
+                partialDamperStep.data(),
+                &partialEnvelope[envelopeFrame][0],
+                PianoModel::partials());
+            envelopeFrame = segmentEnd;
+        }
+
         if (damping) {
             partialDamperState = partialDamper;
             bodyDamperState = bodyDamper;
@@ -299,7 +328,7 @@ public:
         dsp::renderOscillatorBank(
             re.data(), im.data(), cr.data(), ci.data(), gl.data(), gr.data(),
             baseGain.data(), partialIndex.data(), &partialEnvelope[0][0],
-            kChunk, used, n, &accum[0][0][0], &accum[1][0][0],
+            PianoModel::partials(), used, n, &accum[0][0][0], &accum[1][0][0],
             dsp::kKernelWidth);
 
         float bodyAccum[2][kChunk][dsp::kKernelWidth] = {};
