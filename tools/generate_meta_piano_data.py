@@ -28,8 +28,8 @@ RELEASE_TAG = "meta-piano-v1.0.1"
 ASSET_NAME = "meta-open-sound-meta-piano-wav.zip"
 EXPECTED_KEYS = range(21, 109)
 LAYERS = range(1, 5)
-PARTIAL_COUNT = 32
-NOISE_EDGES = (35.0, 80.0, 160.0, 315.0, 630.0, 1250.0, 2500.0, 5000.0, 12000.0)
+PARTIAL_COUNT = 48
+NOISE_EDGES = (25.0, 60.0, 120.0, 240.0, 480.0, 960.0, 1920.0, 3840.0, 7680.0, 14000.0, 22000.0)
 ENVELOPE_TIMES = (
     0.000, 0.005, 0.010, 0.015, 0.020, 0.030, 0.040, 0.055, 0.075,
     0.100, 0.140, 0.200, 0.280, 0.400, 0.560, 0.800, 1.200, 1.800,
@@ -226,7 +226,18 @@ def analyze_wav(name: str, payload: bytes):
             continue
         phz, pamp, _ = picked
         ratio = float(phz / target)
-        stable_partials.append({"ratio": ratio, "amplitude": pamp / sample_rms})
+        if left_stable is not None and right_stable is not None:
+            lpk = peak_in_band(left_stable[0], left_stable[1], phz, max(4.0, phz * 0.025))
+            rpk = peak_in_band(right_stable[0], right_stable[1], phz, max(4.0, phz * 0.025))
+            la = lpk[1] if lpk else 0.0
+            ra = rpk[1] if rpk else 0.0
+            stable_stereo = (ra - la) / max(ra + la, 1e-15)
+        else:
+            stable_stereo = 0.0
+        stable_partials.append({
+            "ratio": ratio, "amplitude": pamp / sample_rms,
+            "stereo": float(np.clip(stable_stereo, -0.85, 0.85))
+        })
         if h >= 2:
             ratio2 = ratio * ratio
             denominator = h * h - ratio2
@@ -255,14 +266,16 @@ def analyze_wav(name: str, payload: bytes):
             stereo = 0.0
         partials.append({
             "stable_ratio": stable_partial["ratio"],
+            "stable_stereo": stable_partial["stereo"],
             "beat": float(np.clip(beat, 0.0, 12.0)),
-            "stereo": float(np.clip(stereo, -0.85, 0.85)),
             "amplitude": [],
             "ratio": [],
+            "stereo": [],
         })
 
     partial_tracks = [[] for _ in range(PARTIAL_COUNT)]
     ratio_tracks = [[] for _ in range(PARTIAL_COUNT)]
+    stereo_tracks = [[] for _ in range(PARTIAL_COUNT)]
     noise_tracks = [[] for _ in range(len(NOISE_EDGES) - 1)]
     residual_stable = None
     residual_freqs = None
@@ -278,6 +291,8 @@ def analyze_wav(name: str, payload: bytes):
                 band.append(0.0)
             continue
         tf, ta, ts, tw = profile
+        left_profile = fft_profile(left, sr, onset_s + relative_time, TRACK_WINDOW_SECONDS)
+        right_profile = fft_profile(right, sr, onset_s + relative_time, TRACK_WINDOW_SECONDS)
         residual = ta.copy()
         current_frequencies = []
         for h in range(1, PARTIAL_COUNT + 1):
@@ -285,6 +300,7 @@ def analyze_wav(name: str, payload: bytes):
             if p is None:
                 partial_tracks[h - 1].append(0.0)
                 ratio_tracks[h - 1].append(1.0)
+                stereo_tracks[h - 1].append(0.0)
                 current_frequencies.append(None)
                 continue
             expected_hz = h * f0 * p["stable_ratio"]
@@ -292,6 +308,7 @@ def analyze_wav(name: str, payload: bytes):
             if picked is None or picked[1] < sample_rms * 0.00004:
                 partial_tracks[h - 1].append(0.0)
                 ratio_tracks[h - 1].append(p["stable_ratio"])
+                stereo_tracks[h - 1].append(p["stable_stereo"])
                 current_frequencies.append(None)
                 continue
             phz, amplitude, _ = picked
@@ -300,6 +317,15 @@ def analyze_wav(name: str, payload: bytes):
             relative_amplitude = amplitude / max(sample_rms * envelope_at_time, 1e-12)
             partial_tracks[h - 1].append(float(relative_amplitude))
             ratio_tracks[h - 1].append(float(phz / (h * f0)))
+            if left_profile is not None and right_profile is not None:
+                left_peak = peak_in_band(left_profile[0], left_profile[1], phz, max(4.0, phz * 0.025))
+                right_peak = peak_in_band(right_profile[0], right_profile[1], phz, max(4.0, phz * 0.025))
+                left_level = left_peak[1] if left_peak else 0.0
+                right_level = right_peak[1] if right_peak else 0.0
+                stereo_balance = (right_level - left_level) / max(right_level + left_level, 1e-15)
+            else:
+                stereo_balance = p["stable_stereo"]
+            stereo_tracks[h - 1].append(float(np.clip(stereo_balance, -0.85, 0.85)))
             current_frequencies.append(phz)
             radius = max(5.0, phz * 0.007)
             residual[np.abs(tf - phz) <= radius] = 0.0
@@ -333,6 +359,7 @@ def analyze_wav(name: str, payload: bytes):
         ratio_tracks[h] = ratios.tolist()
         p["amplitude"] = np.clip(amplitudes, 0.0, 8.0).tolist()
         p["ratio"] = ratio_tracks[h]
+        p["stereo"] = np.clip(np.asarray(stereo_tracks[h], dtype=np.float64), -0.85, 0.85).tolist()
 
     # Keep the spectral residual for shared modal-pole extraction.
     if residual_stable is None:
@@ -457,7 +484,7 @@ def create_header(measurements, output: Path, archive_name: str):
             ", ".join(fmt(v) for v in body_freqs) + " };",
         "inline constexpr float kBodyTau[kBodyModes] = { " +
             ", ".join(fmt(v) for v in body_tau) + " };",
-        "struct Partial { float beatCents, stereo; float amplitude[kPartialPoints]; float ratio[kPartialPoints]; };",
+        "struct Partial { float beatCents; float amplitude[kPartialPoints]; float ratio[kPartialPoints]; float stereo[kPartialPoints]; };",
         "struct Note { float cents, inharmonicity, attack, decayT20, rms, stereoCorr, stereoWidthDb; "
         "float envelope[kEnvelopePoints]; float noise[kNoiseBands][kPartialPoints]; "
         "float bodyAmp[kBodyModes]; Partial partial[kPartials]; };",
@@ -497,16 +524,18 @@ def create_header(measurements, output: Path, archive_name: str):
             for partial in item["partials"]:
                 if partial is None:
                     lines.append(
-                        "        { 0.0f, 0.0f, { 0.0f }, { " +
-                        ", ".join("1.0f" for _ in PARTIAL_TIMES) + " } },"
+                        "        { 0.0f, { 0.0f }, { " +
+                        ", ".join("1.0f" for _ in PARTIAL_TIMES) + " }, { 0.0f } },"
                     )
                 else:
                     amps = [min(4.0, max(0.0, v)) for v in partial["amplitude"]]
                     ratios = [min(1.04, max(0.96, v)) for v in partial["ratio"]]
+                    stereos = partial["stereo"]
                     lines.append(
-                        "        { " + fmt(partial["beat"]) + ", " + fmt(partial["stereo"]) +
+                        "        { " + fmt(partial["beat"]) +
                         ", { " + ", ".join(fmt(v) for v in amps) + " }, { " +
-                        ", ".join(fmt(v) for v in ratios) + " } },"
+                        ", ".join(fmt(v) for v in ratios) + " }, { " +
+                        ", ".join(fmt(v) for v in stereos) + " } },"
                     )
             lines.append("      }")
             lines.append("    },")
