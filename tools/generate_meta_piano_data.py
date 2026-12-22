@@ -473,8 +473,8 @@ def analyze_wav(name: str, payload: bytes):
         detected_partial_count / max(searchable_partial_count, 1)
     )
 
-    # Match the additive partial RMS to the measured PCM waveform near the
-    # centre of the 260-400 ms sample-to-synthesis crossfade.
+    # Calibrate the additive partial-bank level against the measured note RMS
+    # at 330 ms, after the initial modeled attack has developed.
     calibration_time = 0.33
     partial_power = 0.0
     for partial in partials:
