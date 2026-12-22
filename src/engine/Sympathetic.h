@@ -67,7 +67,7 @@ public:
             return;
         const float mix = std::isfinite(amount) ? std::clamp(amount, 0.f, 8.f) : 0.f;
         float input[kChunk] {};
-        float acc[2][kChunk][dsp::kKernelWidth] = {};
+        float acc[2][kChunk][dsp::kResonatorAccumWidth] = {};
         for (int k = 0; k < n; ++k)
             input[k] = 0.5f * (left[k] + right[k]);
 
@@ -82,19 +82,17 @@ public:
         dsp::processSympatheticBank(
             input, n, kStrings, re.data(), im.data(), cr.data(), ci.data(),
             drive.data(), stepCr.data(), stepCi.data(), stepDrive.data(),
-            &acc[0][0][0], &acc[1][0][0], dsp::kKernelWidth);
+            &acc[0][0][0], &acc[1][0][0], dsp::kResonatorAccumWidth);
         for (int i = 0; i < kStrings; ++i) {
             cr[i] += stepCr[i] * float(n);
             ci[i] += stepCi[i] * float(n);
             drive[i] += stepDrive[i] * float(n);
         }
         for (int k = 0; k < n; ++k) {
-            float a = 0.f;
-            float b = 0.f;
-            for (int lane = 0; lane < dsp::kKernelWidth; ++lane) {
-                a += acc[0][k][lane];
-                b += acc[1][k][lane];
-            }
+            const float a = acc[0][k][0] + acc[0][k][1] +
+                            acc[0][k][2] + acc[0][k][3];
+            const float b = acc[1][k][0] + acc[1][k][1] +
+                            acc[1][k][2] + acc[1][k][3];
             left[k] += (a + 0.30f * b) * mix;
             right[k] += (b + 0.30f * a) * mix;
         }
