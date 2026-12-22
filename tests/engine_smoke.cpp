@@ -186,6 +186,24 @@ int main() {
     sympathetic.process(NAN, left, right, kChunk);
     check(finiteBuffer(left, kChunk) && finiteBuffer(right, kChunk),
           "non-finite resonance amounts are treated as zero");
+    sympathetic.update([](int) { return true; });
+    for (int block = 0; block < 8; ++block) {
+        std::fill(std::begin(left), std::end(left), 0.f);
+        std::fill(std::begin(right), std::end(right), 0.f);
+        sympathetic.process(1.5f, left, right, kChunk);
+        check(finiteBuffer(left, kChunk) && finiteBuffer(right, kChunk),
+              "open-pedal sympathetic transition remains finite");
+    }
+    sympathetic.update([](int) { return false; });
+    bool transitionFinite = true;
+    for (int block = 0; block < 32; ++block) {
+        std::fill(std::begin(left), std::end(left), 0.f);
+        std::fill(std::begin(right), std::end(right), 0.f);
+        sympathetic.process(1.5f, left, right, kChunk);
+        transitionFinite = transitionFinite && finiteBuffer(left, kChunk)
+                           && finiteBuffer(right, kChunk);
+    }
+    check(transitionFinite, "damper closure smoothly transitions all sympathetic strings");
 
     float untouchedLeft = 1.25f, untouchedRight = -0.75f;
     Chorus unpreparedChorus;
