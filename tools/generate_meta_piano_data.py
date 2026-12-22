@@ -180,7 +180,7 @@ def partial_decay_fit_t20(times, relative_amplitude, note_envelope, fallback):
     levels = 20.0 * np.log10(np.maximum(absolute[mask], 1e-12))
     slope = float(np.polyfit(times[mask], levels, 1)[0])
     if not math.isfinite(slope) or slope >= -0.05:
-        return float(fallback), int(np.count_nonzero(mask))
+        return float(fallback), int(np.count_nonzero(mask)), False
     value = float(np.clip(-20.0 / slope, 0.15, 18.0))
     return value, int(np.count_nonzero(mask)), True
 
