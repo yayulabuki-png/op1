@@ -23,7 +23,7 @@ extern "C" void fmvst_render_body_modes_avx2(
     const float*, const float*, const float*, float*, float*, int) noexcept;
 
 extern "C" void fmvst_process_noise_bands_avx2(
-    NoiseBandState*, int, int, const float*, const float*, int,
+    fmvst::dsp::NoiseBandState*, int, int, const float*, const float*, int,
     float*, float*) noexcept;
 #endif
 
