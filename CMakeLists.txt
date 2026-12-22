@@ -47,6 +47,12 @@ if(WIN32 AND FMVST_BUILD_STANDALONE)
     UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN
   )
   target_link_libraries(fmvst_standalone PRIVATE winmm comctl32 user32 gdi32)
+  add_custom_command(TARGET fmvst_standalone POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different
+      "${FMVST_META_PIANO_ATTACK_BANK}"
+      "$<TARGET_FILE_DIR:fmvst_standalone>/MetaPianoAttackBank.bin"
+    VERBATIM
+  )
   if(MSVC)
     target_compile_options(fmvst_standalone PRIVATE /O2)
     set_property(TARGET fmvst_standalone PROPERTY
@@ -99,6 +105,14 @@ if(FMVST_BUILD_VST3)
   target_compile_features(op1_piano PRIVATE cxx_std_17)
   target_compile_definitions(op1_piano PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
   target_link_libraries(op1_piano PRIVATE sdk)
+  add_custom_command(TARGET op1_piano POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E make_directory
+      "$<TARGET_FILE_DIR:op1_piano>/../Resources"
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different
+      "${FMVST_META_PIANO_ATTACK_BANK}"
+      "$<TARGET_FILE_DIR:op1_piano>/../Resources/MetaPianoAttackBank.bin"
+    VERBATIM
+  )
   if(MSVC)
     target_compile_options(op1_piano PRIVATE /O2)
   endif()
