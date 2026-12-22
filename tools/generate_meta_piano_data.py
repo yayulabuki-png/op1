@@ -612,7 +612,7 @@ def create_header(measurements, output: Path, archive_name: str):
         f"inline constexpr int kEnvelopePoints = {len(ENVELOPE_TIMES)};",
         f"inline constexpr int kPartialPoints = {len(PARTIAL_TIMES)};",
         f"inline constexpr int kNoiseBands = {len(NOISE_EDGES) - 1};",
-        f"inline constexpr int kBodyModes = {BODY_MODE_COUNT}",
+        f"inline constexpr int kBodyModes = {BODY_MODE_COUNT};",
         f"inline constexpr float kReferenceRms = {fmt(reference_rms)};",
         "inline constexpr int kMidi[kKeys] = { " + ", ".join(str(n) for n in EXPECTED_KEYS) + " };",
         "inline constexpr int kVelocity[kLayers] = { 16, 48, 80, 112 };",
