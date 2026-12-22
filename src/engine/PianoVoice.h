@@ -238,6 +238,7 @@ public:
     }
 
     float sustainPedalAmount() const { return sustainAmount; }
+    float measuredStereoWidthCorrection() const { return stereoWidthCorrection; }
 
     void kill() {
         if (!dying) {
