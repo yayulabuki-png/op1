@@ -94,6 +94,8 @@ int main() {
         }
     }
 
+    check(PianoModel::bodyModes() == 24,
+          "Meta Piano data contains 24 measured soundboard modes");
     for (int mode = 0; mode < PianoModel::bodyModes(); ++mode) {
         check(PianoModel::bodyModeHz(mode) > 0.f &&
               PianoModel::bodyModeTau(mode) > 0.f &&
