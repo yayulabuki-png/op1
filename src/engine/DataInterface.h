@@ -40,6 +40,7 @@ struct PianoModel {
         float attack = 0.028f;
         float decayT20 = 2.5f;
         float rms = 0.f;
+        float sustainGain = 1.f;
         float stereoCorr = 0.f;
         float stereoWidthDb = 0.f;
         float envelope[pianodata::kEnvelopePoints] {};
@@ -52,7 +53,7 @@ struct PianoModel {
 
     static Interp sample(int note, int velocityValue) {
         Interp out {};
-        out.cents = out.attack = out.decayT20 = out.rms = 0.f;
+        out.cents = out.attack = out.decayT20 = out.rms = out.sustainGain = 0.f;
         out.stereoCorr = out.stereoWidthDb = 0.f;
         const int key = std::clamp(note, midi(0), midi(keys() - 1));
         int k0 = 0;
@@ -113,11 +114,13 @@ struct PianoModel {
             out.attack += wn * src[i]->attack;
             out.decayT20 += wn * src[i]->decayT20;
             rmsPower += w[i] * w[i] * src[i]->rms * src[i]->rms;
+            out.sustainGain += wn * src[i]->sustainGain;
             out.stereoCorr += wn * src[i]->stereoCorr;
             out.stereoWidthDb += wn * src[i]->stereoWidthDb;
         }
         out.rms = std::sqrt(std::max(0.f, rmsPower * invWeightPower));
         out.inharmonicity = std::exp(logB);
+        out.sustainGain = std::clamp(out.sustainGain, 0.5f, 2.0f);
 
         for (int point = 0; point < envelopePoints(); ++point) {
             float energy = 0.f;
