@@ -11,40 +11,8 @@ permissions:
   contents: write
 
 jobs:
-  # ── Linux (primary CI) ──────────────────────────────────────────────
-  linux:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Configure
-        run: cmake -B build -DCMAKE_BUILD_TYPE=Release
-
-      - name: Build
-        run: cmake --build build --parallel
-
-      - name: Run tests
-        run: ctest --test-dir build --output-on-failure
-
-      - name: Run demo
-        run: |
-          ./build/piano_demo
-          ls -la piano.wav
-          # basic sanity: non-empty stereo 16-bit WAV
-          test -s piano.wav
-          # RIFF header check
-          head -c 4 piano.wav | grep -q RIFF
-          python3 tools/validate_wav.py piano.wav
-
-      - name: Upload demo wav
-        uses: actions/upload-artifact@v4
-        with:
-          name: piano-demo-linux
-          path: piano.wav
-          retention-days: 7
-
-  # ── Windows (primary target) ────────────────────────────────────────
   windows:
+    name: Windows build and test
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -61,7 +29,7 @@ jobs:
       - name: Run demo
         shell: cmd
         run: |
-          build\Release\piano_demo.exe
+          build\\Release\\piano_demo.exe
           if not exist piano.wav exit /b 1
           py -3 tools/validate_wav.py piano.wav
 
@@ -72,56 +40,43 @@ jobs:
           path: piano.wav
           retention-days: 7
 
-  # ── macOS ───────────────────────────────────────────────────────────
-  macos:
-    runs-on: macos-latest
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Configure
-        run: cmake -B build -DCMAKE_BUILD_TYPE=Release
-
-      - name: Build
-        run: cmake --build build --parallel
-
-      - name: Run tests
-        run: ctest --test-dir build --output-on-failure
-
-      - name: Run demo
-        run: |
-          ./build/piano_demo
-          test -s piano.wav
-          python3 tools/validate_wav.py piano.wav
-
-      - name: Upload demo wav
-        uses: actions/upload-artifact@v4
-        with:
-          name: piano-demo-macos
-          path: piano.wav
-          retention-days: 7
-
-  # ── Optional source release (manual workflow dispatch only) ────────
   release:
-    needs: [linux, windows, macos]
+    name: Package Windows source release
+    needs: [windows]
     if: github.event_name == 'workflow_dispatch'
-    runs-on: ubuntu-latest
+    runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
 
-      - name: Create release if RELEASE.md present
+      - name: Create release if RELEASE.md is present
+        shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          [ -f RELEASE.md ] || { echo "No RELEASE.md — skip release"; exit 0; }
-          tag=$(head -n 1 RELEASE.md | tr -d '\r# ')
-          if [ -z "$tag" ]; then echo "Empty tag"; exit 0; fi
-          if gh release view "$tag" >/dev/null 2>&1; then
-            echo "Release $tag already exists"
+          if (!(Test-Path 'RELEASE.md')) {
+            Write-Host 'No RELEASE.md - skipping release.'
             exit 0
-          fi
-          git archive --format=zip -o "Fmvst-Piano-$tag-source.zip" HEAD
-          latest=false
-          [ "$(gh api "repos/$GITHUB_REPOSITORY/commits/${GITHUB_REF#refs/heads/}" --jq .sha)" = "$GITHUB_SHA" ] && latest=true
-          gh release create "$tag" --latest=$latest --target "$GITHUB_SHA" \
-            --title "Fmvst-Piano $tag" --notes-file RELEASE.md \
-            "Fmvst-Piano-$tag-source.zip"
+          }
+
+          $tag = (Get-Content 'RELEASE.md' -TotalCount 1).Trim() -replace '^[#\\s]+', ''
+          if ([string]::IsNullOrWhiteSpace($tag)) {
+            Write-Host 'Empty release tag - skipping release.'
+            exit 0
+          }
+
+          gh release view $tag *> $null
+          if ($LASTEXITCODE -eq 0) {
+            Write-Host "Release $tag already exists."
+            exit 0
+          }
+
+          $archive = "Fmvst-Piano-$tag-source.zip"
+          git archive --format=zip --output=$archive HEAD
+          if ($LASTEXITCODE -ne 0) {
+            throw 'Failed to create source archive.'
+          }
+
+          gh release create $tag --title "Fmvst-Piano $tag" --notes-file RELEASE.md $archive
+          if ($LASTEXITCODE -ne 0) {
+            throw 'Failed to publish GitHub release.'
+          }
