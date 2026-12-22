@@ -194,7 +194,7 @@ public:
 
     void setSustainAmount(float amount) {
         sustainAmount = std::isfinite(amount) ? std::clamp(amount, 0.f, 1.f) : 0.f;
-        sustained = !held && sustainAmount > 0.005f;
+        sustained = note < 90 && !held && sustainAmount > 0.005f;
         if (!held && note < 90) {
             if (!damping)
                 beginDamper();
