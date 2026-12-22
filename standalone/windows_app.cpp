@@ -490,10 +490,10 @@ private:
         makeChild(0, L"STATIC", L"Sustain depth", SS_LEFT,
             690, 463, 150, 22, 2204);
         sustainValueLabel = makeChild(0, L"STATIC", L"0%",
-            SS_RIGHT, 905, 463, 48, 22, 2205);
+            SS_RIGHT, 890, 463, 50, 22, 2205);
         sustainTrack = makeChild(0, TRACKBAR_CLASSW, L"",
             TBS_HORZ | TBS_NOTICKS | WS_TABSTOP,
-            690, 484, 245, 28, 2201);
+            690, 484, 195, 28, 2201);
         SendMessageW(sustainTrack, TBM_SETRANGE, TRUE, MAKELONG(0, 100));
         SendMessageW(sustainTrack, TBM_SETPOS, TRUE, 0);
         SendMessageW(sustainTrack, TBM_SETLINESIZE, 0, 1);
