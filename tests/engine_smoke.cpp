@@ -188,8 +188,8 @@ int main() {
           "non-finite resonance amounts are treated as zero");
     sympathetic.update([](int) { return true; });
     for (int block = 0; block < 8; ++block) {
-        std::fill(std::begin(left), std::end(left), 0.f);
-        std::fill(std::begin(right), std::end(right), 0.f);
+        std::fill(left, left + kChunk, 0.f);
+        std::fill(right, right + kChunk, 0.f);
         sympathetic.process(1.5f, left, right, kChunk);
         check(finiteBuffer(left, kChunk) && finiteBuffer(right, kChunk),
               "open-pedal sympathetic transition remains finite");
