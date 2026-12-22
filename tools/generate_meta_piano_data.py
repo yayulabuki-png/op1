@@ -317,9 +317,13 @@ def analyze_wav(name: str, payload: bytes):
 
     for time_index, relative_time in enumerate(PARTIAL_TIMES):
         profile = fft_profile(mono, sr, onset_s + relative_time, TRACK_WINDOW_SECONDS)
-        frequency_profile = (
-            fft_profile(mono, sr, onset_s + relative_time, frequency_window)
-            if relative_time >= 0.5 * frequency_window else None
+        # At the beginning of the note, a centred window would extend
+        # before the strike. Shift it forward so the first bass-frequency
+        # estimate uses the onset-to-window interval rather than a late sustain
+        # spectrum. Later points use a centred window around their own time.
+        frequency_centre = max(relative_time, 0.5 * frequency_window)
+        frequency_profile = fft_profile(
+            mono, sr, onset_s + frequency_centre, frequency_window
         )
         if profile is None:
             for h in range(PARTIAL_COUNT):
