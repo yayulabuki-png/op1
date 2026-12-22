@@ -14,6 +14,8 @@
 #include <array>
 #include <atomic>
 #include <cmath>
+#include <cstdlib>
+#include <cwchar>
 #include <cstdint>
 #include <memory>
 #include <string>
@@ -416,7 +418,7 @@ private:
         controls.dwICC = ICC_BAR_CLASSES;
         InitCommonControlsEx(&controls);
 
-        HFONT font = static_cast<HFONT>(GetStockObject(DEFAULT_GUI_FONT));
+        HFONT font = reinterpret_cast<HFONT>(GetStockObject(DEFAULT_GUI_FONT));
 
         auto makeChild = [&](DWORD exStyle, const wchar_t* className,
                              const wchar_t* text, DWORD style,
@@ -438,22 +440,16 @@ private:
         statusLabel = makeChild(0, L"STATIC", L"Starting audio output...",
             SS_LEFT, 485, 27, 590, 24, 2102);
 
-        makeChild(0, L"STATIC", L"FMVST PIANO", SS_LEFT, 24, 83, 300, 40, 2103);
-        makeChild(0, L"STATIC", L"Measured piano engine  |  88-key range  |  48 kHz stereo",
-            SS_LEFT, 24, 112, 480, 26, 2104);
-        makeChild(0, L"STATIC", L"Play with your mouse, computer keyboard, or a MIDI controller.",
-            SS_LEFT, 24, 145, 530, 26, 2105);
-
         for (size_t i = 0; i < sliderData.size(); ++i) {
             Slider& slider = sliderData[i];
-            const int y = 205 + static_cast<int>(i) * 62;
+            const int y = 190 + static_cast<int>(i) * 53;
             slider.valueLabel = makeChild(0, L"STATIC", L"",
                 SS_RIGHT, 1000, y, 70, 22, slider.controlId + 100);
             makeChild(0, L"STATIC", slider.title, SS_LEFT, 690, y, 285, 22,
                 slider.controlId + 200);
             slider.track = makeChild(0, TRACKBAR_CLASSW, L"",
                 TBS_HORZ | TBS_NOTICKS | WS_TABSTOP,
-                690, y + 23, 380, 32, slider.controlId);
+                690, y + 22, 380, 29, slider.controlId);
             SendMessageW(slider.track, TBM_SETRANGE, TRUE, MAKELONG(0, 100));
             SendMessageW(slider.track, TBM_SETPOS, TRUE, slider.defaultValue);
             SendMessageW(slider.track, TBM_SETLINESIZE, 0, 1);
@@ -464,11 +460,11 @@ private:
         }
 
         sustainCheck = makeChild(0, L"BUTTON", L"Sustain pedal",
-            BS_AUTOCHECKBOX | WS_TABSTOP, 690, 535, 155, 28, 2201);
+            BS_AUTOCHECKBOX | WS_TABSTOP, 690, 465, 155, 28, 2201);
         softCheck = makeChild(0, L"BUTTON", L"Soft pedal",
-            BS_AUTOCHECKBOX | WS_TABSTOP, 860, 535, 145, 28, 2202);
+            BS_AUTOCHECKBOX | WS_TABSTOP, 860, 465, 145, 28, 2202);
         makeChild(0, L"STATIC", L"Computer keys: Z–M (lower notes), Q–P (upper notes)   |   Space: sustain",
-            SS_LEFT, 24, 560, 630, 24, 2203);
+            SS_LEFT, 24, 488, 630, 24, 2203);
 
         SetFocus(hwnd);
     }
@@ -706,7 +702,7 @@ private:
         RECT tagline {24, 113, 635, 151};
         DrawTextW(dc, L"Measured piano engine  |  88-key range  |  48 kHz stereo",
                   -1, &tagline, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
-        RECT instructions {24, 145, 640, 180};
+        RECT instructions {24, 145, 640, 178};
         DrawTextW(dc, L"Click the keys or play with your computer keyboard / MIDI controller.",
                   -1, &instructions, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
 
@@ -730,8 +726,8 @@ private:
     }
 
     RECT keyboardArea(const RECT& client) const {
-        const LONG bottom = client.bottom - 70;
-        return RECT{24, bottom - 175, client.right - 24, bottom};
+        const LONG bottom = client.bottom - 16;
+        return RECT{24, bottom - 140, client.right - 24, bottom};
     }
 
     RECT noteRect(int note, const RECT& keyboard) const {
@@ -908,6 +904,7 @@ private:
             commands.push({kControlChange, channel, 123, 0, 0.0f});
     }
 
+public:
     static bool runSelfTest() {
         CommandQueue queue;
         PianoRenderer testRenderer(queue);
@@ -925,6 +922,7 @@ private:
         return peak > 10;
     }
 
+private:
     CommandQueue commands;
     std::unique_ptr<PianoRenderer> renderer;
     HWND hwnd = nullptr;
