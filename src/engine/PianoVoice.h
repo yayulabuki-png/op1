@@ -103,7 +103,9 @@ public:
         bodyDamperState = 1.f;
         bodyDamperStep = float(std::exp(-6.90775527898 / (0.80 * sr)));
         for (int h = 0; h < PianoModel::partials(); ++h) {
-            const float t60 = damperT60(float((h + 1) * f0));
+            const float measuredRatio = PianoModel::partialRatio(measured, h, 0.16f);
+            const float measuredFrequency = float((h + 1) * f0 * measuredRatio);
+            const float t60 = damperT60(measuredFrequency);
             partialDamperState[h] = 1.f;
             partialDamperStep[h] = float(
                 std::exp(-6.90775527898 / (double(t60) * sr)));
