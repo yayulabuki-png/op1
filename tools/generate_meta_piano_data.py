@@ -47,7 +47,8 @@ TRACK_WINDOW_SECONDS = 0.180
 FFT_SIZE = 16384
 ATTACK_BANK_SECONDS = 0.40
 ATTACK_BANK_FRAMES = int(48000 * ATTACK_BANK_SECONDS)
-BODY_FALLBACK = (52.0, 78.0, 105.0, 138.0, 180.0, 235.0, 305.0, 400.0, 520.0, 680.0)
+BODY_MODE_COUNT = 24
+BODY_FALLBACK = tuple(float(v) for v in np.geomspace(45.0, 2200.0, BODY_MODE_COUNT))
 NOTE_SEMITONES = {
     "C": 0, "Cs": 1, "D": 2, "Ds": 3, "E": 4, "F": 5,
     "Fs": 6, "G": 7, "Gs": 8, "A": 9, "As": 10, "B": 11,
@@ -571,15 +572,15 @@ def select_body_modes(measurements):
         hz = float(reference[idx])
         if all(abs(hz - old) >= max(22.0, old * 0.035) for old in selected):
             selected.append(hz)
-        if len(selected) == 10:
+        if len(selected) == BODY_MODE_COUNT:
             break
     selected.sort()
     for hz in BODY_FALLBACK:
-        if len(selected) >= 10:
+        if len(selected) >= BODY_MODE_COUNT:
             break
         if all(abs(hz - old) >= 22.0 for old in selected):
             selected.append(float(hz))
-    return sorted(selected[:10])
+    return sorted(selected[:BODY_MODE_COUNT])
 
 
 def create_header(measurements, output: Path, archive_name: str):
@@ -595,8 +596,8 @@ def create_header(measurements, output: Path, archive_name: str):
     reference_rms = float(np.median([m["sample_rms"] for m in measurements]))
     body_freqs = select_body_modes(measurements)
     overall_decay = float(np.median([m["decay_t20"] for m in measurements]))
-    body_tau = [float(np.clip(overall_decay * (0.16 - 0.006 * i), 0.08, 0.65))
-                for i in range(10)]
+    body_tau = [float(np.clip(overall_decay * (0.16 - 0.0035 * i), 0.08, 0.65))
+                for i in range(BODY_MODE_COUNT)]
 
     lines = [
         "#pragma once",
@@ -611,7 +612,7 @@ def create_header(measurements, output: Path, archive_name: str):
         f"inline constexpr int kEnvelopePoints = {len(ENVELOPE_TIMES)};",
         f"inline constexpr int kPartialPoints = {len(PARTIAL_TIMES)};",
         f"inline constexpr int kNoiseBands = {len(NOISE_EDGES) - 1};",
-        "inline constexpr int kBodyModes = 10;",
+        f"inline constexpr int kBodyModes = {BODY_MODE_COUNT}",
         f"inline constexpr float kReferenceRms = {fmt(reference_rms)};",
         "inline constexpr int kMidi[kKeys] = { " + ", ".join(str(n) for n in EXPECTED_KEYS) + " };",
         "inline constexpr int kVelocity[kLayers] = { 16, 48, 80, 112 };",
