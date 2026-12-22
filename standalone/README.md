@@ -6,6 +6,8 @@ This is the independent desktop piano app. It does not require a DAW or VST host
 
 Double-click `Fmvst Piano.exe`.
 
+Keep `MetaPianoAttackBank.bin` in the same folder as the executable. It contains the measured 24-bit attack waveforms for all 88 keys and four velocity layers; the app loads it once at startup. The additive engine supplies the note tail and resonance.
+
 ## Playing
 
 - Click the on-screen 88-key piano.
