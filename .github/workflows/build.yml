@@ -29,7 +29,7 @@ jobs:
       - name: Run demo
         shell: cmd
         run: |
-          build\\Release\\piano_demo.exe
+          build\Release\piano_demo.exe
           if not exist piano.wav exit /b 1
           py -3 tools/validate_wav.py piano.wav
 
@@ -58,7 +58,7 @@ jobs:
             exit 0
           }
 
-          $tag = (Get-Content 'RELEASE.md' -TotalCount 1).Trim() -replace '^[#\\s]+', ''
+          $tag = (Get-Content 'RELEASE.md' -TotalCount 1).Trim() -replace '^[#\s]+', ''
           if ([string]::IsNullOrWhiteSpace($tag)) {
             Write-Host 'Empty release tag - skipping release.'
             exit 0
