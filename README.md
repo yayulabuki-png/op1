@@ -70,11 +70,12 @@ The first VST3 milestone provides host parameter controls but does not yet inclu
 
 The previous piano measurement bank has been replaced by **Meta Piano v1.0.1**, a CC0 felt-damped upright piano. The source contains 352 stereo WAV masters covering all 88 keys (MIDI 21–108) and four velocity layers, supplied as 24-bit / 48 kHz PCM.
 
-- `tools/generate_meta_piano_data.py` verifies the source release SHA-256 manifest and measures key/layer pitch, inharmonicity, 32 partials, two-stage partial decay, attack, noise-band energy, stereo balance, and common spectral-residual body modes.
-- `src/engine/DataInterface.h` exposes the generated bank through `PianoModel`; the DSP code does not depend on the source archive layout.
+- `tools/generate_meta_piano_data.py` verifies the source release and measures all 352 WAVs at native 24-bit / 48 kHz stereo resolution. Each note/layer includes 48 partial slots, 12 time positions for partial amplitude/frequency/stereo movement, a 27-point full-note envelope, 10 time-varying residual-noise bands, tuning/inharmonicity, and per-note excitation of 10 shared spectral-residual body modes.
+- `src/engine/DataInterface.h` exposes the bank through `PianoModel`. It performs energy-preserving velocity-layer crossfades and time-curve interpolation without coupling the DSP to the archive layout.
+- `src/engine/PianoVoice.h` follows the measured partial curves during playback, including time-varying unison spread and stereo placement. Measured envelope/noise/body layers are rendered alongside the partial bank; damper release adds three frequency-dependent decay groups.
 - CMake generates `MetaPianoData.h` in the build directory. The original WAV archive and generated bank are not committed to the repository.
-- The 10 body modes are identified from the aggregate mid-register spectral residual. Their decay constants are seeded from measured note decay, so they are model parameters rather than isolated laboratory measurements of the soundboard.
-- The SFZ reference uses an 800 ms note-off fade below MIDI 90 and undamped one-shot playback from MIDI 90 upward. This project models that behaviour in the additive engine; the source does not include separate key-release, damper-noise, or pedal-transition recordings.
+- The 10 body poles are selected from the aggregate mid-register spectral residual. Their decay constants are seeded from note-tail measurements, and the per-note mode excitation is measured from each note's residual spectrum. These are synthesis-model estimates, not isolated laboratory measurements of soundboard impulse responses.
+- The SFZ reference uses an 800 ms note-off fade below MIDI 90 and undamped one-shot playback from MIDI 90 upward. The source does not provide separate key-release, damper-noise, or pedal-transition recordings, so those actions remain modeled rather than falsely labelled as directly measured recordings.
 
 To prepare the bank manually (for an offline build), download the `meta-open-sound-meta-piano-wav.zip` asset from the `meta-piano-v1.0.1` release, then run:
 
