@@ -16,6 +16,7 @@
 #include <cwchar>
 #include <cstdint>
 #include <memory>
+#include <iterator>
 #include <filesystem>
 #include <string>
 #include <vector>
@@ -119,6 +120,8 @@ public:
         sustain.fill(false);
         softPedal.fill(0.0f);
     }
+
+    bool hasAttackBank() const { return attackBank && attackBank->valid(); }
 
     void renderPcm16(short* output, int frameCount) {
         if (output == nullptr || frameCount <= 0)
@@ -930,6 +933,8 @@ public:
         CommandQueue queue;
         auto testRenderer = std::make_unique<PianoRenderer>(queue);
         testRenderer->prepare(kAudioRate, attackBankPath());
+        if (!testRenderer->hasAttackBank())
+            return false;
         queue.push({kNoteOn, 0, 60, 100, 0.0f});
 
         std::array<short, 256 * 2> pcm {};
