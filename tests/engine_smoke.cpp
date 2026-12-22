@@ -226,7 +226,10 @@ int main() {
     PianoVoice longRelease;
     longRelease.prepare(48000.0);
     longRelease.start(0, 60, 96, tone, 78);
-    for (int block = 0; block < 12; ++block) {
+    // Let the measured attack settle into its decay phase before checking
+    // damper behaviour. Releasing during the first few milliseconds lets the
+    // natural attack rise mask the reduction from the recursive damper.
+    for (int block = 0; block < 600; ++block) {
         float preL[kChunk] = {}, preR[kChunk] = {};
         longRelease.render(preL, preR, kChunk);
     }
