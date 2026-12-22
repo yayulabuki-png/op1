@@ -23,6 +23,7 @@ public:
     static constexpr int kChannels = 2;
     static constexpr int kBits = 24;
     static constexpr int kSampleRate = 48000;
+    static constexpr uint32_t kSchemaVersion = 2;
 
     static std::shared_ptr<const MetaPianoAttackBank> loadShared(
         const std::filesystem::path& path) {
@@ -64,12 +65,22 @@ public:
         return pcm_.data() + offset;
     }
 
+    uint32_t sourceOnsetFrame(int midi, int layer) const {
+        if (midi < kLowestMidi || midi >= kLowestMidi + kKeys ||
+            layer < 1 || layer > kLayers || sourceOnsetFrames_.empty())
+            return 0;
+        const size_t index =
+            size_t(midi - kLowestMidi) * size_t(kLayers) + size_t(layer - 1);
+        return sourceOnsetFrames_[index];
+    }
+
     static float toFloat(int32_t sample24) {
         return float(sample24) * (1.0f / 8388608.0f);
     }
 
 private:
     std::vector<int32_t> pcm_;
+    std::vector<uint32_t> sourceOnsetFrames_;
     int frames_ = 0;
 
     bool load(const std::filesystem::path& path) {
@@ -92,7 +103,7 @@ private:
         const uint32_t layerCount = fields[4];
         const uint32_t channelCount = fields[5];
         const uint32_t bitDepth = fields[6];
-        if (version != 1 || sampleRate != kSampleRate ||
+        if (version != kSchemaVersion || sampleRate != kSampleRate ||
             keyCount != kKeys || layerCount != kLayers ||
             channelCount != kChannels || bitDepth != kBits ||
             frameCount == 0 || frameCount > sampleRate)
@@ -105,6 +116,17 @@ private:
             return false;
 
         const size_t sampleCount = static_cast<size_t>(valueCount);
+        const size_t sourceCount = size_t(keyCount) * size_t(layerCount);
+        sourceOnsetFrames_.resize(sourceCount);
+        stream.read(reinterpret_cast<char*>(sourceOnsetFrames_.data()),
+                    static_cast<std::streamsize>(sourceCount * sizeof(uint32_t)));
+        if (!stream)
+            return false;
+        for (uint32_t offset : sourceOnsetFrames_) {
+            if (offset >= sampleRate * 2u)
+                return false;
+        }
+
         std::vector<uint8_t> packed(sampleCount * 3u);
         stream.read(reinterpret_cast<char*>(packed.data()),
                     static_cast<std::streamsize>(packed.size()));
