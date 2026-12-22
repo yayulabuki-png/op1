@@ -28,7 +28,7 @@ int main() {
 
     for (int note = 21; note <= 108; ++note) {
         for (int velocity : {1, 24, 32, 48, 64, 80, 96, 112, 127}) {
-            const auto sample = PianoModel::sample(note, velocity);
+            const auto sample = PianoModel::lookup(note, velocity);
             check(std::isfinite(sample.cents) && std::isfinite(sample.inharmonicity),
                   "Meta Piano pitch and stiffness measurements are finite");
             check(sample.attack >= 0.003f && sample.attack <= 0.18f,
@@ -106,7 +106,7 @@ int main() {
     }
     for (int note = 0; note <= 127; ++note) {
         for (int velocity : {0, 1, 30, 62, 94, 126, 127, 200, -10}) {
-            const auto sample = PianoModel::sample(note, velocity);
+            const auto sample = PianoModel::lookup(note, velocity);
             check(std::isfinite(sample.cents) && std::isfinite(sample.inharmonicity) &&
                   std::isfinite(sample.sustainGain) && sample.sustainGain >= 0.5f &&
                   sample.sustainGain <= 2.0f,
