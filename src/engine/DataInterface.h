@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <mutex>
 
 namespace fmvst {
 
@@ -16,6 +17,60 @@ struct PianoModel {
     static constexpr int bodyModes() { return pianodata::kBodyModes; }
     static constexpr int envelopePoints() { return pianodata::kEnvelopePoints; }
     static constexpr int partialPoints() { return pianodata::kPartialPoints; }
+
+    // Touch every measured parameter page once during engine preparation.
+    // The binary contains no PCM/waveform material; this only makes the scalar
+    // synthesis model resident before the first note is played.
+    static void preload() {
+        static std::once_flag once;
+        std::call_once(once, [] {
+            double checksum = 0.0;
+            const auto touch = [&checksum](const float& value) {
+                const volatile float* resident = &value;
+                checksum += *resident;
+            };
+            for (int key = 0; key < keys(); ++key) {
+                for (int layer = 0; layer < layers(); ++layer) {
+                    const auto& note = pianodata::kNotes[key][layer];
+                    touch(note.cents);
+                    touch(note.inharmonicity);
+                    touch(note.attack);
+                    touch(note.decayT20);
+                    touch(note.rms);
+                    touch(note.sustainGain);
+                    touch(note.stereoCorr);
+                    touch(note.stereoWidthDb);
+                    for (float value : note.envelope)
+                        touch(value);
+                    for (const auto& band : note.noise)
+                        for (float value : band)
+                            touch(value);
+                    for (const auto& band : note.noisePan)
+                        for (float value : band)
+                            touch(value);
+                    for (float value : note.bodyAmp)
+                        touch(value);
+                    for (float value : note.bodyPan)
+                        touch(value);
+                    for (const auto& partial : note.partial) {
+                        touch(partial.phase);
+                        touch(partial.secondaryPhase);
+                        touch(partial.beatCents);
+                        touch(partial.unisonLevel);
+                        touch(partial.decayT20);
+                        for (float value : partial.amplitude)
+                            touch(value);
+                        for (float value : partial.ratio)
+                            touch(value);
+                        for (float value : partial.stereo)
+                            touch(value);
+                    }
+                }
+            }
+            static volatile double residentParameterFingerprint = 0.0;
+            residentParameterFingerprint = checksum;
+        });
+    }
 
     static int midi(int i) { return pianodata::kMidi[i]; }
     static int velocity(int i) { return pianodata::kVelocity[i]; }
