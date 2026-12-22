@@ -181,12 +181,12 @@ struct PianoModel {
             return values[0];
         if (seconds >= times[count - 1])
             return values[count - 1];
-        int lo = 0;
-        while (lo < count - 2 && seconds > times[lo + 1])
-            ++lo;
-        const float span = std::max(1e-6f, times[lo + 1] - times[lo]);
+        const float* upper = std::upper_bound(times, times + count, seconds);
+        const int hi = std::clamp(int(upper - times), 1, count - 1);
+        const int lo = hi - 1;
+        const float span = std::max(1e-6f, times[hi] - times[lo]);
         const float x = std::clamp((seconds - times[lo]) / span, 0.f, 1.f);
-        return values[lo] + (values[lo + 1] - values[lo]) * x;
+        return values[lo] + (values[hi] - values[lo]) * x;
     }
 
     static float envelope(const Interp& data, float seconds) {
