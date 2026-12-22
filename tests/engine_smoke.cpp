@@ -86,8 +86,10 @@ int main() {
     for (int band = 0; band < PianoModel::noiseBands(); ++band) {
         for (int point = 0; point < PianoModel::partialPoints(); ++point) {
             const float value = dynamicNote.noise[band][point];
-            check(std::isfinite(value) && value >= 0.f,
-                  "time-varying residual noise-band measurements are finite");
+            const float pan = dynamicNote.noisePan[band][point];
+            check(std::isfinite(value) && value >= 0.f &&
+                  std::isfinite(pan) && pan >= -0.85f && pan <= 0.85f,
+                  "time-varying residual noise amplitude and stereo are finite");
         }
     }
 
