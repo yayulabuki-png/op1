@@ -21,6 +21,11 @@ int main() {
     check(PianoModel::keys() == 88, "Meta Piano data contains all 88 keys");
     check(PianoModel::layers() == 4, "Meta Piano data contains four velocity layers");
     check(PianoModel::partials() == 32, "Meta Piano data contains 32 measured partial slots");
+    check(PianoModel::envelopePoints() >= 24,
+          "Meta Piano stores a dense, time-varying attack and note envelope");
+    check(PianoModel::partialPoints() >= 10,
+          "Meta Piano stores time-varying partial trajectories");
+
     for (int note = 21; note <= 108; ++note) {
         for (int velocity : {1, 24, 32, 48, 64, 80, 96, 112, 127}) {
             const auto sample = PianoModel::sample(note, velocity);
@@ -43,6 +48,44 @@ int main() {
             check(hasPartial, "every measured key/velocity pair has audible partial data");
         }
     }
+    const auto dynamicNote = PianoModel::sample(60, 96);
+    float previousEnvelope = -1.f;
+    bool envelopeChanges = false;
+    for (int point = 0; point < PianoModel::envelopePoints(); ++point) {
+        const float seconds = pianodata::kEnvelopeTimes[point];
+        const float value = PianoModel::envelope(dynamicNote, seconds);
+        check(std::isfinite(value) && value >= 0.f,
+              "measured note envelope is finite and non-negative");
+        if (previousEnvelope >= 0.f && std::fabs(value - previousEnvelope) > 1e-4f)
+            envelopeChanges = true;
+        previousEnvelope = value;
+    }
+    check(envelopeChanges, "measured note envelope retains time-dependent dynamics");
+
+    bool partialCurveChanges = false;
+    for (int h = 0; h < PianoModel::partials(); ++h) {
+        float previous = -1.f;
+        for (int point = 0; point < PianoModel::partialPoints(); ++point) {
+            const float seconds = pianodata::kPartialTimes[point];
+            const float value = PianoModel::partialAmplitude(dynamicNote, h, seconds);
+            const float ratio = PianoModel::partialRatio(dynamicNote, h, seconds);
+            check(std::isfinite(value) && value >= 0.f && std::isfinite(ratio) && ratio > 0.f,
+                  "time-varying partial amplitude and frequency remain finite");
+            if (previous >= 0.f && std::fabs(value - previous) > 1e-4f)
+                partialCurveChanges = true;
+            previous = value;
+        }
+    }
+    check(partialCurveChanges, "partial envelopes evolve over measured time points");
+
+    for (int band = 0; band < PianoModel::noiseBands(); ++band) {
+        for (int point = 0; point < PianoModel::partialPoints(); ++point) {
+            const float value = dynamicNote.noise[band][point];
+            check(std::isfinite(value) && value >= 0.f,
+                  "time-varying residual noise-band measurements are finite");
+        }
+    }
+
     for (int mode = 0; mode < PianoModel::bodyModes(); ++mode) {
         check(PianoModel::bodyModeHz(mode) > 0.f &&
               PianoModel::bodyModeTau(mode) > 0.f,
