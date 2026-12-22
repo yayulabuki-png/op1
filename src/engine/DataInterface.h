@@ -277,7 +277,9 @@ struct PianoModel {
     }
 
     static float sympatheticT60(int note) {
-        return std::clamp(decayT20(note) * 1.5f, 0.45f, 7.0f);
+        // T20 is the time to decay by 20 dB; extrapolate to 60 dB
+        // for an exponential tail, with a practical resonator cap.
+        return std::clamp(decayT20(note) * 3.0f, 0.45f, 7.0f);
     }
 };
 
