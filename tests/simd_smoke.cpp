@@ -26,6 +26,9 @@ int main() {
     std::printf("SIMD backend: %s\n", backendName());
     check(backendName() != nullptr && std::strlen(backendName()) > 0,
           "a runtime SIMD backend is selected");
+#if defined(FMVST_EXPECT_SIMD_FALLBACK)
+    check(!avx2FmaActive(), "fallback test does not execute AVX2/FMA3 instructions");
+#endif
 
     constexpr int kOscillators = 24;
     constexpr int kFrames = 17;
