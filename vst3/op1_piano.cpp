@@ -105,6 +105,8 @@ public:
                                 kStepCountToggle, 0.0, flags, kSoftPedalId);
 
         resetEngine();
+        if (!attackBank || !attackBank->valid())
+            return kResultFalse;
         return kResultOk;
     }
 
