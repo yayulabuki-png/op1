@@ -16,6 +16,7 @@ public:
     static constexpr int kLowest = 21;
 
     void prepare(double rate, double sustainScale = 1.0) {
+        (void)dsp::avx2FmaActive(); // Resolve CPU dispatch before audio rendering.
         sr = (std::isfinite(rate) && rate >= 8000.0 && rate <= 384000.0)
             ? rate : 48000.0;
         scale = (std::isfinite(sustainScale) && sustainScale > 0.0)
