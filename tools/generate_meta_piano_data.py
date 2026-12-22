@@ -48,7 +48,7 @@ FFT_SIZE = 16384
 ATTACK_BANK_SECONDS = 0.40
 ATTACK_BANK_FRAMES = int(48000 * ATTACK_BANK_SECONDS)
 BODY_MODE_COUNT = 24
-BODY_FALLBACK = tuple(float(v) for v in np.geomspace(45.0, 2200.0, BODY_MODE_COUNT))
+BODY_FALLBACK = tuple(float(v) for v in np.linspace(45.0, 2200.0, BODY_MODE_COUNT))
 NOTE_SEMITONES = {
     "C": 0, "Cs": 1, "D": 2, "Ds": 3, "E": 4, "F": 5,
     "Fs": 6, "G": 7, "Gs": 8, "A": 9, "As": 10, "B": 11,
