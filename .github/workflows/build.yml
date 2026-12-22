@@ -18,7 +18,7 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: Configure
-        run: cmake -B build -DCMAKE_BUILD_TYPE=Release
+        run: cmake -B build -DCMAKE_BUILD_TYPE=Release -DFMVST_BUILD_VST3=ON
 
       - name: Build
         run: cmake --build build --config Release --parallel
@@ -32,6 +32,34 @@ jobs:
           build\Release\piano_demo.exe
           if not exist piano.wav exit /b 1
           py -3 tools/validate_wav.py piano.wav
+
+      - name: Package VST3
+        shell: pwsh
+        run: |
+          $bundle = Get-ChildItem -Path build -Recurse |
+            Where-Object { $_.Name -like '*.vst3' } |
+            Select-Object -First 1
+          if ($null -eq $bundle) {
+            throw 'VST3 bundle was not produced.'
+          }
+
+          if ($bundle.PSIsContainer) {
+            $binary = Get-ChildItem -Path $bundle.FullName -Recurse -File |
+              Where-Object { $_.Extension -eq '.vst3' -or $_.Extension -eq '.dll' } |
+              Select-Object -First 1
+            if ($null -eq $binary) {
+              throw 'VST3 binary is missing from the bundle.'
+            }
+          }
+
+          Compress-Archive -Path $bundle.FullName -DestinationPath 'Fmvst-Piano-Windows-x64-VST3.zip' -Force
+
+      - name: Upload VST3 package
+        uses: actions/upload-artifact@v4
+        with:
+          name: fmvst-piano-windows-vst3
+          path: Fmvst-Piano-Windows-x64-VST3.zip
+          retention-days: 14
 
       - name: Upload demo wav
         uses: actions/upload-artifact@v4
