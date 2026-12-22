@@ -110,10 +110,12 @@ def fft_profile(x: np.ndarray, sr: int, centre_s: float, duration_s: float = TRA
     window = np.hanning(len(segment))
     window_sum = float(np.sum(window))
     segment *= window
-    spectrum = np.abs(np.fft.rfft(segment, n=FFT_SIZE))
+    complex_spectrum = np.fft.rfft(segment, n=FFT_SIZE)
+    spectrum = np.abs(complex_spectrum)
     freqs = np.fft.rfftfreq(FFT_SIZE, 1.0 / sr)
     amplitude = (2.0 * spectrum / max(window_sum, 1e-15)).astype(np.float64)
-    return freqs, amplitude, spectrum, window_sum
+    phase = np.angle(complex_spectrum)
+    return freqs, amplitude, spectrum, window_sum, phase, start_s
 
 
 def peak_in_band(freqs: np.ndarray, amplitude: np.ndarray, centre: float, tolerance: float):
@@ -207,7 +209,7 @@ def analyze_wav(name: str, payload: bytes):
         stable = fft_profile(mono, sr, max(onset_s + 0.06, len(mono) / sr - 0.20), 0.18)
     if stable is None:
         raise ValueError(f"{name}: insufficient audio for spectral analysis")
-    freqs, amp, raw_spectrum, window_sum = stable
+    freqs, amp, raw_spectrum, window_sum, stable_phase, stable_start_s = stable
     fundamental = peak_in_band(freqs, amp, f0_expected, max(4.0, f0_expected * 0.075))
     if fundamental is None or fundamental[1] < 1e-7:
         raise ValueError(f"{name}: fundamental not found")
@@ -269,6 +271,7 @@ def analyze_wav(name: str, payload: bytes):
         partials.append({
             "stable_ratio": stable_partial["ratio"],
             "stable_stereo": stable_partial["stereo"],
+            "phase": 0.0,
             "beat": float(np.clip(beat, 0.0, 12.0)),
             "amplitude": [],
             "ratio": [],
@@ -294,7 +297,7 @@ def analyze_wav(name: str, payload: bytes):
             for band in noise_tracks:
                 band.append(0.0)
             continue
-        tf, ta, ts, tw = profile
+        tf, ta, ts, tw, phase_spectrum, window_start_s = profile
         left_profile = fft_profile(left, sr, onset_s + relative_time, TRACK_WINDOW_SECONDS)
         right_profile = fft_profile(right, sr, onset_s + relative_time, TRACK_WINDOW_SECONDS)
         residual = ta.copy()
@@ -321,6 +324,10 @@ def analyze_wav(name: str, payload: bytes):
             relative_amplitude = amplitude / max(sample_rms * envelope_at_time, 1e-12)
             partial_tracks[h - 1].append(float(relative_amplitude))
             ratio_tracks[h - 1].append(float(phz / (h * f0)))
+            if time_index == 0:
+                p["phase"] = float(np.angle(np.exp(1j * (
+                    phase_spectrum[picked[2]] -
+                    2.0 * math.pi * phz * (window_start_s - onset_s)))))
             if left_profile is not None and right_profile is not None:
                 left_peak = peak_in_band(left_profile[0], left_profile[1], phz, max(4.0, phz * 0.025))
                 right_peak = peak_in_band(right_profile[0], right_profile[1], phz, max(4.0, phz * 0.025))
@@ -488,7 +495,7 @@ def create_header(measurements, output: Path, archive_name: str):
             ", ".join(fmt(v) for v in body_freqs) + " };",
         "inline constexpr float kBodyTau[kBodyModes] = { " +
             ", ".join(fmt(v) for v in body_tau) + " };",
-        "struct Partial { float beatCents; float amplitude[kPartialPoints]; float ratio[kPartialPoints]; float stereo[kPartialPoints]; };",
+        "struct Partial { float phase, beatCents; float amplitude[kPartialPoints]; float ratio[kPartialPoints]; float stereo[kPartialPoints]; };",
         "struct Note { float cents, inharmonicity, attack, decayT20, rms, stereoCorr, stereoWidthDb; "
         "float envelope[kEnvelopePoints]; float noise[kNoiseBands][kPartialPoints]; "
         "float bodyAmp[kBodyModes]; Partial partial[kPartials]; };",
@@ -528,7 +535,7 @@ def create_header(measurements, output: Path, archive_name: str):
             for partial in item["partials"]:
                 if partial is None:
                     lines.append(
-                        "        { 0.0f, { 0.0f }, { " +
+                        "        { 0.0f, 0.0f, { 0.0f }, { " +
                         ", ".join("1.0f" for _ in PARTIAL_TIMES) + " }, { 0.0f } },"
                     )
                 else:
@@ -536,7 +543,7 @@ def create_header(measurements, output: Path, archive_name: str):
                     ratios = [min(1.04, max(0.96, v)) for v in partial["ratio"]]
                     stereos = partial["stereo"]
                     lines.append(
-                        "        { " + fmt(partial["beat"]) +
+                        "        { " + fmt(partial["phase"]) + ", " + fmt(partial["beat"]) +
                         ", { " + ", ".join(fmt(v) for v in amps) + " }, { " +
                         ", ".join(fmt(v) for v in ratios) + " }, { " +
                         ", ".join(fmt(v) for v in stereos) + " } },"
