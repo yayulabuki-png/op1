@@ -28,4 +28,10 @@ void processSympatheticBank(
     const float* stepCr, const float* stepCi, const float* stepDrive,
     float* accumEven, float* accumOdd, int outputStride) noexcept;
 
+void renderBodyModes(
+    int modeCount, int frames,
+    float* re, float* im, const float* cr, const float* ci,
+    const float* panLeft, const float* panRight, const float* envelope,
+    float* accumLeft, float* accumRight, int outputStride) noexcept;
+
 } // namespace fmvst::dsp
