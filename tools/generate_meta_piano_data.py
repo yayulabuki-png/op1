@@ -914,6 +914,28 @@ def main():
             "p10": percentile([m["sustain_gain"] for m in measurements], 10),
             "p90": percentile([m["sustain_gain"] for m in measurements], 90),
         },
+        "partial_decay_t20_seconds": {
+            "median": percentile([
+                p["decay_t20"] for m in measurements for p in m["partials"] if p is not None
+            ], 50),
+            "p10": percentile([
+                p["decay_t20"] for m in measurements for p in m["partials"] if p is not None
+            ], 10),
+            "p90": percentile([
+                p["decay_t20"] for m in measurements for p in m["partials"] if p is not None
+            ], 90),
+        },
+        "partial_decay_fit_points": {
+            "median": percentile([
+                p["decay_fit_points"] for m in measurements for p in m["partials"] if p is not None
+            ], 50),
+            "p10": percentile([
+                p["decay_fit_points"] for m in measurements for p in m["partials"] if p is not None
+            ], 10),
+            "p90": percentile([
+                p["decay_fit_points"] for m in measurements for p in m["partials"] if p is not None
+            ], 90),
+        },
         "decay_t20_s": {
             "median": percentile([m["decay_t20"] for m in measurements], 50),
             "p10": percentile([m["decay_t20"] for m in measurements], 10),
