@@ -290,6 +290,16 @@ def analyze_wav(name: str, payload: bytes):
     }
 
 
+def fmt(value: float) -> str:
+    x = float(value)
+    if not math.isfinite(x) or abs(x) < 1e-30:
+        x = 0.0
+    text = f"{x:.8g}"
+    if "." not in text and "e" not in text.lower():
+        text += ".0"
+    return text + "f"
+
+
 def create_header(measurements, output: Path, archive_name: str):
     if len(measurements) != 352:
         raise ValueError(f"expected 352 samples, got {len(measurements)}")
