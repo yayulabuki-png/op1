@@ -147,4 +147,23 @@ if(BUILD_TESTING)
   target_include_directories(piano_simd_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
   target_link_libraries(piano_simd_tests PRIVATE fmvst_simd)
   add_test(NAME piano_simd_smoke COMMAND piano_simd_tests)
+
+  # Compile the same dispatcher without AVX2 objects to exercise the portable
+  # SSE2/NEON fallback even on CI hosts that support AVX2/FMA3.
+  add_library(fmvst_simd_fallback STATIC
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/dsp/SimdDispatch.cpp"
+  )
+  target_compile_features(fmvst_simd_fallback PUBLIC cxx_std_17)
+  add_executable(piano_simd_fallback_tests tests/simd_smoke.cpp)
+  target_include_directories(piano_simd_fallback_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+  target_link_libraries(piano_simd_fallback_tests PRIVATE fmvst_simd_fallback)
+  add_test(NAME piano_simd_fallback_smoke COMMAND piano_simd_fallback_tests)
+
+  add_executable(piano_engine_fallback_tests tests/engine_smoke.cpp)
+  target_include_directories(piano_engine_fallback_tests PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}"
+    "${FMVST_GENERATED_DATA_DIR}"
+  )
+  target_link_libraries(piano_engine_fallback_tests PRIVATE fmvst_simd_fallback)
+  add_test(NAME piano_engine_fallback COMMAND piano_engine_fallback_tests)
 endif()
