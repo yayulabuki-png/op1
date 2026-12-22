@@ -1,9 +1,7 @@
 // Native Windows standalone piano with WinMM audio/MIDI and a built-in piano keyboard.
 // No third-party runtime or audio SDK is required.
-#define NOMINMAX
-#define WIN32_LEAN_AND_MEAN
-
 #include <windows.h>
+#include <windowsx.h>
 #include <mmsystem.h>
 #include <commctrl.h>
 
