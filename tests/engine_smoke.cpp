@@ -20,10 +20,10 @@ int main() {
     using namespace fmvst;
     check(PianoModel::keys() == 88, "Meta Piano data contains all 88 keys");
     check(PianoModel::layers() == 4, "Meta Piano data contains four velocity layers");
-    check(PianoModel::partials() == 48, "Meta Piano data contains 48 measured partial slots");
+    check(PianoModel::partials() == 128, "Meta Piano data contains 128 measured partial slots");
     check(PianoModel::envelopePoints() >= 24,
           "Meta Piano stores a dense, time-varying attack and note envelope");
-    check(PianoModel::partialPoints() >= 10,
+    check(PianoModel::partialPoints() >= 16,
           "Meta Piano stores time-varying partial trajectories");
 
     for (int note = 21; note <= 108; ++note) {
