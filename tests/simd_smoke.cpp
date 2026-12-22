@@ -37,15 +37,15 @@ int main() {
     float cr[kOscillators] {}, ci[kOscillators] {};
     float gl[kOscillators] {}, gr[kOscillators] {}, baseGain[kOscillators] {};
     int partialIndex[kOscillators] {};
-    float envelope[kPartials][kChunk] {};
-    float actualLeft[kChunk][kKernelWidth] {};
-    float actualRight[kChunk][kKernelWidth] {};
-    float expectedLeft[kChunk][kKernelWidth] {};
-    float expectedRight[kChunk][kKernelWidth] {};
+    float envelope[kPartials][fmvst::kChunk] {};
+    float actualLeft[fmvst::kChunk][kKernelWidth] {};
+    float actualRight[fmvst::kChunk][kKernelWidth] {};
+    float expectedLeft[fmvst::kChunk][kKernelWidth] {};
+    float expectedRight[fmvst::kChunk][kKernelWidth] {};
     float expectedRe[kOscillators] {}, expectedIm[kOscillators] {};
 
     for (int partial = 0; partial < kPartials; ++partial)
-        for (int frame = 0; frame < kChunk; ++frame)
+        for (int frame = 0; frame < fmvst::kChunk; ++frame)
             envelope[partial][frame] = 0.25f + 0.015f * partial + 0.003f * frame;
 
     for (int i = 0; i < kOscillators; ++i) {
@@ -80,7 +80,7 @@ int main() {
 
     renderOscillatorBank(
         re, im, cr, ci, gl, gr, baseGain, partialIndex, &envelope[0][0],
-        kChunk, kOscillators, kFrames, &actualLeft[0][0],
+        fmvst::kChunk, kOscillators, kFrames, &actualLeft[0][0],
         &actualRight[0][0], kKernelWidth);
 
     bool oscillatorMatch = true;
@@ -95,12 +95,12 @@ int main() {
     check(oscillatorMatch, "AVX2/FMA3 oscillator kernel matches scalar reference");
 
     constexpr int kStrings = 24;
-    float input[kChunk] {};
+    float input[fmvst::kChunk] {};
     float resonatorRe[kStrings] {}, resonatorIm[kStrings] {};
     float resonatorCr[kStrings] {}, resonatorCi[kStrings] {}, drive[kStrings] {};
     float stepCr[kStrings] {}, stepCi[kStrings] {}, stepDrive[kStrings] {};
-    float actualEven[kChunk][kResonatorAccumWidth] {}, actualOdd[kChunk][kResonatorAccumWidth] {};
-    float expectedEven[kChunk][kResonatorAccumWidth] {}, expectedOdd[kChunk][kResonatorAccumWidth] {};
+    float actualEven[fmvst::kChunk][kResonatorAccumWidth] {}, actualOdd[fmvst::kChunk][kResonatorAccumWidth] {};
+    float expectedEven[fmvst::kChunk][kResonatorAccumWidth] {}, expectedOdd[fmvst::kChunk][kResonatorAccumWidth] {};
     float expectedResonatorRe[kStrings] {}, expectedResonatorIm[kStrings] {};
     for (int frame = 0; frame < kFrames; ++frame)
         input[frame] = 0.18f * std::sin(0.11f * float(frame + 1));
@@ -159,11 +159,11 @@ int main() {
     float bodyRe[kBodyModes] {}, bodyIm[kBodyModes] {};
     float bodyCr[kBodyModes] {}, bodyCi[kBodyModes] {};
     float panLeft[kBodyModes] {}, panRight[kBodyModes] {};
-    float noteEnvelope[kChunk] {};
-    float actualBodyLeft[kChunk][kKernelWidth] {};
-    float actualBodyRight[kChunk][kKernelWidth] {};
-    float expectedBodyLeft[kChunk][kKernelWidth] {};
-    float expectedBodyRight[kChunk][kKernelWidth] {};
+    float noteEnvelope[fmvst::kChunk] {};
+    float actualBodyLeft[fmvst::kChunk][kKernelWidth] {};
+    float actualBodyRight[fmvst::kChunk][kKernelWidth] {};
+    float expectedBodyLeft[fmvst::kChunk][kKernelWidth] {};
+    float expectedBodyRight[fmvst::kChunk][kKernelWidth] {};
     float expectedBodyRe[kBodyModes] {}, expectedBodyIm[kBodyModes] {};
     for (int frame = 0; frame < kFrames; ++frame)
         noteEnvelope[frame] = 0.18f + 0.012f * float(frame);
