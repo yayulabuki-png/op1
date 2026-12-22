@@ -57,7 +57,9 @@ if(FMVST_BUILD_VST3)
 
   smtg_add_vst3plugin(op1_piano
     PACKAGE_NAME "Fmvst Piano"
-    SOURCES_LIST "${CMAKE_CURRENT_SOURCE_DIR}/vst3/op1_piano.cpp"
+    SOURCES_LIST
+      "${SDK_ROOT}/public.sdk/source/vst/vstsinglecomponenteffect.cpp"
+      "${CMAKE_CURRENT_SOURCE_DIR}/vst3/op1_piano.cpp"
   )
   target_include_directories(op1_piano PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}"
