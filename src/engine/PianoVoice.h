@@ -94,8 +94,10 @@ public:
         measured = PianoModel::sample(n, effectiveVelocity);
         f0 = 440.0 * std::pow(
             2.0, (n - 69) / 12.0 + measured.cents / 1200.0);
-        masterGain = 0.66f * (measured.rms / std::max(PianoModel::referenceRms(), 1e-8f))
-                   * (1.f - 0.18f * softAmt);
+        // Partial/noise/body curves are normalized to the measured note RMS.
+        // Restore that absolute RMS here so the additive sustain joins the raw
+        // PCM24 attack at the same gain instead of jumping at the crossfade.
+        masterGain = measured.rms * (1.f - 0.18f * softAmt);
         for (int h = 0; h < PianoModel::partials(); ++h)
             partialDamperT60[h] = damperT60(float((h + 1) * f0));
 
