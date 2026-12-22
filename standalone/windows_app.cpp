@@ -16,6 +16,7 @@
 #include <cwchar>
 #include <cstdint>
 #include <memory>
+#include <filesystem>
 #include <string>
 #include <vector>
 
@@ -25,6 +26,20 @@ using namespace fmvst;
 
 constexpr wchar_t kWindowClass[] = L"FmvstPianoStandaloneWindow";
 constexpr wchar_t kWindowTitle[] = L"Fmvst Piano";
+
+std::filesystem::path attackBankPath() {
+    wchar_t executable[MAX_PATH * 4] {};
+    const DWORD length = GetModuleFileNameW(nullptr, executable,
+                                             static_cast<DWORD>(std::size(executable)));
+    if (length == 0 || length >= std::size(executable))
+        return {};
+    const auto directory = std::filesystem::path(executable).parent_path();
+    const auto packaged = directory / L"MetaPianoAttackBank.bin";
+    if (std::filesystem::exists(packaged))
+        return packaged;
+    return directory.parent_path() / L"generated-data" / L"MetaPianoAttackBank.bin";
+}
+
 constexpr int kAudioRate = 48000;
 constexpr int kAudioFrames = 512;
 constexpr int kAudioBufferCount = 3;
@@ -94,8 +109,9 @@ class PianoRenderer {
 public:
     explicit PianoRenderer(CommandQueue& queue) : commandQueue(queue) {}
 
-    void prepare(double sampleRate) {
+    void prepare(double sampleRate, const std::filesystem::path& samplePath = {}) {
         rate = sampleRate;
+        attackBank = MetaPianoAttackBank::loadShared(samplePath);
         for (auto& voice : voices)
             voice.prepare(rate);
         strings.prepare(rate, 1.7);
@@ -199,7 +215,8 @@ private:
         }
 
         selected->start(channel, note, std::clamp(velocity, 1, 127), tone,
-                        ++voiceStamp, softPedal[static_cast<size_t>(channel)]);
+                        ++voiceStamp, softPedal[static_cast<size_t>(channel)],
+                        attackBank.get());
         if (sustain[static_cast<size_t>(channel)])
             selected->setSustain(true);
     }
@@ -253,6 +270,7 @@ private:
     }
 
     CommandQueue& commandQueue;
+    std::shared_ptr<const MetaPianoAttackBank> attackBank;
     std::array<PianoVoice, kVoiceCount> voices {};
     std::array<bool, 16> sustain {};
     std::array<float, 16> softPedal {};
@@ -345,7 +363,7 @@ private:
         switch (message) {
             case WM_CREATE:
                 initializeUi();
-                renderer->prepare(kAudioRate);
+                renderer->prepare(kAudioRate, attackBankPath());
                 startAudio();
                 refreshMidiDevices();
                 SetTimer(hwnd, 1, 250, nullptr);
@@ -911,7 +929,7 @@ public:
     static bool runSelfTest() {
         CommandQueue queue;
         auto testRenderer = std::make_unique<PianoRenderer>(queue);
-        testRenderer->prepare(kAudioRate);
+        testRenderer->prepare(kAudioRate, attackBankPath());
         queue.push({kNoteOn, 0, 60, 100, 0.0f});
 
         std::array<short, 256 * 2> pcm {};
