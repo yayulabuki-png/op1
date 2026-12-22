@@ -74,7 +74,6 @@ extern "C" void fmvst_process_sympathetic_bank_avx2(
         const __m256 dc = _mm256_loadu_ps(stepCr + string);
         const __m256 ds = _mm256_loadu_ps(stepCi + string);
         const __m256 dd = _mm256_loadu_ps(stepDrive + string);
-        float* output = (((string / 8) & 1) == 0) ? accumEven : accumOdd;
 
         for (int frame = 0; frame < frames; ++frame) {
             const __m256 position = _mm256_set1_ps(float(frame + 1));
@@ -90,9 +89,12 @@ extern "C" void fmvst_process_sympathetic_bank_avx2(
             x = nextX;
             y = nextY;
 
-            float* out = output + frame * outputStride;
-            _mm256_storeu_ps(out, _mm256_add_ps(
-                _mm256_loadu_ps(out), y));
+            float* outEven = accumEven + frame * outputStride;
+            float* outOdd = accumOdd + frame * outputStride;
+            const __m128 yLow = _mm256_castps256_ps128(y);
+            const __m128 yHigh = _mm256_extractf128_ps(y, 1);
+            _mm_storeu_ps(outEven, _mm_add_ps(_mm_loadu_ps(outEven), yLow));
+            _mm_storeu_ps(outOdd, _mm_add_ps(_mm_loadu_ps(outOdd), yHigh));
         }
         _mm256_storeu_ps(re + string, x);
         _mm256_storeu_ps(im + string, y);
