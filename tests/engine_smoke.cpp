@@ -126,6 +126,10 @@ int main() {
     voice.prepare(48000.0);
     voice.start(0, 60, 96, tone, 1);
     check(voice.active && voice.held && voice.note == 60, "starting a note activates the voice");
+    check(std::isfinite(voice.measuredStereoWidthCorrection()) &&
+          voice.measuredStereoWidthCorrection() >= 0.5f &&
+          voice.measuredStereoWidthCorrection() <= 1.8f,
+          "additive stereo width is calibrated within safe bounds");
 
     float peak = 0;
     for (int block = 0; block < 24; ++block) {
