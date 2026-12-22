@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""Build the measured Meta Piano parameter bank used by the OP1 additive engine.
+"""High-resolution, time-varying Meta Piano measurement-bank generator.
 
-The full 24-bit PCM WAV release is the measurement source. The runtime does not
-ship the multi-gigabyte recording archive: this tool extracts compact per-key,
-per-velocity partial, envelope, pitch, stereo, and noise measurements.
+Measures the complete 352-file 24-bit/48 kHz stereo release. The generated bank
+contains per-partial amplitude/frequency trajectories, an early attack envelope,
+time-varying residual-noise bands, stereo partial balance, and note-dependent
+soundboard-mode excitation. It does not resample or alter the source WAVs.
 """
 from __future__ import annotations
 
@@ -14,9 +15,9 @@ import json
 import math
 import re
 import statistics
-import sys
 import urllib.request
 import zipfile
+from collections import Counter
 from pathlib import Path
 
 import numpy as np
@@ -24,11 +25,20 @@ import soundfile as sf
 
 RELEASE_REPO = "facebookincubator/Meta-open-sound"
 RELEASE_TAG = "meta-piano-v1.0.1"
-ASSET_HINT = "meta-piano-wav"
+ASSET_NAME = "meta-open-sound-meta-piano-wav.zip"
 EXPECTED_KEYS = range(21, 109)
 LAYERS = range(1, 5)
 PARTIAL_COUNT = 32
-NOISE_EDGES = (40.0, 100.0, 250.0, 500.0, 1000.0, 2000.0, 4000.0, 8000.0, 16000.0)
+NOISE_EDGES = (35.0, 80.0, 160.0, 315.0, 630.0, 1250.0, 2500.0, 5000.0, 12000.0)
+ENVELOPE_TIMES = (
+    0.000, 0.005, 0.010, 0.015, 0.020, 0.030, 0.040, 0.055, 0.075,
+    0.100, 0.140, 0.200, 0.280, 0.400, 0.560, 0.800, 1.200, 1.800,
+    2.600, 3.800, 5.500, 8.000,
+)
+PARTIAL_TIMES = (0.080, 0.160, 0.280, 0.450, 0.700, 1.050,
+                 1.550, 2.250, 3.200, 4.500, 6.200, 8.500)
+TRACK_WINDOW_SECONDS = 0.180
+FFT_SIZE = 16384
 BODY_FALLBACK = (52.0, 78.0, 105.0, 138.0, 180.0, 235.0, 305.0, 400.0, 520.0, 680.0)
 NOTE_SEMITONES = {
     "C": 0, "Cs": 1, "D": 2, "Ds": 3, "E": 4, "F": 5,
@@ -57,91 +67,103 @@ def expected_frequency(midi: int) -> float:
     return 440.0 * 2.0 ** ((midi - 69) / 12.0)
 
 
-def rms(x: np.ndarray) -> float:
-    return float(np.sqrt(np.mean(np.square(x, dtype=np.float64)) + 1e-30))
+def db(value: float, floor: float = 1e-15) -> float:
+    return 20.0 * math.log10(max(float(value), floor))
 
 
-def frame_envelope(x: np.ndarray, sr: int, frame_ms: float = 5.0):
+def frame_rms(signal: np.ndarray, sr: int, frame_ms: float = 2.5):
     frame = max(1, int(round(sr * frame_ms / 1000.0)))
-    count = int(math.ceil(len(x) / frame))
+    count = int(math.ceil(len(signal) / frame))
     padded = np.zeros(count * frame, dtype=np.float64)
-    padded[:len(x)] = x
-    return np.sqrt(np.mean(padded.reshape(count, frame) ** 2, axis=1) + 1e-30), frame / sr
+    padded[:len(signal)] = signal
+    blocks = padded.reshape(count, frame)
+    return np.sqrt(np.mean(blocks * blocks, axis=1) + 1e-30), frame / sr
 
 
-def crossing(env: np.ndarray, start: int, stop: int, threshold: float, step: float):
-    hit = np.flatnonzero(env[start:stop] >= threshold)
-    if not len(hit):
+def sample_curve(env: np.ndarray, step: float, onset_s: float, times):
+    positions = (onset_s + np.asarray(times, dtype=np.float64)) / step - 0.5
+    x = np.arange(len(env), dtype=np.float64)
+    values = np.interp(positions, x, env, left=0.0, right=float(env[-1]))
+    return np.maximum(values, 0.0)
+
+
+def onset_from_envelope(env: np.ndarray, step: float):
+    peak = float(np.max(env))
+    if peak <= 1e-12:
+        return 0.0
+    active = np.flatnonzero(env >= max(peak * 10.0 ** (-55.0 / 20.0), 1e-8))
+    return float(active[0] * step) if len(active) else 0.0
+
+
+def fft_profile(x: np.ndarray, sr: int, centre_s: float, duration_s: float = TRACK_WINDOW_SECONDS):
+    half = 0.5 * duration_s
+    start_s = max(0.0, centre_s - half)
+    stop_s = min(len(x) / float(sr), centre_s + half)
+    if stop_s - start_s < 0.11:
         return None
-    index = start + int(hit[0])
-    if index == 0 or env[index] <= env[index - 1]:
-        return index * step
-    fraction = float((threshold - env[index - 1]) / (env[index] - env[index - 1]))
-    return (index - 1 + min(1.0, max(0.0, fraction))) * step
+    start = int(start_s * sr)
+    stop = min(len(x), int(stop_s * sr))
+    segment = np.array(x[start:stop], dtype=np.float64, copy=True)
+    if len(segment) < int(0.11 * sr):
+        return None
+    segment -= float(np.mean(segment))
+    window = np.hanning(len(segment))
+    window_sum = float(np.sum(window))
+    segment *= window
+    spectrum = np.abs(np.fft.rfft(segment, n=FFT_SIZE))
+    freqs = np.fft.rfftfreq(FFT_SIZE, 1.0 / sr)
+    amplitude = (2.0 * spectrum / max(window_sum, 1e-15)).astype(np.float64)
+    return freqs, amplitude, spectrum, window_sum
 
 
-def peak_in_band(freqs: np.ndarray, spectrum: np.ndarray, centre: float, tolerance: float):
+def peak_in_band(freqs: np.ndarray, amplitude: np.ndarray, centre: float, tolerance: float):
     lo = max(1, int(np.searchsorted(freqs, max(0.0, centre - tolerance), side="left")))
-    hi = min(len(spectrum) - 1, int(np.searchsorted(freqs, centre + tolerance, side="right")))
+    hi = min(len(amplitude) - 1, int(np.searchsorted(freqs, centre + tolerance, side="right")))
     if hi <= lo:
         return None
-    idx = lo + int(np.argmax(spectrum[lo:hi]))
-    y0, y1, y2 = [math.log(max(float(spectrum[j]), 1e-30)) for j in (idx - 1, idx, idx + 1)]
+    idx = lo + int(np.argmax(amplitude[lo:hi]))
+    y0, y1, y2 = [math.log(max(float(amplitude[j]), 1e-30)) for j in (idx - 1, idx, idx + 1)]
     den = y0 - 2.0 * y1 + y2
     offset = 0.0 if abs(den) < 1e-15 else 0.5 * (y0 - y2) / den
     offset = float(np.clip(offset, -0.5, 0.5))
     resolution = float(freqs[1] - freqs[0])
-    return (idx + offset) * resolution, float(spectrum[idx]), idx
+    return (idx + offset) * resolution, float(amplitude[idx]), idx
 
 
-def local_two_peak_spread(freqs, spectrum, centre, tolerance):
-    peak = peak_in_band(freqs, spectrum, centre, tolerance)
+def two_peak_spread(freqs, amplitude, centre, tolerance):
+    peak = peak_in_band(freqs, amplitude, centre, tolerance)
     if peak is None:
         return 0.0
-    frequency, magnitude, index = peak
+    frequency, strength, index = peak
     lo = max(2, int(np.searchsorted(freqs, centre - tolerance, side="left")))
-    hi = min(len(spectrum) - 2, int(np.searchsorted(freqs, centre + tolerance, side="right")))
+    hi = min(len(amplitude) - 2, int(np.searchsorted(freqs, centre + tolerance, side="right")))
     candidates = []
-    for i in range(lo + 1, hi):
-        if i == index or spectrum[i] < magnitude * 0.08:
+    for idx in range(lo + 1, hi):
+        if abs(idx - index) < 2 or amplitude[idx] < strength * 0.08:
             continue
-        if spectrum[i] >= spectrum[i - 1] and spectrum[i] > spectrum[i + 1]:
-            if abs(i - index) >= 2:
-                candidates.append(i)
+        if amplitude[idx] >= amplitude[idx - 1] and amplitude[idx] > amplitude[idx + 1]:
+            candidates.append(idx)
     if not candidates:
         return 0.0
-    second = max(candidates, key=lambda i: float(spectrum[i]))
-    if spectrum[second] < magnitude * 0.12:
+    second = max(candidates, key=lambda idx: float(amplitude[idx]))
+    if amplitude[second] < strength * 0.12:
         return 0.0
-    other_hz = float(freqs[second])
-    return abs(1200.0 * math.log2(max(other_hz, 1e-6) / max(frequency, 1e-6)))
+    return abs(1200.0 * math.log2(max(float(freqs[second]), 1e-6) / max(frequency, 1e-6)))
 
 
-def fft_profile(x: np.ndarray, sr: int, start_s: float, duration_s: float):
-    start = max(0, min(len(x), int(start_s * sr)))
-    stop = min(len(x), int((start_s + duration_s) * sr))
-    segment = np.array(x[start:stop], dtype=np.float64, copy=True)
-    if len(segment) < int(0.12 * sr):
-        return None
-    segment -= float(np.mean(segment))
-    segment *= np.hanning(len(segment))
-    nfft = 1 << int(math.ceil(math.log2(max(2, len(segment)))))
-    spectrum = np.abs(np.fft.rfft(segment, n=nfft))
-    freqs = np.fft.rfftfreq(nfft, 1.0 / sr)
-    return freqs, spectrum
-
-
-def decay_tau(times, values, fallback):
-    pairs = [(float(t), float(v)) for t, v in zip(times, values)
-             if v is not None and math.isfinite(float(v)) and v > 1e-9]
-    if len(pairs) < 2:
-        return fallback
-    x = np.asarray([p[0] for p in pairs], dtype=np.float64)
-    y = 20.0 * np.log10(np.maximum([p[1] for p in pairs], 1e-12))
-    slope = float(np.polyfit(x, y, 1)[0])
-    if slope >= -0.5 or not math.isfinite(slope):
-        return fallback
-    return float(np.clip(-8.685889638 / slope, 0.035, 8.0))
+def decay_fit_t20(env: np.ndarray, step: float, peak_idx: int):
+    times = (np.arange(len(env)) + 0.5) * step
+    levels = 20.0 * np.log10(np.maximum(env, 1e-12))
+    peak_level = float(levels[peak_idx])
+    mask = ((times >= peak_idx * step + 0.20) &
+            (times <= min(times[-1], peak_idx * step + 3.0)) &
+            (levels >= peak_level - 55.0))
+    if int(np.count_nonzero(mask)) < 12:
+        return 3.0
+    slope = float(np.polyfit(times[mask], levels[mask], 1)[0])
+    if not math.isfinite(slope) or slope >= -0.05:
+        return 3.0
+    return float(np.clip(-20.0 / slope, 0.15, 18.0))
 
 
 def analyze_wav(name: str, payload: bytes):
@@ -156,142 +178,180 @@ def analyze_wav(name: str, payload: bytes):
     audio = np.asarray(audio, dtype=np.float64)
     left, right = audio[:, 0], audio[:, 1]
     mono = 0.5 * (left + right)
-    sample_rms = rms(mono)
-    if not sample_rms > 1e-7:
+    sample_rms = float(np.sqrt(np.mean(mono * mono) + 1e-30))
+    if sample_rms <= 1e-7:
         raise ValueError(f"{name}: silent or near-silent source")
-    env, step = frame_envelope(mono, sr)
-    env_peak = float(np.max(env))
-    active = np.flatnonzero(env >= max(env_peak * 0.0018, 1e-8))
-    onset_index = int(active[0]) if len(active) else 0
-    peak_index = int(np.argmax(env))
-    onset_s = onset_index * step
-    peak_level = float(env[peak_index])
-    start_attack = min(len(env), onset_index + int(0.25 / step))
-    t10 = crossing(env, onset_index, start_attack, peak_level * 0.10, step)
-    t90 = crossing(env, onset_index, start_attack, peak_level * 0.90, step)
-    attack = float(np.clip((t90 - t10) if t10 is not None and t90 is not None else 0.028,
-                           0.006, 0.12))
 
-    env_times = (np.arange(len(env)) + 0.5) * step
-    env_db = 20.0 * np.log10(np.maximum(env, 1e-12))
-    decay_mask = ((env_times >= peak_index * step + 0.20) &
-                  (env_times <= min(len(mono) / sr - 0.04, peak_index * step + 3.0)) &
-                  (env_db >= env_db[peak_index] - 55.0))
-    decay_t20 = 3.0
-    if int(np.count_nonzero(decay_mask)) >= 12:
-        slope = float(np.polyfit(env_times[decay_mask], env_db[decay_mask], 1)[0])
-        if slope < -0.05:
-            decay_t20 = float(np.clip(-20.0 / slope, 0.15, 18.0))
+    env, env_step = frame_rms(mono, sr)
+    onset_s = onset_from_envelope(env, env_step)
+    peak_idx = int(np.argmax(env))
+    peak_env = float(env[peak_idx])
+    envelope = np.clip(sample_curve(env, env_step, onset_s, ENVELOPE_TIMES) / sample_rms, 0.0, 8.0)
+    peak_time = peak_idx * env_step
+    attack_end = min(len(env), int((onset_s + 0.25) / env_step))
+    peak_attack = float(np.max(env[int(onset_s / env_step):max(int(onset_s / env_step) + 1, attack_end)]))
+    onset_index = min(len(env) - 1, int(onset_s / env_step))
+    threshold10 = peak_attack * 0.10
+    threshold90 = peak_attack * 0.90
+    indices10 = np.flatnonzero(env[onset_index:attack_end] >= threshold10)
+    indices90 = np.flatnonzero(env[onset_index:attack_end] >= threshold90)
+    attack = 0.028
+    if len(indices10) and len(indices90):
+        attack = float(np.clip((indices90[0] - indices10[0]) * env_step, 0.003, 0.18))
+    decay_t20 = decay_fit_t20(env, env_step, peak_idx)
 
     f0_expected = expected_frequency(midi)
-    stable_start = onset_s + max(0.09, min(0.16, attack * 1.6))
-    stable = fft_profile(mono, sr, stable_start, min(1.25, len(mono) / sr - stable_start))
+    stable_centre = min(max(onset_s + 0.65, onset_s + 0.22), max(onset_s + 0.10, len(mono) / sr - 0.12))
+    stable = fft_profile(mono, sr, stable_centre, 0.24)
     if stable is None:
-        stable = fft_profile(mono, sr, max(0.0, len(mono) / sr - 0.3), 0.25)
+        stable = fft_profile(mono, sr, max(onset_s + 0.06, len(mono) / sr - 0.20), 0.18)
     if stable is None:
-        raise ValueError(f"{name}: too little usable audio")
-    freqs, spectrum = stable
-    fundamental = peak_in_band(freqs, spectrum, f0_expected, max(4.0, f0_expected * 0.07))
-    if fundamental is None or fundamental[1] < 1e-10:
-        raise ValueError(f"{name}: fundamental not detected")
-    f0, fundamental_amp, _ = fundamental
-    lp = fft_profile(left, sr, stable_start, min(1.25, len(left) / sr - stable_start))
-    rp = fft_profile(right, sr, stable_start, min(1.25, len(right) / sr - stable_start))
-    partials = []
+        raise ValueError(f"{name}: insufficient audio for spectral analysis")
+    freqs, amp, raw_spectrum, window_sum = stable
+    fundamental = peak_in_band(freqs, amp, f0_expected, max(4.0, f0_expected * 0.075))
+    if fundamental is None or fundamental[1] < 1e-7:
+        raise ValueError(f"{name}: fundamental not found")
+    f0, _, _ = fundamental
+
+    stable_partials = []
     b_values = []
-    raw_amps = []
     for h in range(1, PARTIAL_COUNT + 1):
         target = h * f0
         if target >= sr * 0.47:
-            break
-        tolerance = max(5.0, target * 0.035)
-        peak = peak_in_band(freqs, spectrum, target, tolerance)
-        if peak is None:
-            partials.append(None)
-            raw_amps.append(0.0)
+            stable_partials.append(None)
             continue
-        phz, amp, _ = peak
-        if amp < fundamental_amp * 0.00025:
-            partials.append(None)
-            raw_amps.append(0.0)
+        picked = peak_in_band(freqs, amp, target, max(4.0, target * 0.025))
+        if picked is None or picked[1] < sample_rms * 0.00015:
+            stable_partials.append(None)
             continue
-        ratio = float(phz / max(1e-6, h * f0))
+        phz, pamp, _ = picked
+        ratio = float(phz / target)
+        stable_partials.append({"ratio": ratio, "amplitude": pamp / sample_rms})
         if h >= 2:
             ratio2 = ratio * ratio
-            den = h * h - ratio2
-            candidate = (ratio2 - 1.0) / den if abs(den) > 1e-9 else -1.0
+            denominator = h * h - ratio2
+            candidate = (ratio2 - 1.0) / denominator if abs(denominator) > 1e-9 else -1.0
             if 0.0 <= candidate <= 0.03:
                 b_values.append(candidate)
-        # Stereo balance is measured at the same partial frequency.
-        if lp is not None and rp is not None:
-            lpk = peak_in_band(lp[0], lp[1], phz, tolerance)
-            rpk = peak_in_band(rp[0], rp[1], phz, tolerance)
+    inharmonicity = float(statistics.median(b_values)) if b_values else 0.0002
+
+    left_stable = fft_profile(left, sr, stable_centre, 0.24)
+    right_stable = fft_profile(right, sr, stable_centre, 0.24)
+    partials = []
+    for h, stable_partial in enumerate(stable_partials, start=1):
+        if stable_partial is None:
+            partials.append(None)
+            continue
+        centre = h * f0 * stable_partial["ratio"]
+        stable_peak = peak_in_band(freqs, amp, centre, max(4.0, centre * 0.025))
+        beat = two_peak_spread(freqs, amp, centre, max(4.0, centre * 0.025))
+        if left_stable is not None and right_stable is not None:
+            lpk = peak_in_band(left_stable[0], left_stable[1], centre, max(4.0, centre * 0.025))
+            rpk = peak_in_band(right_stable[0], right_stable[1], centre, max(4.0, centre * 0.025))
             la = lpk[1] if lpk else 0.0
             ra = rpk[1] if rpk else 0.0
-            balance = (ra - la) / max(ra + la, 1e-15)
+            stereo = (ra - la) / max(ra + la, 1e-15)
         else:
-            balance = 0.0
-        beat_cents = local_two_peak_spread(freqs, spectrum, phz, tolerance)
+            stereo = 0.0
         partials.append({
-            "ratio": ratio,
-            "raw": float(amp / max(fundamental_amp, 1e-30)),
-            "beat": float(np.clip(beat_cents, 0.0, 8.0)),
-            "balance": float(np.clip(balance, -0.75, 0.75)),
+            "stable_ratio": stable_partial["ratio"],
+            "beat": float(np.clip(beat, 0.0, 12.0)),
+            "stereo": float(np.clip(stereo, -0.85, 0.85)),
+            "amplitude": [],
+            "ratio": [],
         })
-        raw_amps.append(float(amp / max(fundamental_amp, 1e-30)))
 
-    if len(partials) < PARTIAL_COUNT:
-        missing = PARTIAL_COUNT - len(partials)
-        partials.extend([None] * missing)
-        raw_amps.extend([0.0] * missing)
+    partial_tracks = [[] for _ in range(PARTIAL_COUNT)]
+    ratio_tracks = [[] for _ in range(PARTIAL_COUNT)]
+    noise_tracks = [[] for _ in range(len(NOISE_EDGES) - 1)]
+    residual_stable = None
+    residual_freqs = None
 
-    B = float(statistics.median(b_values)) if b_values else 0.0002
-
-    # Track each partial at several points after the attack. The early and late
-    # fits become separate decay constants for the additive oscillator pairs.
-    track_times = (0.10, 0.22, 0.42, 0.75, 1.20, 1.80, 2.60)
-    tracks = [[] for _ in range(PARTIAL_COUNT)]
-    for relative_t in track_times:
-        profile = fft_profile(mono, sr, onset_s + relative_t, 0.22)
+    for time_index, relative_time in enumerate(PARTIAL_TIMES):
+        profile = fft_profile(mono, sr, onset_s + relative_time, TRACK_WINDOW_SECONDS)
         if profile is None:
+            for h in range(PARTIAL_COUNT):
+                partial_tracks[h].append(0.0)
+                ratio_tracks[h].append(
+                    partials[h]["stable_ratio"] if partials[h] is not None else 1.0)
+            for band in noise_tracks:
+                band.append(0.0)
             continue
-        tf, ts = profile
+        tf, ta, ts, tw = profile
+        residual = ta.copy()
+        current_frequencies = []
         for h in range(1, PARTIAL_COUNT + 1):
             p = partials[h - 1]
             if p is None:
-                tracks[h - 1].append(None)
+                partial_tracks[h - 1].append(0.0)
+                ratio_tracks[h - 1].append(1.0)
+                current_frequencies.append(None)
                 continue
-            center = (h * f0) * p["ratio"]
-            found = peak_in_band(tf, ts, center, max(4.0, center * 0.025))
-            tracks[h - 1].append(found[1] if found is not None else None)
+            expected_hz = h * f0 * p["stable_ratio"]
+            picked = peak_in_band(tf, ta, expected_hz, max(4.0, expected_hz * 0.025))
+            if picked is None or picked[1] < sample_rms * 0.00004:
+                partial_tracks[h - 1].append(0.0)
+                ratio_tracks[h - 1].append(p["stable_ratio"])
+                current_frequencies.append(None)
+                continue
+            phz, amplitude, _ = picked
+            partial_tracks[h - 1].append(float(amplitude / sample_rms))
+            ratio_tracks[h - 1].append(float(phz / (h * f0)))
+            current_frequencies.append(phz)
+            radius = max(5.0, phz * 0.007)
+            residual[np.abs(tf - phz) <= radius] = 0.0
 
-    # Noise-band proportions use the residual after removing measured partials.
-    noise = []
-    power = spectrum * spectrum
-    residual = spectrum.copy()
-    for h, item in enumerate(partials, start=1):
-        if item is None:
+        residual_power = float(np.sum(residual * residual)) + 1e-30
+        for band_index, (lo, hi) in enumerate(zip(NOISE_EDGES[:-1], NOISE_EDGES[1:])):
+            mask = (tf >= lo) & (tf < min(hi, sr * 0.5))
+            band_rms = math.sqrt(float(np.sum(residual[mask] ** 2)) * 2.0 /
+                                 max(float(np.count_nonzero(mask)), 1))
+            noise_tracks[band_index].append(float(band_rms / sample_rms))
+
+        if time_index == 5:
+            residual_stable = residual.astype(np.float32)
+            residual_freqs = tf.astype(np.float32)
+
+    # Fill any partial curves for missing partial slots and regularize frequency drift.
+    for h, p in enumerate(partials):
+        if p is None:
             continue
-        partial_hz = h * f0 * item["ratio"]
-        mask = np.abs(freqs - partial_hz) <= max(3.0, partial_hz * 0.006)
-        residual[mask] = 0.0
-    residual_power = float(np.sum(residual * residual)) + 1e-30
-    for lo, hi in zip(NOISE_EDGES[:-1], NOISE_EDGES[1:]):
-        mask = (freqs >= lo) & (freqs < min(hi, sr * 0.5))
-        noise.append(float(np.sqrt(np.sum(residual[mask] ** 2) / residual_power)))
-    body_profile = None
-    if 48 <= midi <= 84 and layer == 3:
-        body_profile = {
-            "freqs": freqs.astype(np.float32).tolist(),
-            "residual": (residual / max(float(np.max(residual)), 1e-15)).astype(np.float32).tolist(),
-        }
+        ratios = np.asarray(ratio_tracks[h], dtype=np.float64)
+        amplitudes = np.asarray(partial_tracks[h], dtype=np.float64)
+        valid = amplitudes > 1e-6
+        if np.any(valid):
+            ratios[~valid] = np.interp(
+                np.flatnonzero(~valid), np.flatnonzero(valid), ratios[valid],
+                left=ratios[valid][0], right=ratios[valid][-1])
+        ratios = np.clip(ratios, p["stable_ratio"] * 0.985, p["stable_ratio"] * 1.015)
+        ratio_tracks[h] = ratios.tolist()
+        p["amplitude"] = np.clip(amplitudes, 0.0, 8.0).tolist()
+        p["ratio"] = ratio_tracks[h]
+
+    # Keep the spectral residual for shared modal-pole extraction.
+    if residual_stable is None:
+        residual_stable = np.zeros(FFT_SIZE // 2 + 1, dtype=np.float32)
+        residual_freqs = np.fft.rfftfreq(FFT_SIZE, 1.0 / sr).astype(np.float32)
+    stereo_corr = 0.0
+    if np.std(left) > 1e-12 and np.std(right) > 1e-12:
+        stereo_corr = float(np.corrcoef(left, right)[0, 1])
+    mid = 0.5 * (left + right)
+    side = 0.5 * (left - right)
+    stereo_width_db = db(float(np.sqrt(np.mean(side * side) + 1e-30)) /
+                         max(float(np.sqrt(np.mean(mid * mid) + 1e-30)), 1e-15))
 
     return {
+        "file": Path(name).name,
         "midi": midi, "layer": layer, "sha256": hashlib.sha256(payload).hexdigest(),
-        "sample_rms": sample_rms, "pitch_cents": 1200.0 * math.log2(f0 / f0_expected),
-        "inharmonicity": B, "attack": attack, "decay_t20": decay_t20,
-        "partials": partials, "raw_amps": raw_amps, "tracks": tracks,
-        "track_times": track_times, "noise": noise, "body_profile": body_profile,
+        "sample_rate": sr, "subtype": info.subtype, "channels": info.channels,
+        "duration": len(mono) / float(sr), "sample_rms": sample_rms,
+        "peak_dbfs": db(float(np.max(np.abs(audio)))),
+        "pitch_cents": 1200.0 * math.log2(f0 / f0_expected),
+        "inharmonicity": inharmonicity, "attack": attack, "decay_t20": decay_t20,
+        "envelope": envelope.tolist(), "partials": partials,
+        "noise": [np.clip(np.asarray(track), 0.0, 8.0).tolist() for track in noise_tracks],
+        "stereo_corr": stereo_corr, "stereo_width_db": stereo_width_db,
+        "body_freqs": residual_freqs, "body_residual": residual_stable,
     }
 
 
@@ -305,110 +365,140 @@ def fmt(value: float) -> str:
     return text + "f"
 
 
+def percentile(values, q):
+    clean = [float(v) for v in values if v is not None and math.isfinite(float(v))]
+    return round(float(np.percentile(clean, q)), 5) if clean else None
+
+
+def select_body_modes(measurements):
+    profiles = [m for m in measurements
+                if 48 <= m["midi"] <= 84 and m["layer"] in (2, 3, 4)]
+    if not profiles:
+        return list(BODY_FALLBACK)
+    reference = np.asarray(profiles[0]["body_freqs"], dtype=np.float64)
+    spectra = []
+    for item in profiles:
+        freq = np.asarray(item["body_freqs"], dtype=np.float64)
+        spectrum = np.asarray(item["body_residual"], dtype=np.float64)
+        if len(freq) == len(reference) and np.allclose(freq, reference):
+            spectra.append(spectrum / max(float(np.max(spectrum)), 1e-12))
+    if not spectra:
+        return list(BODY_FALLBACK)
+    aggregate = np.median(np.vstack(spectra), axis=0)
+    lo = int(np.searchsorted(reference, 45.0))
+    hi = int(np.searchsorted(reference, 2200.0))
+    candidates = []
+    for idx in range(max(2, lo + 1), min(hi - 1, len(aggregate) - 1)):
+        if aggregate[idx] >= aggregate[idx - 1] and aggregate[idx] > aggregate[idx + 1]:
+            candidates.append(idx)
+    candidates.sort(key=lambda idx: float(aggregate[idx]), reverse=True)
+    selected = []
+    for idx in candidates:
+        hz = float(reference[idx])
+        if all(abs(hz - old) >= max(22.0, old * 0.035) for old in selected):
+            selected.append(hz)
+        if len(selected) == 10:
+            break
+    selected.sort()
+    for hz in BODY_FALLBACK:
+        if len(selected) >= 10:
+            break
+        if all(abs(hz - old) >= 22.0 for old in selected):
+            selected.append(float(hz))
+    return sorted(selected[:10])
+
+
 def create_header(measurements, output: Path, archive_name: str):
     if len(measurements) != 352:
         raise ValueError(f"expected 352 samples, got {len(measurements)}")
     keyed = {(m["midi"], m["layer"]): m for m in measurements}
     expected = {(n, layer) for n in EXPECTED_KEYS for layer in LAYERS}
     if set(keyed) != expected:
-        raise ValueError(f"missing/extra key-layer pairs: missing={len(expected-set(keyed))}, extra={len(set(keyed)-expected)}")
+        raise ValueError(
+            f"missing/extra key-layer pairs: missing={len(expected-set(keyed))}, "
+            f"extra={len(set(keyed)-expected)}"
+        )
     reference_rms = float(np.median([m["sample_rms"] for m in measurements]))
-    if not reference_rms > 0:
-        raise ValueError("invalid global reference RMS")
+    body_freqs = select_body_modes(measurements)
+    overall_decay = float(np.median([m["decay_t20"] for m in measurements]))
+    body_tau = [float(np.clip(overall_decay * (0.16 - 0.006 * i), 0.08, 0.65))
+                for i in range(10)]
 
     lines = [
         "#pragma once",
-        "// Generated from Meta Piano v1.0.1 full-quality 24-bit / 48 kHz WAV masters.",
-        "// Source license: CC0-1.0. Do not edit this generated file by hand.",
+        "// Generated from all Meta Piano v1.0.1 stereo PCM_24 / 48 kHz source WAVs.",
+        "// CC0-1.0 source; generated by tools/generate_meta_piano_data.py.",
         f"// Source archive: {archive_name}",
         "#include <cstddef>",
         "namespace fmvst { namespace pianodata {",
         "inline constexpr int kKeys = 88;",
         "inline constexpr int kLayers = 4;",
         f"inline constexpr int kPartials = {PARTIAL_COUNT};",
+        f"inline constexpr int kEnvelopePoints = {len(ENVELOPE_TIMES)};",
+        f"inline constexpr int kPartialPoints = {len(PARTIAL_TIMES)};",
         "inline constexpr int kNoiseBands = 8;",
         "inline constexpr int kBodyModes = 10;",
+        f"inline constexpr float kReferenceRms = {fmt(reference_rms)};",
         "inline constexpr int kMidi[kKeys] = { " + ", ".join(str(n) for n in EXPECTED_KEYS) + " };",
         "inline constexpr int kVelocity[kLayers] = { 16, 48, 80, 112 };",
-        "inline constexpr float kNoiseHz[kNoiseBands + 1] = { " + ", ".join(fmt(v) for v in NOISE_EDGES) + " };",
-        "struct Partial { float ratio, a1, a2, t1, t2, beat, balance; };",
-        "struct Note { float cents, inharmonicity, attack, releaseT20, rms; float noise[kNoiseBands]; Partial partial[kPartials]; };",
+        "inline constexpr float kEnvelopeTimes[kEnvelopePoints] = { " +
+            ", ".join(fmt(v) for v in ENVELOPE_TIMES) + " };",
+        "inline constexpr float kPartialTimes[kPartialPoints] = { " +
+            ", ".join(fmt(v) for v in PARTIAL_TIMES) + " };",
+        "inline constexpr float kNoiseHz[kNoiseBands + 1] = { " +
+            ", ".join(fmt(v) for v in NOISE_EDGES) + " };",
+        "inline constexpr float kBodyHz[kBodyModes] = { " +
+            ", ".join(fmt(v) for v in body_freqs) + " };",
+        "inline constexpr float kBodyTau[kBodyModes] = { " +
+            ", ".join(fmt(v) for v in body_tau) + " };",
+        "struct Partial { float beatCents, stereo; float amplitude[kPartialPoints]; float ratio[kPartialPoints]; };",
+        "struct Note { float cents, inharmonicity, attack, decayT20, rms, stereoCorr, stereoWidthDb; "
+        "float envelope[kEnvelopePoints]; float noise[kNoiseBands][kPartialPoints]; "
+        "float bodyAmp[kBodyModes]; Partial partial[kPartials]; };",
+        "inline constexpr Note kNotes[kKeys][kLayers] = {",
     ]
 
-    body_freqs = list(BODY_FALLBACK)
-    body_tau = [0.22] * 10
-    profiles = [m["body_profile"] for m in measurements if m.get("body_profile")]
-    if profiles:
-        reference_freqs = np.asarray(profiles[0]["freqs"], dtype=np.float64)
-        aligned = []
-        for profile in profiles:
-            freqs = np.asarray(profile["freqs"], dtype=np.float64)
-            residual = np.asarray(profile["residual"], dtype=np.float64)
-            if len(freqs) == len(reference_freqs) and np.allclose(freqs, reference_freqs):
-                aligned.append(residual)
-        if aligned:
-            aggregate = np.median(np.vstack(aligned), axis=0)
-            lo = int(np.searchsorted(reference_freqs, 45.0))
-            hi = int(np.searchsorted(reference_freqs, 1800.0))
-            candidates = []
-            for idx in range(max(lo + 1, 1), min(hi - 1, len(aggregate) - 1)):
-                if aggregate[idx] >= aggregate[idx - 1] and aggregate[idx] > aggregate[idx + 1]:
-                    candidates.append(idx)
-            candidates.sort(key=lambda idx: float(aggregate[idx]), reverse=True)
-            chosen = []
-            for idx in candidates:
-                hz = float(reference_freqs[idx])
-                if all(abs(hz - old) >= 24.0 for old in chosen):
-                    chosen.append(hz)
-                if len(chosen) == 10:
-                    break
-            if chosen:
-                chosen.sort()
-                body_freqs = chosen[:10]
-                while len(body_freqs) < 10:
-                    body_freqs.append(float(BODY_FALLBACK[len(body_freqs)]))
-    mid_decay = [m["decay_t20"] for m in measurements if 40 <= m["midi"] <= 84]
-    median_t20 = float(np.median(mid_decay)) if mid_decay else 2.5
-    body_base_tau = float(np.clip(median_t20 * 0.11, 0.08, 0.42))
-    body_tau = [float(np.clip(body_base_tau * (1.0 - 0.035 * i), 0.06, 0.45)) for i in range(10)]
-
-    lines.append("inline constexpr float kBodyHz[kBodyModes] = { " + ", ".join(fmt(v) for v in body_freqs) + " };")
-    lines.append("inline constexpr float kBodyTau[kBodyModes] = { " + ", ".join(fmt(v) for v in body_tau) + " };")
-    lines.append("inline constexpr Note kNotes[kKeys][kLayers] = {")
     for midi in EXPECTED_KEYS:
         lines.append("  {")
         for layer in LAYERS:
-            m = keyed[(midi, layer)]
-            level_scale = (m["sample_rms"] / reference_rms) * 0.46
+            item = keyed[(midi, layer)]
+            residual = np.asarray(item["body_residual"], dtype=np.float64)
+            freqs = np.asarray(item["body_freqs"], dtype=np.float64)
+            body_amp = []
+            for mode in body_freqs:
+                radius = max(8.0, mode * 0.025)
+                mask = np.abs(freqs - mode) <= radius
+                value = float(np.sqrt(np.sum(residual[mask] ** 2) /
+                                      max(np.count_nonzero(mask), 1)))
+                body_amp.append(min(0.25, value * 0.035))
             lines.append("    {")
-            scalars = [
-                fmt(m["pitch_cents"]), fmt(m["inharmonicity"]),
-                fmt(m["attack"]), fmt(m["decay_t20"]), fmt(m["sample_rms"]),
+            scalar_fields = [
+                item["pitch_cents"], item["inharmonicity"], item["attack"],
+                item["decay_t20"], item["sample_rms"], item["stereo_corr"],
+                item["stereo_width_db"],
             ]
-            lines.append("      " + ", ".join(scalars) + ",")
-            noise = [min(0.05, x * level_scale * 0.025) for x in m["noise"]]
-            lines.append("      { " + ", ".join(fmt(x) for x in noise) + " },")
+            lines.append("      " + ", ".join(fmt(v) for v in scalar_fields) + ",")
+            lines.append("      { " + ", ".join(fmt(v) for v in item["envelope"]) + " },")
             lines.append("      {")
-            for index in range(PARTIAL_COUNT):
-                p = m["partials"][index]
-                if p is None:
-                    lines.append("        { 1.0f, 0.0f, 0.0f, 1.0f, 2.0f, 0.0f, 0.0f },")
-                    continue
-                track = m["tracks"][index]
-                times = m["track_times"][:len(track)]
-                early = [(t, a) for t, a in zip(times, track) if a is not None and t <= 0.75]
-                late = [(t, a) for t, a in zip(times, track) if a is not None and t >= 0.42]
-                tau_fast = decay_tau([x[0] for x in early], [x[1] for x in early], 0.55)
-                tau_slow = decay_tau([x[0] for x in late], [x[1] for x in late], 1.25)
-                tau_fast = min(tau_fast, tau_slow * 1.8)
-                raw_amp = p["raw"] * level_scale
-                a1 = raw_amp * 0.68
-                a2 = raw_amp * 0.32
-                values = [
-                    p["ratio"], a1, a2, tau_fast, tau_slow,
-                    p["beat"], p["balance"],
-                ]
-                lines.append("        { " + ", ".join(fmt(x) for x in values) + " },")
+            for band in item["noise"]:
+                lines.append("        { " + ", ".join(fmt(min(0.18, v * 0.018)) for v in band) + " },")
+            lines.append("      },")
+            lines.append("      { " + ", ".join(fmt(v) for v in body_amp) + " },")
+            lines.append("      {")
+            for partial in item["partials"]:
+                if partial is None:
+                    lines.append(
+                        "        { 0.0f, 0.0f, { 0.0f }, { " +
+                        ", ".join("1.0f" for _ in PARTIAL_TIMES) + " } },"
+                    )
+                else:
+                    amps = [min(4.0, max(0.0, v)) for v in partial["amplitude"]]
+                    ratios = [min(1.04, max(0.96, v)) for v in partial["ratio"]]
+                    lines.append(
+                        "        { " + fmt(partial["beat"]) + ", " + fmt(partial["stereo"]) +
+                        ", { " + ", ".join(fmt(v) for v in amps) + " }, { " +
+                        ", ".join(fmt(v) for v in ratios) + " } },"
+                    )
             lines.append("      }")
             lines.append("    },")
         lines.append("  },")
@@ -416,89 +506,131 @@ def create_header(measurements, output: Path, archive_name: str):
     output.parent.mkdir(parents=True, exist_ok=True)
     output.write_text("\n".join(lines), encoding="utf-8")
     return {
-        "samples": len(measurements), "reference_rms": reference_rms,
-        "body_modes_hz": body_freqs, "output_bytes": output.stat().st_size,
+        "samples": len(measurements),
+        "reference_rms": reference_rms,
+        "body_modes_hz": body_freqs,
+        "body_mode_tau_s": body_tau,
+        "envelope_points": len(ENVELOPE_TIMES),
+        "partial_time_points": len(PARTIAL_TIMES),
+        "partial_slots_per_note": PARTIAL_COUNT,
+        "noise_bands": len(NOISE_EDGES) - 1,
+        "output_bytes": output.stat().st_size,
         "sha256": hashlib.sha256(output.read_bytes()).hexdigest(),
     }
 
 
-def find_release_archive(path: Path) -> Path:
+def download_release(path: Path) -> Path:
     api = f"https://api.github.com/repos/{RELEASE_REPO}/releases/tags/{RELEASE_TAG}"
-    request = urllib.request.Request(api, headers={
+    req = urllib.request.Request(api, headers={
         "Accept": "application/vnd.github+json",
-        "User-Agent": "op1-meta-piano-data-generator",
+        "User-Agent": "op1-meta-piano-measurement",
         "X-GitHub-Api-Version": "2022-11-28",
     })
-    with urllib.request.urlopen(request, timeout=60) as response:
+    with urllib.request.urlopen(req, timeout=60) as response:
         release = json.loads(response.read().decode("utf-8"))
-    assets = release.get("assets", [])
-    matches = [asset for asset in assets
-               if ASSET_HINT in asset.get("name", "").lower()
-               and asset.get("name", "").lower().endswith(".zip")]
-    if not matches:
-        raise RuntimeError(f"no WAV release asset matching {ASSET_HINT!r} found in {RELEASE_TAG}")
-    asset = matches[0]
+    assets = [a for a in release.get("assets", []) if a.get("name") == ASSET_NAME]
+    if not assets:
+        raise RuntimeError(f"release asset {ASSET_NAME} not found")
     path.parent.mkdir(parents=True, exist_ok=True)
-    request = urllib.request.Request(asset["browser_download_url"], headers={
-        "User-Agent": "op1-meta-piano-data-generator",
-    })
-    with urllib.request.urlopen(request, timeout=120) as response, path.open("wb") as stream:
+    req = urllib.request.Request(assets[0]["browser_download_url"],
+                                 headers={"User-Agent": "op1-meta-piano-measurement"})
+    with urllib.request.urlopen(req, timeout=180) as response, path.open("wb") as stream:
         while True:
-            block = response.read(1024 * 1024)
-            if not block:
+            chunk = response.read(1024 * 1024)
+            if not chunk:
                 break
-            stream.write(block)
+            stream.write(chunk)
     return path
 
 
 def verify_checksums(zf: zipfile.ZipFile):
     try:
-        sums_text = zf.read("SHA256SUMS").decode("utf-8")
+        manifest = zf.read("SHA256SUMS").decode("utf-8")
     except KeyError:
         return
     expected = {}
-    for line in sums_text.splitlines():
+    for line in manifest.splitlines():
         parts = line.strip().split()
         if len(parts) == 2:
             expected[parts[1].lstrip("*")] = parts[0].lower()
     for name in zf.namelist():
         base = Path(name).name
-        if base not in expected or not base.lower().endswith(".wav"):
-            continue
-        if hashlib.sha256(zf.read(name)).hexdigest().lower() != expected[base]:
-            raise ValueError(f"SHA256 mismatch for {base}")
+        if base in expected and base.lower().endswith(".wav"):
+            if hashlib.sha256(zf.read(name)).hexdigest().lower() != expected[base]:
+                raise ValueError(f"source SHA-256 mismatch: {base}")
 
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--input", type=Path, help="Meta Piano full-quality WAV release ZIP")
-    parser.add_argument("--download", action="store_true", help="download the pinned Meta Piano WAV release")
+    parser.add_argument("--input", type=Path, help="full Meta Piano WAV release ZIP")
+    parser.add_argument("--download", action="store_true")
     parser.add_argument("--cache", type=Path, default=Path(".cache/meta-piano-wav.zip"))
-    parser.add_argument("--output", type=Path, required=True, help="generated MetaPianoData.h path")
-    parser.add_argument("--report", type=Path, help="optional JSON provenance report")
+    parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--report", type=Path)
     args = parser.parse_args()
+
     archive = args.input
     if args.download:
         if not args.cache.exists() or args.cache.stat().st_size == 0:
-            archive = find_release_archive(args.cache)
+            archive = download_release(args.cache)
         else:
             archive = args.cache
     if archive is None or not archive.is_file():
-        raise SystemExit("provide --input <WAV ZIP> or --download")
+        raise SystemExit("provide --input <WAV ZIP> or use --download")
+
     measurements = []
+    failures = []
     with zipfile.ZipFile(archive) as zf:
         verify_checksums(zf)
         wav_names = [name for name in zf.namelist() if name.lower().endswith(".wav")]
         for name in wav_names:
-            measurements.append(analyze_wav(name, zf.read(name)))
-    measurements.sort(key=lambda item: (item["midi"], item["layer"]))
+            try:
+                measurements.append(analyze_wav(name, zf.read(name)))
+            except Exception as exc:
+                failures.append({"file": name, "error": str(exc)})
+    measurements.sort(key=lambda m: (m["midi"], m["layer"]))
+    if failures:
+        raise RuntimeError(json.dumps(failures[:20], indent=2))
     result = create_header(measurements, args.output, archive.name)
-    result.update({
-        "source_release": RELEASE_TAG,
-        "source_archive": archive.name,
-        "source_zip_sha256": hashlib.sha256(archive.read_bytes()).hexdigest(),
-        "sample_sha256": {f"{m['midi']}-{m['layer']}": m["sha256"] for m in measurements},
-    })
+    result["source_release"] = RELEASE_TAG
+    result["source_archive"] = archive.name
+    result["source_zip_sha256"] = hashlib.sha256(archive.read_bytes()).hexdigest()
+    result["sample_sha256"] = {
+        f"{m['midi']}-{m['layer']}": m["sha256"] for m in measurements
+    }
+    result["summary"] = {
+        "duration_s": {
+            "median": percentile([m["duration"] for m in measurements], 50),
+            "p95": percentile([m["duration"] for m in measurements], 95),
+        },
+        "attack_ms": {
+            "median": percentile([m["attack"] * 1000.0 for m in measurements], 50),
+            "p10": percentile([m["attack"] * 1000.0 for m in measurements], 10),
+            "p90": percentile([m["attack"] * 1000.0 for m in measurements], 90),
+        },
+        "pitch_cents": {
+            "median": percentile([m["pitch_cents"] for m in measurements], 50),
+            "p10": percentile([m["pitch_cents"] for m in measurements], 10),
+            "p90": percentile([m["pitch_cents"] for m in measurements], 90),
+        },
+        "inharmonicity": {
+            "median": percentile([m["inharmonicity"] for m in measurements], 50),
+            "p10": percentile([m["inharmonicity"] for m in measurements], 10),
+            "p90": percentile([m["inharmonicity"] for m in measurements], 90),
+        },
+        "decay_t20_s": {
+            "median": percentile([m["decay_t20"] for m in measurements], 50),
+            "p10": percentile([m["decay_t20"] for m in measurements], 10),
+            "p90": percentile([m["decay_t20"] for m in measurements], 90),
+        },
+        "layers": {
+            str(layer): {
+                "samples": sum(1 for m in measurements if m["layer"] == layer),
+                "median_rms_dbfs": percentile(
+                    [db(m["sample_rms"]) for m in measurements if m["layer"] == layer], 50),
+            } for layer in LAYERS
+        },
+    }
     if args.report:
         args.report.parent.mkdir(parents=True, exist_ok=True)
         args.report.write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
