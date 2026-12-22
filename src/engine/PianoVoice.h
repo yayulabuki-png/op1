@@ -15,7 +15,7 @@ namespace fmvst {
 
 class PianoVoice {
 public:
-    static constexpr int kOsc = PianoModel::partials() * 3;
+    static constexpr int kOsc = PianoModel::partials() * 2;
     static constexpr int kBody = PianoModel::bodyModes();
 
     bool active = false, held = false, sustained = false, dying = false;
@@ -88,22 +88,21 @@ public:
             if (frequency >= std::min(19000.0, sr * 0.46))
                 continue;
 
-            const float spread = std::clamp(
-                0.5f * p.beatCents + 0.65f * softAmt,
-                0.06f, h < 8 ? 3.6f : 1.8f);
-            const float phase = p.phase;
+            const float split = std::clamp(
+                0.24f * p.beatCents + 0.70f * softAmt,
+                0.f, 1.8f);
             const float timbreGain = partialGain(frequency, tone);
+            const float mainGain = (1.f - 0.10f * softAmt) * timbreGain;
 
-            // The three close components are a compact unison approximation.
-            // Their amplitudes are normalized; the measured partial curve drives
-            // all components so that decay and spectral evolution stay coherent.
-            add(frequency * std::exp2(-0.62f * spread / 1200.f),
-                0.58f * timbreGain, h, -0.45f * spread, 1.0f, phase);
-            add(frequency * std::exp2(0.22f * spread / 1200.f),
-                0.29f * timbreGain, h, 0.18f * spread, 0.75f, phase + 0.025f);
-            add(frequency * std::exp2(0.92f * spread / 1200.f),
-                0.13f * timbreGain, h, 0.78f * spread, -0.55f,
-                phase - 0.035f);
+            // The source recording already contains its natural unison beating.
+            // Reproduce that measured motion with one oscillator. Only add a
+            // quieter, slightly detuned companion when CC67 soft pedal is used.
+            add(frequency, mainGain, h, 0.f, 1.0f, p.phase);
+            if (softAmt > 0.02f && split > 0.05f) {
+                add(frequency * std::exp2(split / 1200.f),
+                    0.10f * softAmt * timbreGain, h, split, -0.65f,
+                    p.phase + 0.035f);
+            }
         }
 
         used = (count + 3) & ~3;
