@@ -487,12 +487,21 @@ private:
                            slider.defaultValue / 100.0f});
         }
 
-        sustainCheck = makeChild(0, L"BUTTON", L"Sustain pedal",
-            BS_AUTOCHECKBOX | WS_TABSTOP, 690, 465, 155, 28, 2201);
+        makeChild(0, L"STATIC", L"Sustain depth", SS_LEFT,
+            690, 463, 150, 22, 2204);
+        sustainValueLabel = makeChild(0, L"STATIC", L"0%",
+            SS_RIGHT, 905, 463, 48, 22, 2205);
+        sustainTrack = makeChild(0, TRACKBAR_CLASSW, L"",
+            TBS_HORZ | TBS_NOTICKS | WS_TABSTOP,
+            690, 484, 245, 28, 2201);
+        SendMessageW(sustainTrack, TBM_SETRANGE, TRUE, MAKELONG(0, 100));
+        SendMessageW(sustainTrack, TBM_SETPOS, TRUE, 0);
+        SendMessageW(sustainTrack, TBM_SETLINESIZE, 0, 1);
+        SendMessageW(sustainTrack, TBM_SETPAGESIZE, 0, 10);
         softCheck = makeChild(0, L"BUTTON", L"Soft pedal",
-            BS_AUTOCHECKBOX | WS_TABSTOP, 860, 465, 145, 28, 2202);
+            BS_AUTOCHECKBOX | WS_TABSTOP, 955, 466, 130, 28, 2202);
         makeChild(0, L"STATIC", L"Computer keys: Z–M (lower notes), Q–P (upper notes)   |   Space: sustain",
-            SS_LEFT, 24, 488, 630, 24, 2203);
+            SS_LEFT, 24, 515, 650, 22, 2203);
 
         SetFocus(hwnd);
     }
@@ -508,7 +517,32 @@ private:
         SetWindowTextW(slider.valueLabel, value);
     }
 
+    void updateSustainLabel() {
+        if (sustainTrack == nullptr || sustainValueLabel == nullptr)
+            return;
+        wchar_t value[24] {};
+        const int depth = static_cast<int>(SendMessageW(sustainTrack, TBM_GETPOS, 0, 0));
+        swprintf_s(value, L"%d%%", depth);
+        SetWindowTextW(sustainValueLabel, value);
+    }
+
+    void setSustainDepth(int depth) {
+        const int value = std::clamp(depth, 0, 100);
+        if (sustainTrack != nullptr)
+            SendMessageW(sustainTrack, TBM_SETPOS, TRUE, value);
+        updateSustainLabel();
+        commands.push({kControlChange, 0, 64,
+                       static_cast<int>(std::lround(value * 127.0 / 100.0)), 0.0f});
+    }
+
     void handleSlider(HWND track) {
+        if (track == sustainTrack) {
+            updateSustainLabel();
+            const int value = static_cast<int>(SendMessageW(track, TBM_GETPOS, 0, 0));
+            commands.push({kControlChange, 0, 64,
+                           static_cast<int>(std::lround(value * 127.0 / 100.0)), 0.0f});
+            return;
+        }
         for (auto& slider : sliderData) {
             if (slider.track != track)
                 continue;
@@ -522,9 +556,6 @@ private:
     void handleCommand(int id, int notification) {
         if (id == 2101 && notification == CBN_SELCHANGE) {
             changeMidiDevice();
-        } else if (id == 2201 && notification == BN_CLICKED) {
-            const bool down = SendMessageW(sustainCheck, BM_GETCHECK, 0, 0) == BST_CHECKED;
-            commands.push({kControlChange, 0, 64, down ? 127 : 0, 0.0f});
         } else if (id == 2202 && notification == BN_CLICKED) {
             const bool down = SendMessageW(softCheck, BM_GETCHECK, 0, 0) == BST_CHECKED;
             commands.push({kControlChange, 0, 67, down ? 127 : 0, 0.0f});
@@ -887,8 +918,7 @@ private:
 
     void handleKeyDown(WPARAM key, LPARAM flags) {
         if (key == VK_SPACE && (flags & (1LL << 30)) == 0) {
-            SendMessageW(sustainCheck, BM_SETCHECK, BST_CHECKED, 0);
-            commands.push({kControlChange, 0, 64, 127, 0.0f});
+            setSustainDepth(100);
             return;
         }
         const int note = computerKeyNote(key);
@@ -901,8 +931,7 @@ private:
 
     void handleKeyUp(WPARAM key) {
         if (key == VK_SPACE) {
-            SendMessageW(sustainCheck, BM_SETCHECK, BST_UNCHECKED, 0);
-            commands.push({kControlChange, 0, 64, 0, 0.0f});
+            setSustainDepth(0);
             return;
         }
         const int note = computerKeyNote(key);
@@ -920,8 +949,7 @@ private:
                 commands.push({kNoteOff, 0, note, 0, 0.0f});
             }
         }
-        SendMessageW(sustainCheck, BM_SETCHECK, BST_UNCHECKED, 0);
-        commands.push({kControlChange, 0, 64, 0, 0.0f});
+        setSustainDepth(0);
         InvalidateRect(hwnd, nullptr, FALSE);
     }
 
@@ -977,7 +1005,8 @@ private:
     HWND hwnd = nullptr;
     HWND midiCombo = nullptr;
     HWND statusLabel = nullptr;
-    HWND sustainCheck = nullptr;
+    HWND sustainTrack = nullptr;
+    HWND sustainValueLabel = nullptr;
     HWND softCheck = nullptr;
     HMIDIIN midiInput = nullptr;
     HWAVEOUT waveOut = nullptr;
