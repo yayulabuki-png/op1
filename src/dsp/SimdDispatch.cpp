@@ -187,6 +187,6 @@ void processSympatheticBank(
             y.store(im + start);
         }
     }
-}}
+}
 
 } // namespace fmvst::dsp
