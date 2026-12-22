@@ -13,7 +13,8 @@ Keep `MetaPianoAttackBank.bin` in the same folder as the executable. It contains
 - Click the on-screen 88-key piano.
 - Use the computer keyboard: `Z` through `M` for the lower row and `Q` through `P` for the upper row.
 - Connect a MIDI keyboard, then select it in the MIDI INPUT list.
-- Use the Sustain pedal and Soft pedal checkboxes.
+- Adjust Sustain depth from 0–100% for half-pedal control; Space temporarily presses the pedal fully.
+- Use the Soft pedal checkbox.
 - Adjust Brightness, Warmth, String Resonance, Room, and Output.
 
 Audio output uses the Windows waveOut device at 48 kHz stereo. Select the desired output device as the Windows default before launching the app.
