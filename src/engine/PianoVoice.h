@@ -72,6 +72,8 @@ public:
             2.0, (n - 69) / 12.0 + measured.cents / 1200.0);
         masterGain = 0.66f * (measured.rms / std::max(PianoModel::referenceRms(), 1e-8f))
                    * (1.f - 0.18f * softAmt);
+        for (int h = 0; h < PianoModel::partials(); ++h)
+            partialDamperT60[h] = damperT60(float((h + 1) * f0));
 
         for (int h = 0; h < PianoModel::partials(); ++h) {
             const auto& p = measured.partial[h];
@@ -189,24 +191,33 @@ public:
 
         float partialEnvelope[PianoModel::partials()][kChunk] {};
         float noiseEnvelope[PianoModel::noiseBands()][kChunk] {};
+        int envelopeSegment = 0;
+        int partialSegment = 0;
         for (int k = 0; k < n; ++k) {
             const float seconds = float(double(t + k) / sr);
-            const float commonEnvelope = PianoModel::envelope(measured, seconds);
+            float envelopeFraction = 0.f;
+            float partialFraction = 0.f;
+            locateCurve(pianodata::kEnvelopeTimes, PianoModel::envelopePoints(),
+                        seconds, envelopeSegment, envelopeFraction);
+            locateCurve(pianodata::kPartialTimes, PianoModel::partialPoints(),
+                        seconds, partialSegment, partialFraction);
+            const float commonEnvelope = interpolateCurve(
+                measured.envelope, envelopeSegment, envelopeFraction);
             const float killGain = dying ? std::max(0.f, fade - fadeStep * k) : 1.f;
             for (int h = 0; h < PianoModel::partials(); ++h) {
                 float damperGain = 1.f;
                 if (damping) {
-                    const float frequency = float((h + 1) * f0);
-                    const float t60 = damperT60(frequency);
                     const float elapsed = std::max(0.f, seconds - float(dampStartSeconds));
-                    damperGain = std::exp(-6.90775527898f * elapsed / t60);
+                    damperGain = std::exp(-6.90775527898f * elapsed / partialDamperT60[h]);
                 }
-                const float partial = PianoModel::partialAmplitude(measured, h, seconds);
+                const float partial = interpolateCurve(
+                    measured.partial[h].amplitude, partialSegment, partialFraction);
                 partialEnvelope[h][k] = commonEnvelope * partial * masterGain
                                       * damperGain * killGain;
             }
             for (int b = 0; b < PianoModel::noiseBands(); ++b) {
-                const float residual = PianoModel::noiseAmplitude(measured, b, seconds);
+                const float residual = interpolateCurve(
+                    measured.noise[b], partialSegment, partialFraction);
                 noiseEnvelope[b][k] = commonEnvelope * residual * masterGain
                                     * noiseTrim(b) * killGain;
             }
@@ -301,6 +312,7 @@ private:
     PianoModel::Interp measured {};
     std::array<float, kOsc> re {}, im {}, cr {}, ci {}, omega {}, radius {};
     std::array<float, kOsc> baseGain {}, gl {}, gr {}, splitCents {}, panScale {};
+    std::array<float, PianoModel::partials()> partialDamperT60 {};
     std::array<int, kOsc> partialIndex {};
     std::array<float, kBody> bre {}, bim {}, bcr {}, bci {}, bodyLeft {}, bodyRight {};
     std::array<Band, PianoModel::noiseBands()> band {};
@@ -313,6 +325,28 @@ private:
     bool damping = false;
     double dampStartSeconds = 0.0;
     double glideCurrent = 1.0, glideStart = 1.0, glideTarget = 1.0;
+
+    static void locateCurve(const float* times, int count, float seconds,
+                            int& segment, float& fraction) {
+        if (count <= 1 || seconds <= times[0]) {
+            segment = 0;
+            fraction = 0.f;
+            return;
+        }
+        while (segment < count - 2 && seconds > times[segment + 1])
+            ++segment;
+        if (seconds >= times[count - 1]) {
+            segment = count - 2;
+            fraction = 1.f;
+            return;
+        }
+        const float span = std::max(1e-6f, times[segment + 1] - times[segment]);
+        fraction = std::clamp((seconds - times[segment]) / span, 0.f, 1.f);
+    }
+
+    static float interpolateCurve(const float* values, int segment, float fraction) {
+        return values[segment] + (values[segment + 1] - values[segment]) * fraction;
+    }
 
     void clearOscillator(int i) {
         re[i] = im[i] = cr[i] = ci[i] = omega[i] = radius[i] = baseGain[i] = 0.f;
