@@ -302,3 +302,41 @@ extern "C" void fmvst_process_noise_bands_avx2(
     }
     _mm256_zeroupper();
 }
+
+
+
+extern "C" void fmvst_render_partial_envelopes_avx2(
+    int partialCount, int frames,
+    const float* amplitudeBase, const float* amplitudeDelta,
+    const float* fraction, const float* commonEnvelope, const float* killGain,
+    float masterGain, bool damping,
+    float* damperState, const float* damperStep,
+    float* output, int outputStride) noexcept {
+    const __m256 master = _mm256_set1_ps(masterGain);
+    const __m256 one = _mm256_set1_ps(1.f);
+    for (int partial = 0; partial < partialCount; partial += 8) {
+        const __m256 base = _mm256_loadu_ps(amplitudeBase + partial);
+        const __m256 delta = _mm256_loadu_ps(amplitudeDelta + partial);
+        __m256 release = damping
+            ? _mm256_loadu_ps(damperState + partial) : one;
+        const __m256 step = damping
+            ? _mm256_loadu_ps(damperStep + partial) : one;
+        for (int frame = 0; frame < frames; ++frame) {
+            const __m256 blend = _mm256_set1_ps(fraction[frame]);
+            const __m256 amplitude = _mm256_add_ps(
+                base, _mm256_mul_ps(delta, blend));
+            __m256 value = _mm256_mul_ps(
+                _mm256_set1_ps(commonEnvelope[frame]), amplitude);
+            value = _mm256_mul_ps(value, master);
+            value = _mm256_mul_ps(value, release);
+            value = _mm256_mul_ps(
+                value, _mm256_set1_ps(killGain[frame]));
+            _mm256_storeu_ps(output + frame * outputStride + partial, value);
+            if (damping)
+                release = _mm256_mul_ps(release, step);
+        }
+        if (damping)
+            _mm256_storeu_ps(damperState + partial, release);
+    }
+    _mm256_zeroupper();
+}
