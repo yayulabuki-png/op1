@@ -131,7 +131,7 @@ public:
             const double companionHz = frequency * std::exp2(double(splitCents) / 1200.0);
             if (unisonLevel > 0.015f && companionHz < std::min(19000.0, sr * 0.46)) {
                 add(float(companionHz), unisonLevel * normalizer * timbreGain,
-                    h, splitCents, -0.65f, p.phase + 0.035f);
+                    h, splitCents, -0.65f, p.secondaryPhase);
             }
         }
 
