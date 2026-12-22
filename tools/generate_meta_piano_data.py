@@ -145,7 +145,7 @@ def two_peak_spread(freqs, amplitude, centre, tolerance):
     """Return signed unison split (cents) and secondary/primary amplitude ratio."""
     peak = peak_in_band(freqs, amplitude, centre, tolerance)
     if peak is None:
-        return 0.0, 0.0
+        return 0.0, 0.0, None
     frequency, strength, index = peak
     lo = max(2, int(np.searchsorted(freqs, centre - tolerance, side="left")))
     hi = min(len(amplitude) - 2, int(np.searchsorted(freqs, centre + tolerance, side="right")))
@@ -156,14 +156,14 @@ def two_peak_spread(freqs, amplitude, centre, tolerance):
         if amplitude[idx] >= amplitude[idx - 1] and amplitude[idx] > amplitude[idx + 1]:
             candidates.append(idx)
     if not candidates:
-        return 0.0, 0.0
+        return 0.0, 0.0, None
     second = max(candidates, key=lambda idx: float(amplitude[idx]))
     ratio = float(amplitude[second] / max(strength, 1e-15))
     if ratio < 0.12:
-        return 0.0, 0.0
+        return 0.0, 0.0, None
     split = 1200.0 * math.log2(
         max(float(freqs[second]), 1e-6) / max(frequency, 1e-6))
-    return float(np.clip(split, -12.0, 12.0)), float(np.clip(ratio, 0.0, 0.9))
+    return float(np.clip(split, -12.0, 12.0)), float(np.clip(ratio, 0.0, 0.9)), int(second)
 
 
 def decay_fit_t20(env: np.ndarray, step: float, peak_idx: int):
@@ -278,7 +278,7 @@ def analyze_wav(name: str, payload: bytes):
             continue
         centre = h * f0 * stable_partial["ratio"]
         stable_peak = peak_in_band(freqs, amp, centre, max(4.0, centre * 0.025))
-        beat_cents, unison_level = two_peak_spread(freqs, amp, centre, max(4.0, centre * 0.025))
+        beat_cents, unison_level, secondary_index = two_peak_spread(freqs, amp, centre, max(4.0, centre * 0.025))
         if left_stable is not None and right_stable is not None:
             lpk = peak_in_band(left_stable[0], left_stable[1], centre, max(4.0, centre * 0.025))
             rpk = peak_in_band(right_stable[0], right_stable[1], centre, max(4.0, centre * 0.025))
@@ -287,10 +287,17 @@ def analyze_wav(name: str, payload: bytes):
             stereo = (ra - la) / max(ra + la, 1e-15)
         else:
             stereo = 0.0
+        secondary_phase = 0.0
+        if secondary_index is not None:
+            secondary_hz = float(freqs[secondary_index])
+            secondary_phase = float(np.angle(np.exp(1j * (
+                stable_phase[secondary_index] -
+                2.0 * math.pi * secondary_hz * (stable_start_s - onset_s)))))
         partials.append({
             "stable_ratio": stable_partial["ratio"],
             "stable_stereo": stable_partial["stereo"],
             "phase": 0.0,
+            "secondary_phase": secondary_phase,
             "beat": beat_cents,
             "unison_level": unison_level,
             "amplitude": [],
@@ -528,7 +535,7 @@ def create_header(measurements, output: Path, archive_name: str):
             ", ".join(fmt(v) for v in body_freqs) + " };",
         "inline constexpr float kBodyTau[kBodyModes] = { " +
             ", ".join(fmt(v) for v in body_tau) + " };",
-        "struct Partial { float phase, beatCents, unisonLevel; float amplitude[kPartialPoints]; float ratio[kPartialPoints]; float stereo[kPartialPoints]; };",
+        "struct Partial { float phase, secondaryPhase, beatCents, unisonLevel; float amplitude[kPartialPoints]; float ratio[kPartialPoints]; float stereo[kPartialPoints]; };",
         "struct Note { float cents, inharmonicity, attack, decayT20, rms, stereoCorr, stereoWidthDb; "
         "float envelope[kEnvelopePoints]; float noise[kNoiseBands][kPartialPoints]; "
         "float bodyAmp[kBodyModes]; Partial partial[kPartials]; };",
@@ -569,7 +576,7 @@ def create_header(measurements, output: Path, archive_name: str):
             for partial in item["partials"]:
                 if partial is None:
                     lines.append(
-                        "        { 0.0f, 0.0f, 0.0f, { 0.0f }, { " +
+                        "        { 0.0f, 0.0f, 0.0f, 0.0f, { 0.0f }, { " +
                         ", ".join("1.0f" for _ in PARTIAL_TIMES) + " }, { 0.0f } },"
                     )
                 else:
@@ -577,7 +584,7 @@ def create_header(measurements, output: Path, archive_name: str):
                     ratios = [min(1.04, max(0.96, v)) for v in partial["ratio"]]
                     stereos = partial["stereo"]
                     lines.append(
-                        "        { " + fmt(partial["phase"]) + ", " + fmt(partial["beat"]) + ", " + fmt(partial["unison_level"]) +
+                        "        { " + fmt(partial["phase"]) + ", " + fmt(partial["secondary_phase"]) + ", " + fmt(partial["beat"]) + ", " + fmt(partial["unison_level"]) +
                         ", { " + ", ".join(fmt(v) for v in amps) + " }, { " +
                         ", ".join(fmt(v) for v in ratios) + " }, { " +
                         ", ".join(fmt(v) for v in stereos) + " } },"
