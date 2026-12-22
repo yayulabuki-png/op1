@@ -108,8 +108,8 @@ int main() {
         for (int velocity : {0, 1, 30, 62, 94, 126, 127, 200, -10}) {
             const auto noteData = PianoModel::lookup(note, velocity);
             check(std::isfinite(noteData.cents) && std::isfinite(noteData.inharmonicity) &&
-                  std::isfinite(sample.sustainGain) && sample.sustainGain >= 0.5f &&
-                  sample.sustainGain <= 2.0f,
+                  std::isfinite(noteData.sustainGain) && noteData.sustainGain >= 0.5f &&
+                  noteData.sustainGain <= 2.0f,
                   "note pitch and measured sustain-gain parameters are finite");
             for (int h = 0; h < PianoModel::partials(); ++h) {
                 const auto& p = noteData.partial[h];
