@@ -417,15 +417,18 @@ struct PianoModel {
         return std::clamp(decayT20(note) * 3.0f, 0.45f, 7.0f);
     }
 
-    // Compacting can inspect the same partial more than once because unison
-    // oscillators share a harmonic index. Locate the time segment once, then
-    // interpolate only the active oscillator indices.
+    // Resolve active harmonic amplitudes once. Unison oscillator pairs share
+    // a harmonic index, so skip duplicates while filling a harmonic-indexed bank.
     static void partialAmplitudeBank(
         const Interp& data, float seconds,
         const int* partialIndices, int oscillatorCount, float* amplitudes) {
         if (partialIndices == nullptr || amplitudes == nullptr || oscillatorCount <= 0)
             return;
         constexpr int count = pianodata::kPartialPoints;
+        bool calculated[partials()] {};
+        for (int h = 0; h < partials(); ++h)
+            amplitudes[h] = 0.f;
+
         const float* times = pianodata::kPartialTimes;
         const bool before = seconds <= times[0];
         const bool after = seconds >= times[count - 1];
@@ -440,18 +443,17 @@ struct PianoModel {
                 (seconds - times[segment]) / span, 0.f, 1.f);
         }
         for (int i = 0; i < oscillatorCount; ++i) {
-            const int partialIndex = partialIndices[i];
-            if (partialIndex < 0 || partialIndex >= partials()) {
-                amplitudes[i] = 0.f;
+            const int h = partialIndices[i];
+            if (h < 0 || h >= partials() || calculated[h])
                 continue;
-            }
-            const auto& curveValues = data.partial[partialIndex].amplitude;
+            calculated[h] = true;
+            const auto& curveValues = data.partial[h].amplitude;
             if (before) {
-                amplitudes[i] = curveValues[0];
+                amplitudes[h] = curveValues[0];
             } else if (after) {
-                amplitudes[i] = curveValues[count - 1];
+                amplitudes[h] = curveValues[count - 1];
             } else {
-                amplitudes[i] = curveValues[segment] +
+                amplitudes[h] = curveValues[segment] +
                     (curveValues[segment + 1] - curveValues[segment]) * fraction;
             }
         }

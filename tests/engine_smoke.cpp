@@ -311,25 +311,23 @@ int main() {
     check(oversizedLeft[kChunk] == 123.f, "oversized voice blocks are rejected safely");
 
 
-    // The compaction amplitude bank must match scalar interpolation for
-    // duplicate unison indices, all partials, and invalid/sentinel indices.
+    // The active harmonic bank matches scalar interpolation at all curve
+    // points, ignores invalid indices, and computes duplicate unison indices once.
     constexpr int kCompactionOscillators = 258;
     int compactionIndices[kCompactionOscillators];
-    float compactionAmplitudes[kCompactionOscillators] {};
-    for (int i = 0; i < kCompactionOscillators; ++i) {
-        compactionIndices[i] = i == 0 ? -1 : (i == 1 ? PianoModel::partials()
-            : ((i - 2) / 2) % PianoModel::partials());
-    }
+    float compactionAmplitudes[PianoModel::partials()] {};
+    for (int i = 0; i < PianoModel::partials() * 2; ++i)
+        compactionIndices[i] = i / 2;
+    compactionIndices[kCompactionOscillators - 2] = -1;
+    compactionIndices[kCompactionOscillators - 1] = PianoModel::partials();
     const auto checkCompactionAmplitudeBank = [&](float seconds) {
         PianoModel::partialAmplitudeBank(
             dynamicNote, seconds, compactionIndices,
             kCompactionOscillators, compactionAmplitudes);
-        for (int i = 0; i < kCompactionOscillators; ++i) {
-            const int partial = compactionIndices[i];
-            const float expected = (partial >= 0 && partial < PianoModel::partials())
-                ? PianoModel::partialAmplitude(dynamicNote, partial, seconds) : 0.f;
-            check(std::fabs(compactionAmplitudes[i] - expected) <= 1e-7f,
-                  "batched compaction amplitude matches scalar interpolation");
+        for (int h = 0; h < PianoModel::partials(); ++h) {
+            const float expected = PianoModel::partialAmplitude(dynamicNote, h, seconds);
+            check(std::fabs(compactionAmplitudes[h] - expected) <= 1e-7f,
+                  "active deduplicated harmonic bank matches scalar interpolation");
         }
     };
     checkCompactionAmplitudeBank(pianodata::kPartialTimes[0] - 1.f);
