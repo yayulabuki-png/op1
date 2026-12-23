@@ -531,7 +531,9 @@ double runActivePartialCurveBankBenchmark(bool activeOnly) {
         float startStereo[partials];
         fmvst::PianoModel::partialRatioAndStereo(
             note, 0.16f, startRatios, startStereo);
-        int activeIndices[partials * 2];
+        // Mirror PianoVoice's note-start list: one ascending entry per
+        // active partial, independent of whether a unison companion is added.
+        int activeIndices[partials];
         int activeCount = 0;
         for (int h = 0; h < partials; ++h) {
             const auto& partial = note.partial[h];
@@ -544,9 +546,8 @@ double runActivePartialCurveBankBenchmark(bool activeOnly) {
             activeIndices[activeCount++] = h;
             const float split = std::clamp(partial.beatCents, -12.f, 12.f);
             const double companionHz = frequency * std::exp2(double(split) / 1200.0);
-            if (partial.unisonLevel > 0.015f &&
-                companionHz < std::min(maxFrequency, sampleRate * 0.46))
-                activeIndices[activeCount++] = h;
+            // Companion oscillator shares h, so no second index is stored.
+            (void)companionHz;
         }
 
         for (int block = 0; block < blocks; ++block) {
