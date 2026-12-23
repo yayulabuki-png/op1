@@ -330,7 +330,7 @@ public:
 
         hwnd = CreateWindowExW(
             0, kWindowClass, kWindowTitle, WS_OVERLAPPEDWINDOW,
-            CW_USEDEFAULT, CW_USEDEFAULT, 1160, 780,
+            CW_USEDEFAULT, CW_USEDEFAULT, 1160, 800,
             nullptr, nullptr, instance, this);
         if (hwnd == nullptr)
             return 2;
@@ -431,7 +431,7 @@ private:
             case WM_GETMINMAXINFO: {
                 auto* info = reinterpret_cast<MINMAXINFO*>(lParam);
                 info->ptMinTrackSize.x = 1160;
-                info->ptMinTrackSize.y = 760;
+                info->ptMinTrackSize.y = 780;
                 return 0;
             }
 
@@ -1143,7 +1143,9 @@ private:
     }
 
     RECT keyboardArea(const RECT& client) const {
-        const LONG bottom = client.bottom - 16;
+        // Reserve a dedicated row below the keys for the A0/C4/C8 labels.
+        // Keep this inside the client area even at the minimum window height.
+        const LONG bottom = client.bottom - 40;
         return RECT{24, bottom - 140, client.right - 24, bottom};
     }
 
@@ -1203,9 +1205,17 @@ private:
         DeleteObject(activeBrush);
 
         SetTextColor(dc, RGB(167, 178, 192));
-        RECT label {keyboard.left, keyboard.bottom + 7, keyboard.right, keyboard.bottom + 28};
-        DrawTextW(dc, L"A0                                              C4                                               C8",
-                  -1, &label, DT_LEFT | DT_SINGLELINE);
+        const auto drawKeyLabel = [&](int note, const wchar_t* text) {
+            const RECT key = noteRect(note, keyboard);
+            const LONG center = (key.left + key.right) / 2;
+            RECT label {center - 24, keyboard.bottom + 7,
+                        center + 24, keyboard.bottom + 28};
+            DrawTextW(dc, text, -1, &label,
+                      DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+        };
+        drawKeyLabel(21, L"A0");
+        drawKeyLabel(60, L"C4");
+        drawKeyLabel(108, L"C8");
     }
 
     int hitTestPiano(int x, int y) const {
