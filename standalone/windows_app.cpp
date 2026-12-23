@@ -1195,10 +1195,14 @@ private:
 
         const int savedFrames = GetPrivateProfileIntW(
             L"Audio", L"BlockSize", -1, settingsFilePath.c_str());
-        if (savedFrames >= 32 && savedFrames <= kMaximumPortAudioFrames)
+        if (savedFrames == 0 && currentAudioDriver == AudioDriver::Asio) {
+            // ASIO's explicit "Driver default" selection is represented by 0.
+            currentAudioFrames = 0;
+        } else if (savedFrames >= 32 && savedFrames <= kMaximumPortAudioFrames) {
             currentAudioFrames = savedFrames;
-        else
+        } else {
             currentAudioFrames = wasapiDriver ? kDefaultWasapiFrames : kDefaultAudioFrames;
+        }
     }
 
     void saveAudioSettings() const {
