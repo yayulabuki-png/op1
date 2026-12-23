@@ -932,12 +932,12 @@ private:
             L"APPDATA", appData, static_cast<DWORD>(std::size(appData)));
         if (written > 0 && written < std::size(appData)) {
             std::wstring folder(appData, written);
-            folder += L"\Fmvst Piano";
+            folder += L"\\Fmvst Piano";
             CreateDirectoryW(folder.c_str(), nullptr);
-            settingsFilePath = folder + L"\settings.ini";
+            settingsFilePath = folder + L"\\settings.ini";
         }
         if (settingsFilePath.empty())
-            settingsFilePath = L".\FmvstPiano.ini";
+            settingsFilePath = L".\\FmvstPiano.ini";
 
         wchar_t savedDevice[256] {};
         GetPrivateProfileStringW(L"Audio", L"OutputDevice",
@@ -1085,7 +1085,7 @@ private:
 
     void refreshSampleRates() {
         SendMessageW(sampleRateCombo, CB_RESETCONTENT, 0, 0);
-        const std::array<int, 7> rates = {32000, 44100, 48000, 88200, 96000, 176400, 192000};
+        const std::array<int, 10> rates = {22050, 32000, 44100, 48000, 88200, 96000, 176400, 192000, 352800, 384000};
         std::vector<int> supportedRates;
         for (const int rate : rates) {
             if (!isAudioFormatSupported(rate))
@@ -1135,7 +1135,7 @@ private:
                 PaAsio_GetAvailableBufferSizes(selectedPortAudioDevice, &minimum, &maximum,
                                                &preferred, &granularity) == paNoError &&
                 minimum > 0 && maximum >= minimum) {
-                const std::array<int, 10> candidates = {32, 64, 128, 256, 384, 512, 1024, 1536, 2048, 4096};
+                const std::array<int, 11> candidates = {32, 64, 128, 256, 384, 512, 1024, 1536, 2048, 4096, 8192};
                 for (const int candidate : candidates) {
                     const long value = candidate;
                     bool accepted = value >= minimum && value <= maximum;
@@ -1148,9 +1148,11 @@ private:
                     if (accepted)
                         sizes.push_back(candidate);
                 }
-                if (preferred >= minimum && preferred <= maximum &&
-                    std::find(sizes.begin(), sizes.end(), static_cast<int>(preferred)) == sizes.end())
-                    sizes.push_back(static_cast<int>(preferred));
+                for (const long required : {minimum, preferred, maximum}) {
+                    if (required >= 32 && required <= kMaximumAudioFrames &&
+                        std::find(sizes.begin(), sizes.end(), static_cast<int>(required)) == sizes.end())
+                        sizes.push_back(static_cast<int>(required));
+                }
             }
 #endif
         }
