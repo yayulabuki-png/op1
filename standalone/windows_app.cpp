@@ -105,9 +105,22 @@ public:
         return true;
     }
 
+    size_t popBatch(Command* destination, size_t capacity) {
+        if (destination == nullptr || capacity == 0 ||
+            !TryEnterCriticalSection(&lock))
+            return 0;
+        size_t count = 0;
+        while (readIndex != writeIndex && count < capacity) {
+            destination[count++] = commands[readIndex];
+            readIndex = (readIndex + 1) % commands.size();
+        }
+        LeaveCriticalSection(&lock);
+        return count;
+    }
+
     bool pop(Command& command) {
-        // Never make the audio callback wait behind a UI or MIDI producer.
-        // A contended read is retried on the next render callback.
+        // Single-item helper for tests and diagnostics. The renderer uses
+        // popBatch() so a MIDI burst requires only one lock acquisition.
         if (!TryEnterCriticalSection(&lock))
             return false;
         if (readIndex == writeIndex) {
@@ -213,8 +226,10 @@ private:
             return;
         }
 
-        Command command;
-        while (commandQueue.pop(command)) {
+        const size_t commandCount = commandQueue.popBatch(
+            commandBatch.data(), commandBatch.size());
+        for (size_t i = 0; i < commandCount; ++i) {
+            const Command& command = commandBatch[i];
             if (command.type == kNoteOn) {
                 noteOn(command.channel, command.data1, command.data2);
             } else if (command.type == kNoteOff) {
@@ -308,6 +323,7 @@ private:
     }
 
     CommandQueue& commandQueue;
+    std::array<Command, 512> commandBatch {};
     std::array<PianoVoice, kVoiceCount> voices {};
     std::array<float, 16> sustain {};
     std::array<float, 16> softPedal {};
@@ -2174,8 +2190,9 @@ public:
         if (overflowQueue.pop(overflowCommand))
             return false;
         overflowQueue.push({kNoteOn, 0, 60, 100, 0.0f});
-        if (!overflowQueue.pop(overflowCommand) ||
-            overflowCommand.type != kNoteOn || overflowCommand.data1 != 60)
+        std::array<Command, 4> batch {};
+        if (overflowQueue.popBatch(batch.data(), batch.size()) != 1 ||
+            batch[0].type != kNoteOn || batch[0].data1 != 60)
             return false;
 
         const std::array<int, 3> sampleRates = {44100, 48000, 96000};
