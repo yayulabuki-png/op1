@@ -51,6 +51,7 @@ public:
 
     int oscillators() const { return used; }
 
+#if defined(FMVST_ENABLE_TEST_HOOKS)
     // Diagnostic fingerprint used by engine regression tests to confirm that
     // a frozen oscillator bank stays stable and a new glide refreshes it.
     bool oscillatorFrequencyBankFrozen() const {
@@ -72,6 +73,8 @@ public:
         }
         return checksum;
     }
+
+#endif
 
     // Damper closure uses three fixed frequency bands. Expose the bucket
     // mapping so its exact boundaries can be parity-tested independently.
