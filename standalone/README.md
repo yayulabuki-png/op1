@@ -28,11 +28,30 @@ The instrument is a pure synthesis engine. It does not load or play WAV/PCM samp
 
 ## Audio output
 
-- Choose **Windows default output** or a specific waveOut device in the AUDIO OUTPUT list. Press **REFRESH** after connecting or disconnecting an output device to rebuild the list.
-- The RATE list contains stereo 16-bit PCM rates (44.1, 48, or 96 kHz) that Windows reports as supported by the selected device through `WAVE_FORMAT_QUERY`.
-- BLOCK SIZE selects the standalone app's render block (128, 256, 512, 1024, or 2048 samples). The adjacent readout shows samples per block and its duration at the selected rate; the app queues three render blocks. This is not a hardware-buffer or round-trip-latency measurement.
-- Changing the output, rate, or block size safely stops and reopens the waveOut stream with the new format. The completion callback only signals a Win32 event; a dedicated worker requeues completed buffers outside the callback.
-- The selected output device name, sample rate, and block size are saved to `%APPDATA%\Fmvst Piano\settings.ini` and restored the next time the app starts. If the saved device is no longer available, the app falls back to Windows default output.
+The standalone provides a single driver selector and a device selector. The available driver choices depend on the Windows audio host APIs built into the app and the drivers installed on the computer:
+
+- **WinMM** is the compatibility path. It enumerates Windows Multimedia (waveOut) outputs, queries accepted stereo 16-bit PCM rates, and queues three app render blocks.
+- **WASAPI Shared** uses the Windows audio engine and allows shared-mode format conversion. It is the recommended general-purpose Windows option.
+- **WASAPI Exclusive** opens the selected endpoint in exclusive mode with an explicit PCM format. The Windows endpoint must accept the selected sample rate and format; other applications may be unable to use the endpoint while the stream is open.
+- **ASIO** appears only in builds configured with -DFMVST_ENABLE_ASIO=ON and when a working ASIO driver is installed. The rate selector tests the selected driver/device, and the buffer selector queries the driver's legal minimum, maximum, preferred size, and granularity. ASIO is intentionally disabled in the default build.
+
+Use **REFRESH** after connecting or disconnecting an output device or changing the installed driver set. Format lists are rebuilt for the selected driver/device pair; unsupported rates are not offered.
+
+The **BUFFER** value is the application callback/render block, not necessarily the hardware buffer. For ASIO, the application offers legal sizes reported by the driver. For WASAPI, the app uses the selected callback block and also displays the host buffer size when the host API reports it. The status display includes PortAudio's reported output latency when available; it is not a measured round-trip latency and does not replace a loopback measurement.
+
+Changing the driver, output, rate, or block safely stops and reopens the stream. The selected driver, device name, sample rate, and application block size are saved to %APPDATA%\\Fmvst Piano\\settings.ini and restored on the next launch. If a saved driver or device is unavailable, the app falls back to an available compatible driver/device.
+
+### Building with ASIO
+
+WASAPI Shared, WASAPI Exclusive, and WinMM are enabled in the default Windows standalone build. To compile the optional ASIO host API, configure with:
+
+```powershell
+cmake -B build -DFMVST_BUILD_STANDALONE=ON -DFMVST_BUILD_VST3=ON -DFMVST_ENABLE_ASIO=ON
+cmake --build build --config Release --parallel 2
+```
+
+CMake downloads the Steinberg ASIO SDK for the build when it is not already installed in a CMake search path. The ASIO SDK is not included in the repository or packaged app. Before distributing an ASIO-enabled application, the developer must complete Steinberg's applicable ASIO licensing agreement. Keep FMVST_ENABLE_ASIO=OFF for builds intended for distribution until that approval is in place.
+
 
 The VST3 audio device and buffer are controlled by the host application; these selectors apply only to the standalone app.
 
