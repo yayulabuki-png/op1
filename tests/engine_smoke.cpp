@@ -66,7 +66,7 @@ int main() {
                 return std::fabs(a - b) <= 2e-5f * std::max(1.f, std::fabs(b));
             };
             check(near(actual.cents, source.cents) &&
-                  near(actual.inharmonicity, source.inharmonicity) &&
+                  near(actual.inharmonicity, std::clamp(source.inharmonicity, 1e-7f, 0.03f)) &&
                   near(actual.attack, source.attack) &&
                   near(actual.decayT20, source.decayT20) &&
                   near(actual.rms, source.rms) &&
