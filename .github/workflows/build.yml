@@ -93,6 +93,7 @@ jobs:
           New-Item -ItemType Directory -Path $packageRoot | Out-Null
           Copy-Item -LiteralPath $app.Path -Destination (Join-Path $packageRoot 'Fmvst Piano.exe')
           Copy-Item -LiteralPath 'standalone/README.md' -Destination $packageRoot
+          Copy-Item -LiteralPath 'THIRD_PARTY_NOTICES.md' -Destination $packageRoot
           Compress-Archive -Path "$packageRoot/*" -DestinationPath 'Fmvst-Piano-Standalone-Windows-x64.zip' -Force
 
       - name: Upload standalone Windows app
@@ -242,7 +243,8 @@ jobs:
           }
           foreach ($path in @(
             'release-assets/verify-standalone/Fmvst Piano.exe',
-            'release-assets/verify-standalone/README.md'
+            'release-assets/verify-standalone/README.md',
+            'release-assets/verify-standalone/THIRD_PARTY_NOTICES.md'
           )) {
             if (!(Test-Path -LiteralPath $path)) {
               throw "Standalone package is missing required content: $path"
