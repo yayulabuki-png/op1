@@ -88,7 +88,10 @@ public:
     }
 
     bool pop(Command& command) {
-        EnterCriticalSection(&lock);
+        // Never make the audio callback wait behind a UI or MIDI producer.
+        // A contended read is retried on the next render callback.
+        if (!TryEnterCriticalSection(&lock))
+            return false;
         if (readIndex == writeIndex) {
             LeaveCriticalSection(&lock);
             return false;
@@ -1226,6 +1229,16 @@ private:
         preferredAudioDeviceName = selectedAudioDeviceName;
         releaseAllNotes();
         stopAudio();
+
+        // PortAudio caches Windows endpoints when initialized. Reinitialize it
+        // after REFRESH so newly connected/disconnected WASAPI and ASIO devices
+        // are reflected in the selectors.
+        if (portAudioInitialized) {
+            Pa_Terminate();
+            portAudioInitialized = false;
+        }
+        initializeAudioBackend();
+        refreshAudioApiOptions();
         refreshAudioDevices();
         renderer->prepare(currentAudioRate);
         updateAudioInfo();
