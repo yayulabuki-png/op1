@@ -296,21 +296,21 @@ public:
             locateCurve(pianodata::kPartialTimes, PianoModel::partialPoints(),
                         seconds, partialCurveSegment, fraction);
             const float commonEnvelope = interpolateCurve(
-                measured.envelope, envelopeSegment, envelopeFraction);
+                measured.envelope, envelopeCurveSegment, envelopeFraction);
             const float killGain = dying ? std::max(0.f, fade - fadeStep * k) : 1.f;
             const float damperGain = damping ? bodyDamper : 1.f;
             noteEnvelope[k] = commonEnvelope * killGain * damperGain;
             partialFraction[k] = fraction;
             partialCommonEnvelope[k] = commonEnvelope;
             partialKillGain[k] = killGain;
-            partialSegmentAtFrame[k] = partialSegment;
+            partialSegmentAtFrame[k] = partialCurveSegment;
             for (int b = 0; b < PianoModel::noiseBands(); ++b) {
                 const float residual = interpolateCurve(
-                    measured.noise[b], partialSegment, fraction);
+                    measured.noise[b], partialCurveSegment, fraction);
                 noiseEnvelope[k][b] = commonEnvelope * residual * masterGain
                                     * noiseTrim(b) * killGain * damperGain;
                 noisePanEnvelope[k][b] = std::clamp(
-                    interpolateCurve(measured.noisePan[b], partialSegment, fraction),
+                    interpolateCurve(measured.noisePan[b], partialCurveSegment, fraction),
                     -0.85f, 0.85f);
             }
             if (damping)
