@@ -529,8 +529,9 @@ int main() {
     glidedVoice.prepare(8000.0);
     frozenVoice.start(0, 21, 127, tone, 91);
     glidedVoice.start(0, 21, 127, tone, 91);
+    constexpr int kFinalCurveWarmupSamples = 104800; // 13.1 seconds at 8 kHz.
     constexpr int kFinalCurveWarmupBlocks =
-        int(std::ceil(13.1 * 8000.0 / kChunk));
+        (kFinalCurveWarmupSamples + kChunk - 1) / kChunk;
     for (int block = 0; block < kFinalCurveWarmupBlocks; ++block) {
         float frozenL[kChunk] = {}, frozenR[kChunk] = {};
         float glidedL[kChunk] = {}, glidedR[kChunk] = {};
