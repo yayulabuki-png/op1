@@ -85,6 +85,7 @@ struct PianoModel {
         float beatCents = 0.f;
         float unisonLevel = 0.f;
         float decayT20 = 0.f;
+        float peakAmplitude = 0.f;
         float amplitude[pianodata::kPartialPoints] {};
         float ratio[pianodata::kPartialPoints] {};
         float stereo[pianodata::kPartialPoints] {};
@@ -250,6 +251,8 @@ struct PianoModel {
                 for (int point = 0; point < partialPoints(); ++point) {
                     dst.amplitude[point] = std::sqrt(
                         std::max(0.f, dst.amplitude[point] * invWeightPower));
+                    dst.peakAmplitude = std::max(
+                        dst.peakAmplitude, dst.amplitude[point]);
                     dst.ratio[point] = std::clamp(dst.ratio[point] * inv, 0.90f, 1.10f);
                     dst.stereo[point] = std::clamp(dst.stereo[point] * inv, -0.85f, 0.85f);
                 }
@@ -417,18 +420,15 @@ struct PianoModel {
         return std::clamp(decayT20(note) * 3.0f, 0.45f, 7.0f);
     }
 
-    // Resolve active harmonic amplitudes once. Unison oscillator pairs share
-    // a harmonic index, so skip duplicates while filling a harmonic-indexed bank.
+    // Compacting can inspect the same partial more than once because unison
+    // oscillators share a harmonic index. Locate the time segment once, then
+    // interpolate only the active oscillator indices.
     static void partialAmplitudeBank(
         const Interp& data, float seconds,
         const int* partialIndices, int oscillatorCount, float* amplitudes) {
         if (partialIndices == nullptr || amplitudes == nullptr || oscillatorCount <= 0)
             return;
         constexpr int count = pianodata::kPartialPoints;
-        bool calculated[partials()] {};
-        for (int h = 0; h < partials(); ++h)
-            amplitudes[h] = 0.f;
-
         const float* times = pianodata::kPartialTimes;
         const bool before = seconds <= times[0];
         const bool after = seconds >= times[count - 1];
@@ -443,17 +443,18 @@ struct PianoModel {
                 (seconds - times[segment]) / span, 0.f, 1.f);
         }
         for (int i = 0; i < oscillatorCount; ++i) {
-            const int h = partialIndices[i];
-            if (h < 0 || h >= partials() || calculated[h])
+            const int partialIndex = partialIndices[i];
+            if (partialIndex < 0 || partialIndex >= partials()) {
+                amplitudes[i] = 0.f;
                 continue;
-            calculated[h] = true;
-            const auto& curveValues = data.partial[h].amplitude;
+            }
+            const auto& curveValues = data.partial[partialIndex].amplitude;
             if (before) {
-                amplitudes[h] = curveValues[0];
+                amplitudes[i] = curveValues[0];
             } else if (after) {
-                amplitudes[h] = curveValues[count - 1];
+                amplitudes[i] = curveValues[count - 1];
             } else {
-                amplitudes[h] = curveValues[segment] +
+                amplitudes[i] = curveValues[segment] +
                     (curveValues[segment + 1] - curveValues[segment]) * fraction;
             }
         }
