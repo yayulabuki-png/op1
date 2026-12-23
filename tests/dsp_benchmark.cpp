@@ -590,7 +590,10 @@ double runFinalCurveFrequencyUpdateBenchmark(bool frozen, int& averageOscillator
                 continue;
 
             activeIndices[activeCount++] = h;
-            const float splitCents = std::clamp(partial.beatCents, -12.f, 12.f);
+            float splitCents = std::clamp(partial.beatCents, -12.f, 12.f);
+            float splitSign = splitCents < 0.f ? -1.f : 1.f;
+            if (std::fabs(splitCents) < 0.05f)
+                splitSign = (h & 1) ? 1.f : -1.f;
             const float unisonLevel = std::clamp(partial.unisonLevel, 0.f, 0.90f);
             if (oscillatorCount < (fmvst::PianoModel::partials() * 2)) {
                 oscillatorPartial[oscillatorCount] = h;
