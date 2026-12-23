@@ -477,13 +477,17 @@ private:
 
     void updateOscillatorFrequencies(float seconds) {
         const double glideRatio = std::clamp(glideCurrent, 0.25, 4.0);
-        // The full partial bank is assigned below before any indexed read.
+        // Only the active oscillator harmonics are used below. Unison pairs
+        // share an index, so the bank helper interpolates each needed curve once.
         float measuredRatio[PianoModel::partials()];
         float measuredStereo[PianoModel::partials()];
-        PianoModel::partialRatioAndStereo(
-            measured, seconds, measuredRatio, measuredStereo);
+        PianoModel::partialRatioAndStereoBank(
+            measured, seconds, partialIndex.data(), count,
+            measuredRatio, measuredStereo);
         for (int i = 0; i < count; ++i) {
             const int harmonic = partialIndex[i];
+            if (harmonic < 0 || harmonic >= PianoModel::partials())
+                continue;
             const double hz = frequencyBase[i] * measuredRatio[harmonic] * glideRatio;
             const double om = hz * radiansPerHz;
             cr[i] = float(std::cos(om));

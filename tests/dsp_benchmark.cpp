@@ -255,6 +255,67 @@ double runPartialCurveLookupBenchmark(bool sharedSegment) {
 }
 
 
+double runActivePartialCurveBankBenchmark(bool activeOnly) {
+    constexpr int partials = fmvst::PianoModel::partials();
+    constexpr int blocks = 12000;
+    constexpr double sampleRate = 48000.0;
+    constexpr double maxFrequency = 19000.0;
+    constexpr int testNotes[] = {36, 60, 84, 96};
+    float ratios[partials];
+    float stereo[partials];
+    double checksum = 0.0;
+    const float first = fmvst::pianodata::kPartialTimes[0];
+    const float last = fmvst::pianodata::kPartialTimes[
+        fmvst::PianoModel::partialPoints() - 1];
+    const auto start = std::chrono::steady_clock::now();
+
+    for (int noteNumber : testNotes) {
+        const auto note = fmvst::PianoModel::lookup(noteNumber, 96);
+        const double fundamental = 440.0 * std::exp2((noteNumber - 69) / 12.0 +
+                                                     note.cents / 1200.0);
+        float startRatios[partials];
+        float startStereo[partials];
+        fmvst::PianoModel::partialRatioAndStereo(
+            note, 0.16f, startRatios, startStereo);
+        int activeIndices[partials * 2];
+        int activeCount = 0;
+        for (int h = 0; h < partials; ++h) {
+            const auto& partial = note.partial[h];
+            if (partial.peakAmplitude < 1e-5f)
+                continue;
+            const double frequency =
+                double(h + 1) * fundamental * startRatios[h];
+            if (frequency >= std::min(maxFrequency, sampleRate * 0.46))
+                continue;
+            activeIndices[activeCount++] = h;
+            const float split = std::clamp(partial.beatCents, -12.f, 12.f);
+            const double companionHz = frequency * std::exp2(double(split) / 1200.0);
+            if (partial.unisonLevel > 0.015f &&
+                companionHz < std::min(maxFrequency, sampleRate * 0.46))
+                activeIndices[activeCount++] = h;
+        }
+
+        for (int block = 0; block < blocks; ++block) {
+            const float phase = float(block % 4096) / 4095.f;
+            const float seconds = first + (last - first) * phase;
+            if (activeOnly) {
+                fmvst::PianoModel::partialRatioAndStereoBank(
+                    note, seconds, activeIndices, activeCount, ratios, stereo);
+            } else {
+                fmvst::PianoModel::partialRatioAndStereo(
+                    note, seconds, ratios, stereo);
+            }
+            for (int i = 0; i < activeCount; ++i) {
+                const int h = activeIndices[i];
+                checksum += double(ratios[h]) * 0.75 + double(stereo[h]) * 0.25;
+            }
+        }
+    }
+    const auto stop = std::chrono::steady_clock::now();
+    checksumSink += checksum;
+    return std::chrono::duration<double, std::milli>(stop - start).count();
+}
+
 double runNoteStartCurveLookupBenchmark(bool sharedSegment) {
     constexpr int partials = fmvst::PianoModel::partials();
     constexpr int points = fmvst::PianoModel::partialPoints();
@@ -462,6 +523,17 @@ int main() {
         "  speedup: %.3fx\n",
         uncachedFrequencyMs, cachedFrequencyMs, frequencySpeedup);
 
+    const double fullFrequencyBankMs = runActivePartialCurveBankBenchmark(false);
+    const double activeFrequencyBankMs = runActivePartialCurveBankBenchmark(true);
+    const double activeFrequencySpeedup = activeFrequencyBankMs > 0.0
+        ? fullFrequencyBankMs / activeFrequencyBankMs : 0.0;
+    std::printf(
+        "Active harmonic ratio/stereo lookup microbenchmark (4 registers, 12000 blocks each)\n"
+        "  full 128-partial bank: %.3f ms\n"
+        "  active deduplicated bank: %.3f ms\n"
+        "  speedup: %.3fx\n",
+        fullFrequencyBankMs, activeFrequencyBankMs, activeFrequencySpeedup);
+
     const double independentCurveMs = runPartialCurveLookupBenchmark(false);
     const double sharedCurveMs = runPartialCurveLookupBenchmark(true);
     const double curveSpeedup = sharedCurveMs > 0.0
@@ -492,5 +564,6 @@ int main() {
            std::isfinite(scalarPeakMs) && std::isfinite(cachedPeakMs) &&
            std::isfinite(uncachedFrequencyMs) && std::isfinite(cachedFrequencyMs) &&
            std::isfinite(independentCurveMs) && std::isfinite(sharedCurveMs) &&
+           std::isfinite(fullFrequencyBankMs) && std::isfinite(activeFrequencyBankMs) &&
            std::isfinite(independentNoteStartMs) && std::isfinite(sharedNoteStartMs) ? 0 : 1;
 }
