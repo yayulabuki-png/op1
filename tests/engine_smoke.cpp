@@ -311,23 +311,25 @@ int main() {
     check(oversizedLeft[kChunk] == 123.f, "oversized voice blocks are rejected safely");
 
 
-    // The active harmonic bank matches scalar interpolation at all curve
-    // points, ignores invalid indices, and computes duplicate unison indices once.
+    // The compaction amplitude bank must match scalar interpolation for
+    // duplicate unison indices, all partials, and invalid/sentinel indices.
     constexpr int kCompactionOscillators = 258;
     int compactionIndices[kCompactionOscillators];
-    float compactionAmplitudes[PianoModel::partials()] {};
-    for (int i = 0; i < PianoModel::partials() * 2; ++i)
-        compactionIndices[i] = i / 2;
-    compactionIndices[kCompactionOscillators - 2] = -1;
-    compactionIndices[kCompactionOscillators - 1] = PianoModel::partials();
+    float compactionAmplitudes[kCompactionOscillators] {};
+    for (int i = 0; i < kCompactionOscillators; ++i) {
+        compactionIndices[i] = i == 0 ? -1 : (i == 1 ? PianoModel::partials()
+            : ((i - 2) / 2) % PianoModel::partials());
+    }
     const auto checkCompactionAmplitudeBank = [&](float seconds) {
         PianoModel::partialAmplitudeBank(
             dynamicNote, seconds, compactionIndices,
             kCompactionOscillators, compactionAmplitudes);
-        for (int h = 0; h < PianoModel::partials(); ++h) {
-            const float expected = PianoModel::partialAmplitude(dynamicNote, h, seconds);
-            check(std::fabs(compactionAmplitudes[h] - expected) <= 1e-7f,
-                  "active deduplicated harmonic bank matches scalar interpolation");
+        for (int i = 0; i < kCompactionOscillators; ++i) {
+            const int partial = compactionIndices[i];
+            const float expected = (partial >= 0 && partial < PianoModel::partials())
+                ? PianoModel::partialAmplitude(dynamicNote, partial, seconds) : 0.f;
+            check(std::fabs(compactionAmplitudes[i] - expected) <= 1e-7f,
+                  "batched compaction amplitude matches scalar interpolation");
         }
     };
     checkCompactionAmplitudeBank(pianodata::kPartialTimes[0] - 1.f);
@@ -341,6 +343,25 @@ int main() {
     }
     checkCompactionAmplitudeBank(
         pianodata::kPartialTimes[PianoModel::partialPoints() - 1] + 1.f);
+
+
+    // lookup() caches each interpolated partial's peak while creating the curve.
+    // Verify the cache is exactly the max of the stored curve for several
+    // note/velocity interpolation paths, including silent and active partials.
+    constexpr int peakTestNotes[] = {21, 36, 48, 60, 72, 84, 96, 108};
+    constexpr int peakTestVelocities[] = {1, 24, 39, 40, 55, 56, 71, 72, 87, 88, 103, 104, 127};
+    for (const int testNote : peakTestNotes) {
+        for (const int testVelocity : peakTestVelocities) {
+            const auto noteData = PianoModel::lookup(testNote, testVelocity);
+            for (int h = 0; h < PianoModel::partials(); ++h) {
+                float expectedPeak = 0.f;
+                for (int point = 0; point < PianoModel::partialPoints(); ++point)
+                    expectedPeak = std::max(expectedPeak, noteData.partial[h].amplitude[point]);
+                check(noteData.partial[h].peakAmplitude == expectedPeak,
+                      "cached partial peak equals maximum interpolated curve amplitude");
+            }
+        }
+    }
 
     check(Sympathetic::kStrings == 88 && Sympathetic::kLowest == 21,
           "sympathetic resonator bank covers all 88 piano keys");

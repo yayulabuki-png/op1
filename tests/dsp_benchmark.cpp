@@ -89,7 +89,7 @@ double runCompactionCurveLookupBenchmark(bool sharedSegment) {
     const auto note = fmvst::PianoModel::lookup(60, 96);
     int partialIndices[oscillators];
     float baseGain[oscillators];
-    float amplitudes[partials];
+    float amplitudes[oscillators];
     for (int i = 0; i < oscillators; ++i) {
         partialIndices[i] = (i / 2) % partials;
         baseGain[i] = 0.35f + 0.001f * float(i % 31);
@@ -110,12 +110,35 @@ double runCompactionCurveLookupBenchmark(bool sharedSegment) {
         }
         for (int i = 0; i < oscillators; ++i) {
             const float partialAmplitude = sharedSegment
-                ? amplitudes[partialIndices[i]]
+                ? amplitudes[i]
                 : fmvst::PianoModel::partialAmplitude(
                     note, partialIndices[i], seconds);
             const float value = partialAmplitude * common *
                                 masterGain * baseGain[i];
             checksum += double(value) * (1.0 + 0.0001 * i);
+        }
+    }
+    const auto stop = std::chrono::steady_clock::now();
+    checksumSink += checksum;
+    return std::chrono::duration<double, std::milli>(stop - start).count();
+}
+
+
+double runPartialPeakLookupBenchmark(bool cached) {
+    constexpr int partials = fmvst::PianoModel::partials();
+    constexpr int points = fmvst::PianoModel::partialPoints();
+    constexpr int iterations = 12000;
+    const auto note = fmvst::PianoModel::lookup(60, 96);
+    double checksum = 0.0;
+    const auto start = std::chrono::steady_clock::now();
+    for (int iteration = 0; iteration < iterations; ++iteration) {
+        for (int h = 0; h < partials; ++h) {
+            float peak = cached ? note.partial[h].peakAmplitude : 0.f;
+            if (!cached) {
+                for (int point = 0; point < points; ++point)
+                    peak = std::max(peak, note.partial[h].amplitude[point]);
+            }
+            checksum += double(peak) * (1.0 + 0.00001 * h);
         }
     }
     const auto stop = std::chrono::steady_clock::now();
@@ -371,6 +394,16 @@ int main() {
         "  speedup: %.3fx\n",
         scalarCompactionMs, batchedCompactionMs, compactionSpeedup);
 
+    const double scalarPeakMs = runPartialPeakLookupBenchmark(false);
+    const double cachedPeakMs = runPartialPeakLookupBenchmark(true);
+    const double peakSpeedup = cachedPeakMs > 0.0 ? scalarPeakMs / cachedPeakMs : 0.0;
+    std::printf(
+        "Note-start partial peak lookup microbenchmark (128 partials, 22 points, 300000 iterations)\n"
+        "  curve scan: %.3f ms\n"
+        "  cached peak: %.3f ms\n"
+        "  speedup: %.3fx\n",
+        scalarPeakMs, cachedPeakMs, peakSpeedup);
+
     const double uncachedFrequencyMs = runFrequencyUpdateBenchmark(false);
     const double cachedFrequencyMs = runFrequencyUpdateBenchmark(true);
     const double frequencySpeedup = cachedFrequencyMs > 0.0
@@ -408,6 +441,7 @@ int main() {
     return std::isfinite(scalarMs) && std::isfinite(selectedMs) &&
            std::isfinite(scalarEnvelopeMs) && std::isfinite(selectedEnvelopeMs) &&
            std::isfinite(scalarCompactionMs) && std::isfinite(batchedCompactionMs) &&
+           std::isfinite(scalarPeakMs) && std::isfinite(cachedPeakMs) &&
            std::isfinite(uncachedFrequencyMs) && std::isfinite(cachedFrequencyMs) &&
            std::isfinite(independentCurveMs) && std::isfinite(sharedCurveMs) &&
            std::isfinite(independentNoteStartMs) && std::isfinite(sharedNoteStartMs) ? 0 : 1;
