@@ -56,7 +56,10 @@ jobs:
         run: cmake --build build --config Release --target validator --parallel
 
       - name: Build
-        run: cmake --build build --config Release --parallel
+        # MetaPianoData.h is a large generated constexpr bank included by
+        # several targets. Bound concurrent MSVC compiles to avoid C1060
+        # compiler heap exhaustion on hosted Windows runners.
+        run: cmake --build build --config Release --parallel 2
 
       - name: Run tests
         run: ctest --test-dir build -C Release --output-on-failure
