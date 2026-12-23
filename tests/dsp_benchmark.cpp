@@ -544,10 +544,7 @@ double runActivePartialCurveBankBenchmark(bool activeOnly) {
             if (frequency >= std::min(maxFrequency, sampleRate * 0.46))
                 continue;
             activeIndices[activeCount++] = h;
-            const float split = std::clamp(partial.beatCents, -12.f, 12.f);
-            const double companionHz = frequency * std::exp2(double(split) / 1200.0);
-            // Companion oscillator shares h, so no second index is stored.
-            (void)companionHz;
+            // A unison companion shares h, so no second index is stored.
         }
 
         for (int block = 0; block < blocks; ++block) {
