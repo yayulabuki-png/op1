@@ -522,26 +522,21 @@ int main() {
           "low sample rates do not create invalid noise filters");
 
     // Harmonic frequency/stereo trajectories stop changing after their
-    // final measured point. A later glide command must invalidate that frozen
-    // bank and update oscillator coefficients again.
+    // final measured point. Move the diagnostic voice clock beyond that point
+    // without rendering away its quiet oscillator lanes, then request a glide.
     PianoVoice frozenVoice, glidedVoice;
     frozenVoice.prepare(48000.0);
     glidedVoice.prepare(48000.0);
-    frozenVoice.start(0, 96, 127, tone, 91);
-    glidedVoice.start(0, 96, 127, tone, 91);
-    constexpr int kFinalCurveWarmupSamples = 628800; // 13.1 seconds at 48 kHz.
-    constexpr int kFinalCurveWarmupBlocks =
-        (kFinalCurveWarmupSamples + kChunk - 1) / kChunk;
-    for (int block = 0; block < kFinalCurveWarmupBlocks; ++block) {
-        float frozenL[kChunk] = {}, frozenR[kChunk] = {};
-        float glidedL[kChunk] = {}, glidedR[kChunk] = {};
-        frozenVoice.render(frozenL, frozenR, kChunk);
-        glidedVoice.render(glidedL, glidedR, kChunk);
-    }
+    frozenVoice.start(0, 60, 127, tone, 91);
+    glidedVoice.start(0, 60, 127, tone, 91);
+    const float finalCurveSeconds =
+        pianodata::kPartialTimes[PianoModel::partialPoints() - 1] + 0.1f;
+    frozenVoice.setOscillatorBankTimeForTesting(finalCurveSeconds);
+    glidedVoice.setOscillatorBankTimeForTesting(finalCurveSeconds);
     check(frozenVoice.active && glidedVoice.active,
           "voices remain active after the final measured harmonic curve");
     check(frozenVoice.oscillators() > 0 && glidedVoice.oscillators() > 0,
-          "voices retain oscillator lanes after the final measured harmonic curve");
+          "voices retain oscillator lanes for frozen-bank diagnostics");
     check(frozenVoice.oscillatorFrequencyBankFrozen() &&
           glidedVoice.oscillatorFrequencyBankFrozen(),
           "oscillator frequency banks freeze after the final measured curve");
@@ -559,6 +554,8 @@ int main() {
     glidedVoice.setGlide(1.35, 0.0);
     const double glidedBankChecksumAfter =
         glidedVoice.oscillatorBankCoefficientChecksum();
+    check(glidedVoice.oscillatorFrequencyBankFrozen(),
+          "completed glide can refreeze the final-curve oscillator bank");
     check(finiteBuffer(frozenTailL, kChunk),
           "frozen voice remains finite after the final measured harmonic curve");
     check(std::fabs(glidedBankChecksumBefore - glidedBankChecksumAfter) > 1e-7,
