@@ -1086,6 +1086,7 @@ private:
         SendMessageW(audioDeviceCombo, CB_RESETCONTENT, 0, 0);
         audioDevices.clear();
         audioDeviceId = WAVE_MAPPER;
+        selectedPortAudioDevice = paNoDevice;
 
         const auto addWinMmDevice = [this](UINT id, const std::wstring& name) {
             AudioOutputDevice device {};
@@ -1229,6 +1230,15 @@ private:
 
     void refreshBufferSizes() {
         SendMessageW(bufferSizeCombo, CB_RESETCONTENT, 0, 0);
+        if (currentAudioDriver != AudioDriver::WinMM &&
+            selectedPortAudioDevice == paNoDevice) {
+            const LRESULT item = SendMessageW(bufferSizeCombo, CB_ADDSTRING, 0,
+                reinterpret_cast<LPARAM>(L"No output device"));
+            if (item != CB_ERR && item != CB_ERRSPACE)
+                SendMessageW(bufferSizeCombo, CB_SETCURSEL, static_cast<WPARAM>(item), 0);
+            EnableWindow(bufferSizeCombo, FALSE);
+            return;
+        }
         std::vector<int> sizes;
         const std::array<int, 5> commonSizes = {128, 256, 512, 1024, 2048};
         const bool asioDriver = currentAudioDriver == AudioDriver::Asio;
@@ -2175,15 +2185,20 @@ public:
             testRenderer->prepare(sampleRate);
             queue.push({kNoteOn, 0, 60, 100, 0.0f});
 
-            std::array<short, 256 * 2> pcm {};
+            constexpr std::array<int, 9> callbackBlocks = {
+                32, 64, 128, 256, 512, 1024, 2048, 4096, 8192
+            };
+            std::array<short, 8192 * 2> pcm {};
             long peak = 0;
             long earlyPeak = 0;
             long bodyPeak = 0;
             long tailPeak = 0;
             const int totalFrames = static_cast<int>(sampleRate * 0.75);
             int rendered = 0;
+            size_t callbackIndex = 0;
             while (rendered < totalFrames) {
-                const int frames = std::min<int>(256, totalFrames - rendered);
+                const int requested = callbackBlocks[callbackIndex++ % callbackBlocks.size()];
+                const int frames = std::min<int>(requested, totalFrames - rendered);
                 testRenderer->renderPcm16(pcm.data(), frames);
                 for (int i = 0; i < frames * 2; ++i) {
                     const long value = std::labs(static_cast<long>(pcm[static_cast<size_t>(i)]));
