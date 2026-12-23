@@ -544,6 +544,121 @@ double runSympatheticDirectParameterBenchmark(bool directSource) {
     return std::chrono::duration<double, std::milli>(stop - start).count();
 }
 
+double runFinalCurveFrequencyUpdateBenchmark(bool frozen, int& averageOscillators) {
+    constexpr int blocks = 12000;
+    constexpr double sampleRate = 48000.0;
+    constexpr double radiansPerHz = 6.283185307179586 / sampleRate;
+    constexpr double maxFrequency = 19000.0;
+    constexpr int testNotes[] = {36, 60, 84, 96};
+    const float finalSeconds = fmvst::pianodata::kPartialTimes[
+        fmvst::PianoModel::partialPoints() - 1];
+    int totalOscillators = 0;
+    double checksum = 0.0;
+    double elapsedMs = 0.0;
+
+    for (int noteNumber : testNotes) {
+        const auto note = fmvst::PianoModel::lookup(noteNumber, 96);
+        const double fundamental = 440.0 * std::exp2(
+            (noteNumber - 69) / 12.0 + note.cents / 1200.0);
+        float startRatios[fmvst::PianoModel::partials()];
+        float startStereo[fmvst::PianoModel::partials()];
+        fmvst::PianoModel::partialRatioAndStereo(
+            note, 0.16f, startRatios, startStereo);
+
+        int activeIndices[fmvst::PianoModel::partials()];
+        int activeCount = 0;
+        int oscillatorPartial[(fmvst::PianoModel::partials() * 2)];
+        double frequencyBase[(fmvst::PianoModel::partials() * 2)];
+        float panScale[(fmvst::PianoModel::partials() * 2)];
+        float ratiosA[fmvst::PianoModel::partials()];
+        float stereoA[fmvst::PianoModel::partials()];
+        float ratiosB[fmvst::PianoModel::partials()];
+        float stereoB[fmvst::PianoModel::partials()];
+        double phaseCos[(fmvst::PianoModel::partials() * 2)] {};
+        double phaseSin[(fmvst::PianoModel::partials() * 2)] {};
+        float leftPan[(fmvst::PianoModel::partials() * 2)] {};
+        float rightPan[(fmvst::PianoModel::partials() * 2)] {};
+        int oscillatorCount = 0;
+
+        for (int h = 0; h < fmvst::PianoModel::partials(); ++h) {
+            const auto& partial = note.partial[h];
+            if (partial.peakAmplitude < 1e-5f)
+                continue;
+            const float startFrequency =
+                float((h + 1) * fundamental * startRatios[h]);
+            if (startFrequency >= std::min(maxFrequency, sampleRate * 0.46))
+                continue;
+
+            activeIndices[activeCount++] = h;
+            const float splitCents = std::clamp(partial.beatCents, -12.f, 12.f);
+            const float unisonLevel = std::clamp(partial.unisonLevel, 0.f, 0.90f);
+            if (oscillatorCount < (fmvst::PianoModel::partials() * 2)) {
+                oscillatorPartial[oscillatorCount] = h;
+                frequencyBase[oscillatorCount] = double(h + 1) * fundamental;
+                panScale[oscillatorCount] = 1.f;
+                ++oscillatorCount;
+            }
+            const double companionHz = double(startFrequency) *
+                std::exp2(double(splitCents) / 1200.0);
+            if (unisonLevel > 0.015f && companionHz < std::min(maxFrequency, sampleRate * 0.46) &&
+                oscillatorCount < (fmvst::PianoModel::partials() * 2)) {
+                oscillatorPartial[oscillatorCount] = h;
+                frequencyBase[oscillatorCount] = double(h + 1) * fundamental *
+                    std::exp2(double(splitCents) / 1200.0);
+                panScale[oscillatorCount] = -0.65f;
+                ++oscillatorCount;
+            }
+        }
+        totalOscillators += oscillatorCount;
+
+        // Confirm that both measured trajectories are constant after their
+        // final sample before benchmarking cached oscillator coefficients.
+        fmvst::PianoModel::partialRatioAndStereoBank(
+            note, finalSeconds, activeIndices, activeCount, ratiosA, stereoA);
+        fmvst::PianoModel::partialRatioAndStereoBank(
+            note, finalSeconds + 0.25f, activeIndices, activeCount, ratiosB, stereoB);
+        for (int index = 0; index < activeCount; ++index) {
+            const int h = activeIndices[index];
+            if (std::fabs(ratiosA[h] - ratiosB[h]) > 1e-7f ||
+                std::fabs(stereoA[h] - stereoB[h]) > 1e-7f)
+                return -1.0;
+        }
+
+        const auto start = std::chrono::steady_clock::now();
+        for (int block = 0; block < blocks; ++block) {
+            if (!frozen || block == 0) {
+                fmvst::PianoModel::partialRatioAndStereoBank(
+                    note, finalSeconds + 0.01f, activeIndices, activeCount,
+                    ratiosA, stereoA);
+                for (int i = 0; i < oscillatorCount; ++i) {
+                    const int h = oscillatorPartial[i];
+                    const double hz = frequencyBase[i] * ratiosA[h];
+                    const double omega = hz * radiansPerHz;
+                    phaseCos[i] = std::cos(omega);
+                    phaseSin[i] = std::sin(omega);
+                    const float pan = std::clamp(
+                        stereoA[h] * panScale[i], -0.8f, 0.8f);
+                    leftPan[i] = 1.f - pan;
+                    rightPan[i] = 1.f + pan;
+                }
+            }
+            if (oscillatorCount > 0) {
+                const int i = block % oscillatorCount;
+                checksum += phaseCos[i] * 0.125 +
+                            phaseSin[i] * 0.0625 +
+                            double(leftPan[i] + rightPan[i]) * 0.0001;
+            }
+        }
+        const auto stop = std::chrono::steady_clock::now();
+        elapsedMs += std::chrono::duration<double, std::milli>(stop - start).count();
+    }
+
+    averageOscillators = totalOscillators /
+        int(sizeof(testNotes) / sizeof(testNotes[0]));
+    checksumSink += checksum;
+    return elapsedMs;
+}
+
 double runFrequencyUpdateBenchmark(bool cached) {
     constexpr int oscillators = 256;
     constexpr int partials = 128;
@@ -950,6 +1065,27 @@ int main() {
         repeatedSympatheticLookupMs, sharedSympatheticLookupMs,
         sharedSympatheticSpeedup);
 
+    int averageFinalCurveOscillators = 0;
+    int ignoredFinalCurveOscillators = 0;
+    const double repeatedFinalCurveUpdateMs =
+        runFinalCurveFrequencyUpdateBenchmark(false, ignoredFinalCurveOscillators);
+    const double frozenFinalCurveUpdateMs =
+        runFinalCurveFrequencyUpdateBenchmark(true, averageFinalCurveOscillators);
+    if (repeatedFinalCurveUpdateMs <= 0.0 || frozenFinalCurveUpdateMs <= 0.0) {
+        std::fprintf(stderr, "Final-curve oscillator bank parity check failed.\n");
+        return 1;
+    }
+    const double frozenFinalCurveSpeedup = frozenFinalCurveUpdateMs > 0.0
+        ? repeatedFinalCurveUpdateMs / frozenFinalCurveUpdateMs : 0.0;
+    std::printf(
+        "Final-curve oscillator frequency/stereo update microbenchmark (4 registers, 12000 blocks each)\n"
+        "  repeated update: %.3f ms\n"
+        "  frozen bank:    %.3f ms\n"
+        "  average oscillators: %d\n"
+        "  speedup: %.3fx\n",
+        repeatedFinalCurveUpdateMs, frozenFinalCurveUpdateMs,
+        averageFinalCurveOscillators, frozenFinalCurveSpeedup);
+
     const double uncachedFrequencyMs = runFrequencyUpdateBenchmark(false);
     const double cachedFrequencyMs = runFrequencyUpdateBenchmark(true);
     const double frequencySpeedup = cachedFrequencyMs > 0.0
@@ -1009,6 +1145,7 @@ int main() {
            std::isfinite(repeatedSympatheticLookupMs) &&
            std::isfinite(sharedSympatheticLookupMs) &&
            std::isfinite(uncachedFrequencyMs) && std::isfinite(cachedFrequencyMs) &&
+           repeatedFinalCurveUpdateMs > 0.0 && frozenFinalCurveUpdateMs > 0.0 &&
            std::isfinite(independentCurveMs) && std::isfinite(sharedCurveMs) &&
            std::isfinite(fullFrequencyBankMs) && std::isfinite(activeFrequencyBankMs) &&
            std::isfinite(independentNoteStartMs) && std::isfinite(sharedNoteStartMs) &&
