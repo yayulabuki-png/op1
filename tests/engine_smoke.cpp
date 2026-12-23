@@ -53,6 +53,33 @@ int main() {
         }
     }
     const auto dynamicNote = PianoModel::lookup(60, 96);
+    // The batched partial lookup must match the scalar curve helper at the
+    // endpoints, every knot, and the midpoint of every segment.
+    float batchedRatios[PianoModel::partials()] {};
+    float batchedStereo[PianoModel::partials()] {};
+    const auto checkBatchedCurves = [&](float seconds) {
+        PianoModel::partialRatioAndStereo(
+            dynamicNote, seconds, batchedRatios, batchedStereo);
+        for (int h = 0; h < PianoModel::partials(); ++h) {
+            check(std::fabs(batchedRatios[h] -
+                            PianoModel::partialRatio(dynamicNote, h, seconds)) <= 1e-7f,
+                  "batched partial ratio matches independent curve interpolation");
+            check(std::fabs(batchedStereo[h] -
+                            PianoModel::partialStereo(dynamicNote, h, seconds)) <= 1e-7f,
+                  "batched partial stereo matches independent curve interpolation");
+        }
+    };
+    checkBatchedCurves(pianodata::kPartialTimes[0] - 1.f);
+    for (int point = 0; point < PianoModel::partialPoints(); ++point) {
+        checkBatchedCurves(pianodata::kPartialTimes[point]);
+        if (point + 1 < PianoModel::partialPoints()) {
+            const float midpoint = 0.5f *
+                (pianodata::kPartialTimes[point] +
+                 pianodata::kPartialTimes[point + 1]);
+            checkBatchedCurves(midpoint);
+        }
+    }
+    checkBatchedCurves(pianodata::kPartialTimes[PianoModel::partialPoints() - 1] + 1.f);
     float previousEnvelope = -1.f;
     bool envelopeChanges = false;
     for (int point = 0; point < PianoModel::envelopePoints(); ++point) {
