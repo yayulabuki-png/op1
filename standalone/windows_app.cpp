@@ -424,7 +424,7 @@ private:
 
             case WM_TIMER:
                 if (audioError.load() != MMSYSERR_NOERROR)
-                    setStatus(L"Audio output stopped. Choose a different output or sample rate above.");
+                    setStatus(L"Audio output stopped. Choose another output or supported rate above.");
                 return 0;
 
             case WM_GETMINMAXINFO: {
@@ -698,7 +698,7 @@ private:
     void loadAudioSettings() {
         const DWORD required = GetEnvironmentVariableW(L"APPDATA", nullptr, 0);
         if (required > 1) {
-            std::vector<wchar_t> appData(static_cast<size_t>(required), L'\\0');
+            std::vector<wchar_t> appData(static_cast<size_t>(required), L'\0');
             const DWORD written = GetEnvironmentVariableW(
                 L"APPDATA", appData.data(), required);
             if (written > 0 && written < required) {
