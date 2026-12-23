@@ -233,6 +233,14 @@ jobs:
             throw 'Failed to create source archive.'
           }
 
+          $checksumFile = "Fmvst-Piano-$tag-SHA256SUMS.txt"
+          $checksumLines = @()
+          foreach ($asset in @($archive, $vst3, $standalone)) {
+            $hash = (Get-FileHash -LiteralPath $asset -Algorithm SHA256).Hash.ToLowerInvariant()
+            $checksumLines += "$hash  $(Split-Path -Leaf $asset)"
+          }
+          $checksumLines | Set-Content -LiteralPath $checksumFile -Encoding ascii
+
           if ($env:PUBLISH_RELEASE -ne 'true') {
             Write-Host "Release dry run passed for $tag. Set publish_release=true only after the project license and redistribution rights are verified."
             exit 0
@@ -250,7 +258,7 @@ jobs:
             }
           }
 
-          gh release upload $tag $archive $vst3 $standalone --clobber
+          gh release upload $tag $archive $vst3 $standalone $checksumFile --clobber
           if ($LASTEXITCODE -ne 0) {
             throw 'Failed to upload source and Windows binary release assets.'
           }
