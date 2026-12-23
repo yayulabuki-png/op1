@@ -17,6 +17,7 @@
 #include <cstdint>
 #include <memory>
 #include <iterator>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -28,9 +29,13 @@ constexpr wchar_t kWindowClass[] = L"FmvstPianoStandaloneWindow";
 constexpr wchar_t kWindowTitle[] = L"Fmvst Piano";
 
 
-constexpr int kAudioRate = 48000;
-constexpr int kAudioFrames = 512;
+constexpr int kDefaultAudioRate = 48000;
+constexpr int kDefaultAudioFrames = 512;
+constexpr int kMaximumAudioFrames = 2048;
 constexpr int kAudioBufferCount = 3;
+constexpr int kAudioDeviceComboId = 2103;
+constexpr int kSampleRateComboId = 2104;
+constexpr int kBufferSizeComboId = 2105;
 constexpr int kVoiceCount = 64;
 
 enum ParameterId {
@@ -264,14 +269,14 @@ private:
     PianoTone tone {};
     Sympathetic strings;
     Reverb reverb;
-    double rate = kAudioRate;
+    double rate = kDefaultAudioRate;
     uint64_t voiceStamp = 0;
     float outputGain = 0.80f;
 };
 
 struct AudioBuffer {
     WAVEHDR header {};
-    std::array<short, kAudioFrames * 2> samples {};
+    std::array<short, kMaximumAudioFrames * 2> samples {};
 };
 
 struct Slider {
@@ -315,7 +320,7 @@ public:
 
         hwnd = CreateWindowExW(
             0, kWindowClass, kWindowTitle, WS_OVERLAPPEDWINDOW,
-            CW_USEDEFAULT, CW_USEDEFAULT, 1160, 740,
+            CW_USEDEFAULT, CW_USEDEFAULT, 1160, 780,
             nullptr, nullptr, instance, this);
         if (hwnd == nullptr)
             return 2;
@@ -350,7 +355,8 @@ private:
         switch (message) {
             case WM_CREATE:
                 initializeUi();
-                renderer->prepare(kAudioRate);
+                refreshAudioDevices();
+                renderer->prepare(currentAudioRate);
                 startAudio();
                 refreshMidiDevices();
                 SetTimer(hwnd, 1, 250, nullptr);
@@ -402,8 +408,8 @@ private:
 
             case WM_GETMINMAXINFO: {
                 auto* info = reinterpret_cast<MINMAXINFO*>(lParam);
-                info->ptMinTrackSize.x = 980;
-                info->ptMinTrackSize.y = 730;
+                info->ptMinTrackSize.x = 1080;
+                info->ptMinTrackSize.y = 760;
                 return 0;
             }
 
@@ -441,16 +447,31 @@ private:
             return child;
         };
 
-        makeChild(0, L"STATIC", L"MIDI INPUT", SS_LEFT, 24, 28, 105, 24, 2100);
+        makeChild(0, L"STATIC", L"MIDI INPUT", SS_LEFT, 24, 28, 94, 24, 2100);
         midiCombo = makeChild(0, WC_COMBOBOXW, L"",
             CBS_DROPDOWNLIST | CBS_HASSTRINGS | WS_VSCROLL,
-            130, 22, 330, 220, 2101);
+            124, 22, 320, 220, 2101);
         statusLabel = makeChild(0, L"STATIC", L"Starting audio output...",
-            SS_LEFT, 485, 27, 590, 24, 2102);
+            SS_LEFT, 470, 27, 630, 24, 2102);
+
+        makeChild(0, L"STATIC", L"AUDIO OUTPUT", SS_LEFT, 24, 64, 94, 24, 2106);
+        audioDeviceCombo = makeChild(0, WC_COMBOBOXW, L"",
+            CBS_DROPDOWNLIST | CBS_HASSTRINGS | WS_VSCROLL,
+            124, 58, 300, 220, kAudioDeviceComboId);
+        makeChild(0, L"STATIC", L"RATE", SS_LEFT, 442, 64, 62, 24, 2107);
+        sampleRateCombo = makeChild(0, WC_COMBOBOXW, L"",
+            CBS_DROPDOWNLIST | CBS_HASSTRINGS | WS_VSCROLL,
+            510, 58, 105, 180, kSampleRateComboId);
+        makeChild(0, L"STATIC", L"BLOCK SIZE", SS_LEFT, 630, 64, 84, 24, 2108);
+        bufferSizeCombo = makeChild(0, WC_COMBOBOXW, L"",
+            CBS_DROPDOWNLIST | CBS_HASSTRINGS | WS_VSCROLL,
+            720, 58, 112, 180, kBufferSizeComboId);
+        audioInfoLabel = makeChild(0, L"STATIC", L"",
+            SS_LEFT, 850, 64, 250, 24, 2109);
 
         for (size_t i = 0; i < sliderData.size(); ++i) {
             Slider& slider = sliderData[i];
-            const int y = 190 + static_cast<int>(i) * 53;
+            const int y = 225 + static_cast<int>(i) * 53;
             slider.valueLabel = makeChild(0, L"STATIC", L"",
                 SS_RIGHT, 1000, y, 70, 22, slider.controlId + 100);
             makeChild(0, L"STATIC", slider.title, SS_LEFT, 690, y, 285, 22,
@@ -468,18 +489,18 @@ private:
         }
 
         makeChild(0, L"STATIC", L"Sustain depth", SS_LEFT,
-            690, 463, 150, 22, 2204);
+            690, 498, 150, 22, 2204);
         sustainValueLabel = makeChild(0, L"STATIC", L"0%",
-            SS_RIGHT, 890, 463, 50, 22, 2205);
+            SS_RIGHT, 890, 498, 50, 22, 2205);
         sustainTrack = makeChild(0, TRACKBAR_CLASSW, L"",
             TBS_HORZ | TBS_NOTICKS | WS_TABSTOP,
-            690, 484, 195, 28, 2201);
+            690, 519, 195, 28, 2201);
         SendMessageW(sustainTrack, TBM_SETRANGE, TRUE, MAKELONG(0, 100));
         SendMessageW(sustainTrack, TBM_SETPOS, TRUE, 0);
         SendMessageW(sustainTrack, TBM_SETLINESIZE, 0, 1);
         SendMessageW(sustainTrack, TBM_SETPAGESIZE, 0, 10);
         softCheck = makeChild(0, L"BUTTON", L"Soft pedal",
-            BS_AUTOCHECKBOX | WS_TABSTOP, 955, 466, 130, 28, 2202);
+            BS_AUTOCHECKBOX | WS_TABSTOP, 955, 501, 130, 28, 2202);
 
         SetFocus(hwnd);
     }
@@ -534,6 +555,12 @@ private:
     void handleCommand(int id, int notification) {
         if (id == 2101 && notification == CBN_SELCHANGE) {
             changeMidiDevice();
+        } else if (id == kAudioDeviceComboId && notification == CBN_SELCHANGE) {
+            changeAudioDevice();
+        } else if (id == kSampleRateComboId && notification == CBN_SELCHANGE) {
+            changeSampleRate();
+        } else if (id == kBufferSizeComboId && notification == CBN_SELCHANGE) {
+            changeBufferSize();
         } else if (id == 2202 && notification == BN_CLICKED) {
             const bool down = SendMessageW(softCheck, BM_GETCHECK, 0, 0) == BST_CHECKED;
             commands.push({kControlChange, 0, 67, down ? 127 : 0, 0.0f});
@@ -629,17 +656,182 @@ private:
         }
     }
 
-    void startAudio() {
+    bool isAudioFormatSupported(int sampleRate) const {
         WAVEFORMATEX format {};
         format.wFormatTag = WAVE_FORMAT_PCM;
         format.nChannels = 2;
-        format.nSamplesPerSec = kAudioRate;
+        format.nSamplesPerSec = static_cast<DWORD>(sampleRate);
         format.wBitsPerSample = 16;
         format.nBlockAlign = 4;
-        format.nAvgBytesPerSec = kAudioRate * format.nBlockAlign;
+        format.nAvgBytesPerSec = static_cast<DWORD>(sampleRate * format.nBlockAlign);
+        format.cbSize = 0;
+        return waveOutOpen(nullptr, audioDeviceId, &format, 0, 0, WAVE_FORMAT_QUERY)
+            == MMSYSERR_NOERROR;
+    }
+
+    void refreshAudioDevices() {
+        SendMessageW(audioDeviceCombo, CB_RESETCONTENT, 0, 0);
+        audioDeviceIds.clear();
+        audioDeviceNames.clear();
+
+        const auto addDevice = [this](UINT id, const std::wstring& name) {
+            const LRESULT item = SendMessageW(audioDeviceCombo, CB_ADDSTRING, 0,
+                                              reinterpret_cast<LPARAM>(name.c_str()));
+            if (item == CB_ERR || item == CB_ERRSPACE)
+                return;
+            SendMessageW(audioDeviceCombo, CB_SETITEMDATA,
+                         static_cast<WPARAM>(item), static_cast<LPARAM>(id));
+            audioDeviceIds.push_back(id);
+            audioDeviceNames.push_back(name);
+        };
+
+        addDevice(WAVE_MAPPER, L"Windows default output");
+        const UINT count = waveOutGetNumDevs();
+        for (UINT i = 0; i < count; ++i) {
+            WAVEOUTCAPSW caps {};
+            if (waveOutGetDevCapsW(static_cast<UINT_PTR>(i), &caps, sizeof(caps))
+                == MMSYSERR_NOERROR)
+                addDevice(i, caps.szPname);
+        }
+
+        SendMessageW(audioDeviceCombo, CB_SETCURSEL, 0, 0);
+        audioDeviceId = WAVE_MAPPER;
+        selectedAudioDeviceName = L"Windows default output";
+        refreshSampleRates();
+        refreshBufferSizes();
+        updateAudioInfo();
+    }
+
+    void refreshSampleRates() {
+        SendMessageW(sampleRateCombo, CB_RESETCONTENT, 0, 0);
+        const std::array<int, 3> rates = {44100, 48000, 96000};
+        std::vector<int> supportedRates;
+        for (const int rate : rates) {
+            if (!isAudioFormatSupported(rate))
+                continue;
+            wchar_t label[32] {};
+            swprintf_s(label, L"%d Hz", rate);
+            const LRESULT item = SendMessageW(sampleRateCombo, CB_ADDSTRING, 0,
+                                              reinterpret_cast<LPARAM>(label));
+            if (item == CB_ERR || item == CB_ERRSPACE)
+                continue;
+            SendMessageW(sampleRateCombo, CB_SETITEMDATA,
+                         static_cast<WPARAM>(item), static_cast<LPARAM>(rate));
+            supportedRates.push_back(rate);
+        }
+
+        if (supportedRates.empty()) {
+            currentAudioRate = kDefaultAudioRate;
+            SendMessageW(sampleRateCombo, CB_SETCURSEL, static_cast<WPARAM>(-1), 0);
+            return;
+        }
+
+        const auto preferred = std::find(supportedRates.begin(), supportedRates.end(),
+                                         currentAudioRate);
+        currentAudioRate = preferred != supportedRates.end()
+                               ? *preferred
+                               : (std::find(supportedRates.begin(), supportedRates.end(),
+                                            kDefaultAudioRate) != supportedRates.end()
+                                      ? kDefaultAudioRate : supportedRates.front());
+        for (LRESULT i = 0; i < static_cast<LRESULT>(supportedRates.size()); ++i) {
+            const int rate = static_cast<int>(SendMessageW(
+                sampleRateCombo, CB_GETITEMDATA, static_cast<WPARAM>(i), 0));
+            if (rate == currentAudioRate) {
+                SendMessageW(sampleRateCombo, CB_SETCURSEL, static_cast<WPARAM>(i), 0);
+                break;
+            }
+        }
+    }
+
+    void refreshBufferSizes() {
+        SendMessageW(bufferSizeCombo, CB_RESETCONTENT, 0, 0);
+        const std::array<int, 5> sizes = {128, 256, 512, 1024, 2048};
+        for (const int frames : sizes) {
+            wchar_t label[32] {};
+            swprintf_s(label, L"%d samples", frames);
+            const LRESULT item = SendMessageW(bufferSizeCombo, CB_ADDSTRING, 0,
+                                              reinterpret_cast<LPARAM>(label));
+            if (item == CB_ERR || item == CB_ERRSPACE)
+                continue;
+            SendMessageW(bufferSizeCombo, CB_SETITEMDATA,
+                         static_cast<WPARAM>(item), static_cast<LPARAM>(frames));
+            if (frames == currentAudioFrames)
+                SendMessageW(bufferSizeCombo, CB_SETCURSEL,
+                             static_cast<WPARAM>(item), 0);
+        }
+    }
+
+    void updateAudioInfo() {
+        if (audioInfoLabel == nullptr)
+            return;
+        wchar_t info[128] {};
+        const double blockMs = currentAudioRate > 0
+                                   ? 1000.0 * currentAudioFrames / currentAudioRate : 0.0;
+        swprintf_s(info, L"%d frames  |  %.2f ms / block",
+                   currentAudioFrames, blockMs);
+        SetWindowTextW(audioInfoLabel, info);
+    }
+
+    void changeAudioDevice() {
+        const LRESULT selection = SendMessageW(audioDeviceCombo, CB_GETCURSEL, 0, 0);
+        if (selection == CB_ERR)
+            return;
+        audioDeviceId = static_cast<UINT>(SendMessageW(
+            audioDeviceCombo, CB_GETITEMDATA, static_cast<WPARAM>(selection), 0));
+        selectedAudioDeviceName = selection >= 0 &&
+            static_cast<size_t>(selection) < audioDeviceNames.size()
+                ? audioDeviceNames[static_cast<size_t>(selection)]
+                : L"Selected output";
+        refreshSampleRates();
+        restartAudio();
+    }
+
+    void changeSampleRate() {
+        const LRESULT selection = SendMessageW(sampleRateCombo, CB_GETCURSEL, 0, 0);
+        if (selection == CB_ERR)
+            return;
+        const int rate = static_cast<int>(SendMessageW(
+            sampleRateCombo, CB_GETITEMDATA, static_cast<WPARAM>(selection), 0));
+        if (rate <= 0 || rate == currentAudioRate)
+            return;
+        currentAudioRate = rate;
+        restartAudio();
+    }
+
+    void changeBufferSize() {
+        const LRESULT selection = SendMessageW(bufferSizeCombo, CB_GETCURSEL, 0, 0);
+        if (selection == CB_ERR)
+            return;
+        const int frames = static_cast<int>(SendMessageW(
+            bufferSizeCombo, CB_GETITEMDATA, static_cast<WPARAM>(selection), 0));
+        if (frames <= 0 || frames > kMaximumAudioFrames || frames == currentAudioFrames)
+            return;
+        currentAudioFrames = frames;
+        restartAudio();
+    }
+
+    void restartAudio() {
+        releaseAllNotes();
+        stopAudio();
+        renderer->prepare(currentAudioRate);
+        updateAudioInfo();
+        startAudio();
+        if (hwnd != nullptr)
+            InvalidateRect(hwnd, nullptr, FALSE);
+    }
+
+    void startAudio() {
+        audioError.store(MMSYSERR_NOERROR);
+        WAVEFORMATEX format {};
+        format.wFormatTag = WAVE_FORMAT_PCM;
+        format.nChannels = 2;
+        format.nSamplesPerSec = static_cast<DWORD>(currentAudioRate);
+        format.wBitsPerSample = 16;
+        format.nBlockAlign = 4;
+        format.nAvgBytesPerSec = static_cast<DWORD>(currentAudioRate * format.nBlockAlign);
         format.cbSize = 0;
 
-        const MMRESULT openResult = waveOutOpen(&waveOut, WAVE_MAPPER, &format,
+        const MMRESULT openResult = waveOutOpen(&waveOut, audioDeviceId, &format,
             reinterpret_cast<DWORD_PTR>(waveOutCallback),
             reinterpret_cast<DWORD_PTR>(this), CALLBACK_FUNCTION);
         if (openResult != MMSYSERR_NOERROR) {
@@ -652,7 +844,8 @@ private:
         for (auto& buffer : audioBuffers) {
             buffer.header = {};
             buffer.header.lpData = reinterpret_cast<LPSTR>(buffer.samples.data());
-            buffer.header.dwBufferLength = static_cast<DWORD>(sizeof(buffer.samples));
+            buffer.header.dwBufferLength = static_cast<DWORD>(
+                currentAudioFrames * format.nBlockAlign);
             const MMRESULT prepareResult = waveOutPrepareHeader(
                 waveOut, &buffer.header, sizeof(buffer.header));
             if (prepareResult != MMSYSERR_NOERROR) {
@@ -667,8 +860,13 @@ private:
         audioRunning.store(true);
         for (auto& buffer : audioBuffers)
             submitBuffer(buffer);
-        if (audioError.load() == MMSYSERR_NOERROR)
-            setStatus(L"Audio ready  |  Windows waveOut 48 kHz stereo");
+        if (audioError.load() == MMSYSERR_NOERROR) {
+            wchar_t status[256] {};
+            swprintf_s(status, L"Audio ready  |  %ls  |  %d Hz",
+                       selectedAudioDeviceName.c_str(), currentAudioRate);
+            setStatus(status);
+        }
+        updateAudioInfo();
     }
 
     static void CALLBACK waveOutCallback(HWAVEOUT, UINT message, DWORD_PTR instance,
@@ -692,9 +890,10 @@ private:
     }
 
     void submitBuffer(AudioBuffer& buffer) {
+        std::lock_guard<std::mutex> lock(audioLifecycleMutex);
         if (!audioRunning.load() || waveOut == nullptr)
             return;
-        renderer->renderPcm16(buffer.samples.data(), kAudioFrames);
+        renderer->renderPcm16(buffer.samples.data(), currentAudioFrames);
         const MMRESULT result = waveOutWrite(waveOut, &buffer.header, sizeof(buffer.header));
         if (result != MMSYSERR_NOERROR)
             audioError.store(result);
@@ -702,6 +901,9 @@ private:
 
     void stopAudio() {
         audioRunning.store(false);
+        {
+            std::lock_guard<std::mutex> lock(audioLifecycleMutex);
+        }
         if (waveOut != nullptr) {
             waveOutReset(waveOut);
             for (int i = 0; i < preparedBufferCount; ++i)
@@ -726,7 +928,7 @@ private:
         SetBkMode(dc, TRANSPARENT);
         SetTextColor(dc, RGB(238, 241, 245));
 
-        RECT heading {24, 78, 640, 116};
+        RECT heading {24, 102, 640, 140};
         HFONT large = CreateFontW(30, 0, 0, 0, FW_BOLD, FALSE, FALSE, FALSE,
                                   DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
                                   CLEARTYPE_QUALITY, DEFAULT_PITCH, L"Segoe UI");
@@ -736,10 +938,12 @@ private:
         DeleteObject(large);
 
         SetTextColor(dc, RGB(165, 176, 190));
-        RECT tagline {24, 113, 635, 151};
-        DrawTextW(dc, L"Measured piano engine  |  88-key range  |  48 kHz stereo",
-                  -1, &tagline, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
-        RECT instructions {24, 145, 640, 178};
+        RECT tagline {24, 140, 635, 174};
+        wchar_t taglineText[128] {};
+        swprintf_s(taglineText, L"Measured piano engine  |  88-key range  |  %d Hz stereo",
+                   currentAudioRate);
+        DrawTextW(dc, taglineText, -1, &tagline, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+        RECT instructions {24, 174, 640, 207};
         DrawTextW(dc, L"Click keys or use MIDI / computer keyboard. Space = full sustain.",
                   -1, &instructions, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
 
@@ -981,12 +1185,23 @@ private:
     HWND hwnd = nullptr;
     HWND midiCombo = nullptr;
     HWND statusLabel = nullptr;
+    HWND audioDeviceCombo = nullptr;
+    HWND sampleRateCombo = nullptr;
+    HWND bufferSizeCombo = nullptr;
+    HWND audioInfoLabel = nullptr;
     HWND sustainTrack = nullptr;
     HWND sustainValueLabel = nullptr;
     HWND softCheck = nullptr;
     HMIDIIN midiInput = nullptr;
     HWAVEOUT waveOut = nullptr;
     std::array<AudioBuffer, kAudioBufferCount> audioBuffers {};
+    std::vector<UINT> audioDeviceIds;
+    std::vector<std::wstring> audioDeviceNames;
+    std::wstring selectedAudioDeviceName {L"Windows default output"};
+    UINT audioDeviceId = WAVE_MAPPER;
+    int currentAudioRate = kDefaultAudioRate;
+    int currentAudioFrames = kDefaultAudioFrames;
+    std::mutex audioLifecycleMutex;
     std::array<Slider, 5> sliderData {};
     std::vector<UINT> midiDeviceIds;
     std::array<bool, 128> computerHeldNotes {};
