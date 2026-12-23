@@ -1,4 +1,5 @@
 #include "src/dsp/SimdKernels.h"
+#include "src/engine/DataInterface.h"
 
 #include <algorithm>
 #include <chrono>
@@ -119,6 +120,38 @@ double runFrequencyUpdateBenchmark(bool cached) {
     return std::chrono::duration<double, std::milli>(stop - start).count();
 }
 
+
+double runPartialCurveLookupBenchmark(bool sharedSegment) {
+    constexpr int partials = fmvst::PianoModel::partials();
+    constexpr int points = fmvst::PianoModel::partialPoints();
+    constexpr int blocks = 12000;
+    const auto data = fmvst::PianoModel::lookup(60, 96);
+    float ratios[partials] {};
+    float stereo[partials] {};
+    double checksum = 0.0;
+    const float first = pianodata::kPartialTimes[0];
+    const float last = pianodata::kPartialTimes[points - 1];
+    const auto start = std::chrono::steady_clock::now();
+    for (int block = 0; block < blocks; ++block) {
+        const float phase = float(block % 4096) / 4095.f;
+        const float seconds = first + (last - first) * phase;
+        if (sharedSegment) {
+            fmvst::PianoModel::partialRatioAndStereo(
+                data, seconds, ratios, stereo);
+        } else {
+            for (int h = 0; h < partials; ++h) {
+                ratios[h] = fmvst::PianoModel::partialRatio(data, h, seconds);
+                stereo[h] = fmvst::PianoModel::partialStereo(data, h, seconds);
+            }
+        }
+        for (int h = 0; h < partials; ++h)
+            checksum += double(ratios[h]) * 0.75 + double(stereo[h]) * 0.25;
+    }
+    const auto stop = std::chrono::steady_clock::now();
+    checksumSink += checksum;
+    return std::chrono::duration<double, std::milli>(stop - start).count();
+}
+
 }
 
 int main() {
@@ -212,7 +245,19 @@ int main() {
         "  speedup: %.3fx\n",
         uncachedFrequencyMs, cachedFrequencyMs, frequencySpeedup);
 
+    const double independentCurveMs = runPartialCurveLookupBenchmark(false);
+    const double sharedCurveMs = runPartialCurveLookupBenchmark(true);
+    const double curveSpeedup = sharedCurveMs > 0.0
+        ? independentCurveMs / sharedCurveMs : 0.0;
+    std::printf(
+        "Partial ratio/stereo curve lookup microbenchmark (128 partials, 12000 blocks)\\n"
+        "  independent search: %.3f ms\\n"
+        "  shared segment:     %.3f ms\\n"
+        "  speedup: %.3fx\\n",
+        independentCurveMs, sharedCurveMs, curveSpeedup);
+
     return std::isfinite(scalarMs) && std::isfinite(selectedMs) &&
            std::isfinite(scalarEnvelopeMs) && std::isfinite(selectedEnvelopeMs) &&
-           std::isfinite(uncachedFrequencyMs) && std::isfinite(cachedFrequencyMs) ? 0 : 1;
+           std::isfinite(uncachedFrequencyMs) && std::isfinite(cachedFrequencyMs) &&
+           std::isfinite(independentCurveMs) && std::isfinite(sharedCurveMs) ? 0 : 1;
 }
