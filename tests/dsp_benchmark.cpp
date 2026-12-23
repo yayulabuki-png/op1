@@ -869,14 +869,18 @@ int main() {
         runPartialEnvelopePrefixBenchmark(false, ignoredAveragePrefix);
     const double activePartialEnvelopeMs =
         runPartialEnvelopePrefixBenchmark(true, averageActivePrefix);
+    if (fullPartialEnvelopeMs <= 0.0 || activePartialEnvelopeMs <= 0.0) {
+        std::fprintf(stderr, "Active-prefix partial-envelope parity check failed.\\n");
+        return 1;
+    }
     const double activePartialEnvelopeSpeedup = activePartialEnvelopeMs > 0.0
         ? fullPartialEnvelopeMs / activePartialEnvelopeMs : 0.0;
     std::printf(
-        "Active-prefix partial-envelope microbenchmark (4 registers, 1200 blocks each)\\n"
-        "  full 128 partials: %.3f ms\\n"
-        "  active prefix:     %.3f ms\\n"
-        "  average prefix:    %d / 128 partials\\n"
-        "  speedup: %.3fx\\n",
+        "Active-prefix partial-envelope microbenchmark (4 registers, 1200 blocks each)\n"
+        "  full 128 partials: %.3f ms\n"
+        "  active prefix:     %.3f ms\n"
+        "  average prefix:    %d / 128 partials\n"
+        "  speedup: %.3fx\n",
         fullPartialEnvelopeMs, activePartialEnvelopeMs,
         averageActivePrefix, activePartialEnvelopeSpeedup);
 
