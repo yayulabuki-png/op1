@@ -163,6 +163,7 @@ if(BUILD_TESTING)
     "${CMAKE_CURRENT_SOURCE_DIR}"
     "${FMVST_GENERATED_DATA_DIR}"
   )
+  target_compile_definitions(piano_engine_tests PRIVATE FMVST_ENABLE_TEST_HOOKS=1)
   target_link_libraries(piano_engine_tests PRIVATE fmvst_simd)
   add_test(NAME piano_engine_smoke COMMAND piano_engine_tests)
 
@@ -195,6 +196,7 @@ if(BUILD_TESTING)
     "${CMAKE_CURRENT_SOURCE_DIR}"
     "${FMVST_GENERATED_DATA_DIR}"
   )
+  target_compile_definitions(piano_engine_fallback_tests PRIVATE FMVST_ENABLE_TEST_HOOKS=1)
   target_link_libraries(piano_engine_fallback_tests PRIVATE fmvst_simd_fallback)
   add_test(NAME piano_engine_fallback COMMAND piano_engine_fallback_tests)
 endif()
