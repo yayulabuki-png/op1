@@ -1213,12 +1213,23 @@ private:
                     if (accepted)
                         addSize(value);
                 }
-                // Preserve the exact driver-reported endpoints and preferred
-                // value even when they are not one of the common menu sizes.
-                if (granularity >= -1) {
-                    addSize(minimum);
-                    addSize(preferred);
-                    addSize(maximum);
+                // Preserve exact driver values only when they satisfy the
+                // driver's reported granularity rules.
+                const auto isLegalDriverSize = [=](long value) {
+                    if (value < minimum || value > maximum ||
+                        value < 32 || value > kMaximumPortAudioFrames)
+                        return false;
+                    if (granularity == -1)
+                        return (value & (value - 1)) == 0;
+                    if (granularity > 0)
+                        return ((value - minimum) % granularity) == 0;
+                    if (granularity == 0)
+                        return value == minimum || value == preferred || value == maximum;
+                    return false;
+                };
+                for (const long required : {minimum, preferred, maximum}) {
+                    if (isLegalDriverSize(required))
+                        addSize(required);
                 }
             }
 #endif
@@ -1235,7 +1246,10 @@ private:
 
         for (const int frames : sizes) {
             wchar_t label[40] {};
-            swprintf_s(label, L"%d samples", frames);
+            if (frames == 0 && asioDriver)
+                swprintf_s(label, L"Driver default");
+            else
+                swprintf_s(label, L"%d samples", frames);
             const LRESULT item = SendMessageW(bufferSizeCombo, CB_ADDSTRING, 0,
                                               reinterpret_cast<LPARAM>(label));
             if (item == CB_ERR || item == CB_ERRSPACE)
@@ -1257,14 +1271,6 @@ private:
             }
         }
         EnableWindow(bufferSizeCombo, TRUE);
-        if (asioDriver && currentAudioFrames == 0) {
-            // 0 is PortAudio's paFramesPerBufferUnspecified: the driver owns
-            // the actual hardware block size when it cannot enumerate choices.
-            wchar_t label[64] {};
-            swprintf_s(label, L"Driver default");
-            SendMessageW(bufferSizeCombo, CB_SETITEMDATA, 0, 0);
-            SetWindowTextW(bufferSizeCombo, label);
-        }
     }
 
     void updateAudioInfo() {
@@ -1627,10 +1633,12 @@ private:
             audioWorker.join();
 
         if (paStream != nullptr) {
-            if (Pa_IsStreamActive(paStream) == 1)
+            const PaError active = Pa_IsStreamActive(paStream);
+            if (active == 1)
                 Pa_StopStream(paStream);
-            else
+            else if (active < 0)
                 Pa_AbortStream(paStream);
+            // A stream that is already stopped can be closed directly.
             Pa_CloseStream(paStream);
             paStream = nullptr;
         }
@@ -2116,6 +2124,21 @@ public:
     }
 
     static bool runSelfTest() {
+        // Overflow recovery must discard ambiguous queued note events. This
+        // specifically guards against a lost Note Off leaving voices held.
+        CommandQueue overflowQueue;
+        for (int i = 0; i < 2048; ++i)
+            overflowQueue.push({kNoteOn, 0, 60, 100, 0.0f});
+        if (!overflowQueue.consumeOverflow())
+            return false;
+        Command overflowCommand;
+        if (overflowQueue.pop(overflowCommand))
+            return false;
+        overflowQueue.push({kNoteOn, 0, 60, 100, 0.0f});
+        if (!overflowQueue.pop(overflowCommand) ||
+            overflowCommand.type != kNoteOn || overflowCommand.data1 != 60)
+            return false;
+
         const std::array<int, 3> sampleRates = {44100, 48000, 96000};
         for (const int sampleRate : sampleRates) {
             CommandQueue queue;
