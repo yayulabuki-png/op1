@@ -32,7 +32,7 @@ index 0000000..0000000 100644
  
      // Assume default failure due to some reason
      (*pa_error) = paInvalidDevice;
-@@ -3420,6 +3421,61 @@ static HRESULT CreateAudioClient(const PaDeviceInfo *baseDeviceInfo, PaWasapiStr
+@@ -3420,6 +3421,62 @@ static HRESULT CreateAudioClient(const PaDeviceInfo *baseDeviceInfo, PaWasapiStr
          }
      }
  
@@ -95,7 +95,7 @@ index 0000000..0000000 100644
      // Calculate host buffer size
      if ((pSub->shareMode != AUDCLNT_SHAREMODE_EXCLUSIVE) &&
          (!pSub->streamFlags || ((pSub->streamFlags & AUDCLNT_STREAMFLAGS_EVENTCALLBACK) == 0)))
-@@ -3638,7 +3689,8 @@ static HRESULT CreateAudioClient(const PaDeviceInfo *baseDeviceInfo, PaWasapiStr
+@@ -3666,7 +3723,8 @@ static HRESULT CreateAudioClient(const PaDeviceInfo *baseDeviceInfo, PaWasapiStr
              &pSub->wavexu.ext.Format,
              NULL);
      }
