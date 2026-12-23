@@ -176,14 +176,26 @@ jobs:
           retention-days: 7
 
   release:
-    name: Package Windows source release
+    name: Publish Windows release
     needs: [windows]
     if: github.event_name == 'workflow_dispatch'
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
 
-      - name: Create release if RELEASE.md is present
+      - name: Download VST3 package
+        uses: actions/download-artifact@v4
+        with:
+          name: fmvst-piano-windows-vst3
+          path: release-assets/vst3
+
+      - name: Download standalone package
+        uses: actions/download-artifact@v4
+        with:
+          name: fmvst-piano-standalone-windows
+          path: release-assets/standalone
+
+      - name: Create or update GitHub release
         shell: pwsh
         env:
           GH_TOKEN: \${{ github.token }}
@@ -195,23 +207,35 @@ jobs:
 
           $tag = (Get-Content 'RELEASE.md' -TotalCount 1).Trim() -replace '^[#\s]+', ''
           if ([string]::IsNullOrWhiteSpace($tag)) {
-            Write-Host 'Empty release tag - skipping release.'
-            exit 0
-          }
-
-          gh release view $tag *> $null
-          if ($LASTEXITCODE -eq 0) {
-            Write-Host "Release $tag already exists."
-            exit 0
+            throw 'RELEASE.md must start with a non-empty release tag.'
           }
 
           $archive = "Fmvst-Piano-$tag-source.zip"
+          $vst3 = 'release-assets/vst3/Fmvst-Piano-Windows-x64-VST3.zip'
+          $standalone = 'release-assets/standalone/Fmvst-Piano-Standalone-Windows-x64.zip'
+          foreach ($asset in @($archive, $vst3, $standalone)) {
+            if ($asset -eq $archive) {
+              continue
+            }
+            if (!(Test-Path -LiteralPath $asset)) {
+              throw "Required release asset is missing: $asset"
+            }
+          }
+
           git archive --format=zip --output=$archive HEAD
           if ($LASTEXITCODE -ne 0) {
             throw 'Failed to create source archive.'
           }
 
-          gh release create $tag --title "Fmvst-Piano $tag" --notes-file RELEASE.md $archive
+          gh release view $tag *> $null
           if ($LASTEXITCODE -ne 0) {
-            throw 'Failed to publish GitHub release.'
+            gh release create $tag --title "Fmvst-Piano $tag" --notes-file RELEASE.md
+            if ($LASTEXITCODE -ne 0) {
+              throw 'Failed to create GitHub release.'
+            }
+          }
+
+          gh release upload $tag $archive $vst3 $standalone --clobber
+          if ($LASTEXITCODE -ne 0) {
+            throw 'Failed to upload source and Windows binary release assets.'
           }
