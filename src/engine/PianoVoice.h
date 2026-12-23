@@ -72,6 +72,7 @@ public:
         sustainAmount = 0.f;
         t = 0;
         count = 0;
+        activePartialCount = 0;
         blocks = 0;
         fade = 1.f;
         rng = (uint32_t(stamp) * 2654435761u) | 1u;
@@ -158,8 +159,11 @@ public:
             const float unisonLevel = std::clamp(naturalUnison + 0.16f * softAmt, 0.f, 0.95f);
             const float normalizer = 1.f / std::sqrt(1.f + unisonLevel * unisonLevel);
             const float timbreGain = partialGain(frequency, tone);
+            const int countBeforePrimary = count;
             add(frequency, normalizer * timbreGain, h, 0.f, 1.0f,
                 p.phase, partialStartStereo[h]);
+            if (count > countBeforePrimary)
+                activePartialIndices[activePartialCount++] = h;
             const double companionHz = frequency * std::exp2(double(splitCents) / 1200.0);
             if (unisonLevel > 0.015f && companionHz < std::min(19000.0, sr * 0.46)) {
                 add(float(companionHz), unisonLevel * normalizer * timbreGain,
@@ -421,6 +425,10 @@ private:
     float sustainAmount = 0.f;
     float stereoWidthCorrection = 1.f;
     std::array<int, kOsc> partialIndex {};
+    // Unique harmonic indices in ascending note-start order. Unison
+    // oscillators share one entry; compaction refreshes the list as voices decay.
+    std::array<int, PianoModel::partials()> activePartialIndices {};
+    int activePartialCount = 0;
     std::array<float, kBody> bre {}, bim {}, bcr {}, bci {}, bodyLeft {}, bodyRight {};
     std::array<Band, PianoModel::noiseBands()> band {};
     double sr = 48000.0;
@@ -487,12 +495,13 @@ private:
 
     void updateOscillatorFrequencies(float seconds) {
         const double glideRatio = std::clamp(glideCurrent, 0.25, 4.0);
-        // Only the active oscillator harmonics are used below. Unison pairs
-        // share an index, so the bank helper interpolates each needed curve once.
+        // The unique, ordered harmonic list is built at note start and refreshed
+        // after compaction. Avoid scanning duplicate unison oscillator indices
+        // or clearing a full partial-sized scratch mask on every update.
         float measuredRatio[PianoModel::partials()];
         float measuredStereo[PianoModel::partials()];
         PianoModel::partialRatioAndStereoBank(
-            measured, seconds, partialIndex.data(), count,
+            measured, seconds, activePartialIndices.data(), activePartialCount,
             measuredRatio, measuredStereo);
         for (int i = 0; i < count; ++i) {
             const int harmonic = partialIndex[i];
@@ -670,6 +679,16 @@ private:
             ++write;
         }
         count = write;
+        activePartialCount = 0;
+        int previousPartial = -1;
+        for (int i = 0; i < count; ++i) {
+            const int harmonic = partialIndex[i];
+            if (harmonic < 0 || harmonic >= PianoModel::partials() ||
+                harmonic == previousPartial)
+                continue;
+            activePartialIndices[activePartialCount++] = harmonic;
+            previousPartial = harmonic;
+        }
         for (int i = count; i < used; ++i)
             clearOscillator(i);
         used = (count + 7) & ~7;
