@@ -527,8 +527,8 @@ int main() {
     PianoVoice frozenVoice, glidedVoice;
     frozenVoice.prepare(48000.0);
     glidedVoice.prepare(48000.0);
-    frozenVoice.start(0, 60, 127, tone, 91);
-    glidedVoice.start(0, 60, 127, tone, 91);
+    frozenVoice.start(0, 96, 127, tone, 91);
+    glidedVoice.start(0, 96, 127, tone, 91);
     constexpr int kFinalCurveWarmupSamples = 628800; // 13.1 seconds at 48 kHz.
     constexpr int kFinalCurveWarmupBlocks =
         (kFinalCurveWarmupSamples + kChunk - 1) / kChunk;
