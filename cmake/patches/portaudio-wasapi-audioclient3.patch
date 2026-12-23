@@ -103,3 +103,4 @@ index 0000000..0000000 100644
  
      // Error has no workaround, fail completely
      if (FAILED(hr))
+     {
