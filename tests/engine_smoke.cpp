@@ -446,6 +446,19 @@ int main() {
         }
     }
 
+
+    // sympatheticT60() uses the fixed velocity-80 note decay. The scalar
+    // path must remain exactly equivalent to the full model lookup for every
+    // MIDI input, including values clamped beyond the supported key range.
+    for (int testNote = 0; testNote <= 127; ++testNote) {
+        const float expectedDecay = PianoModel::lookup(testNote, 80).decayT20;
+        check(PianoModel::decayT20(testNote) == expectedDecay,
+              "scalar note decay matches full velocity-80 model lookup");
+        const float expectedT60 = std::clamp(expectedDecay * 3.f, 0.45f, 7.f);
+        check(PianoModel::sympatheticT60(testNote) == expectedT60,
+              "scalar sympathetic T60 matches full model reference");
+    }
+
     check(Sympathetic::kStrings == 88 && Sympathetic::kLowest == 21,
           "sympathetic resonator bank covers all 88 piano keys");
     Sympathetic sympathetic;

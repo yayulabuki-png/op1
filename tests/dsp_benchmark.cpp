@@ -182,6 +182,26 @@ double runPartialPeakLookupBenchmark(bool cached) {
     return std::chrono::duration<double, std::milli>(stop - start).count();
 }
 
+
+double runSympatheticDecayLookupBenchmark(bool fullLookup) {
+    constexpr int iterations = 1200;
+    constexpr int noteCount = 4;
+    constexpr int notes[noteCount] = {36, 60, 84, 96};
+    double checksum = 0.0;
+    const auto start = std::chrono::steady_clock::now();
+    for (int iteration = 0; iteration < iterations; ++iteration) {
+        for (int note : notes) {
+            const float decay = fullLookup
+                ? fmvst::PianoModel::lookup(note, 80).decayT20
+                : fmvst::PianoModel::decayT20(note);
+            checksum += double(decay) * (1.0 + 0.0001 * note);
+        }
+    }
+    const auto stop = std::chrono::steady_clock::now();
+    checksumSink += checksum;
+    return std::chrono::duration<double, std::milli>(stop - start).count();
+}
+
 double runFrequencyUpdateBenchmark(bool cached) {
     constexpr int oscillators = 256;
     constexpr int partials = 128;
@@ -512,6 +532,17 @@ int main() {
         "  speedup: %.3fx\n",
         scalarPeakMs, cachedPeakMs, peakSpeedup);
 
+    const double fullSympatheticLookupMs = runSympatheticDecayLookupBenchmark(true);
+    const double scalarSympatheticLookupMs = runSympatheticDecayLookupBenchmark(false);
+    const double sympatheticLookupSpeedup = scalarSympatheticLookupMs > 0.0
+        ? fullSympatheticLookupMs / scalarSympatheticLookupMs : 0.0;
+    std::printf(
+        "Sympathetic note-decay lookup microbenchmark (4 notes, 1200 iterations)\n"
+        "  full model lookup: %.3f ms\n"
+        "  scalar note decay: %.3f ms\n"
+        "  speedup: %.3fx\n",
+        fullSympatheticLookupMs, scalarSympatheticLookupMs, sympatheticLookupSpeedup);
+
     const double uncachedFrequencyMs = runFrequencyUpdateBenchmark(false);
     const double cachedFrequencyMs = runFrequencyUpdateBenchmark(true);
     const double frequencySpeedup = cachedFrequencyMs > 0.0
@@ -562,6 +593,7 @@ int main() {
            std::isfinite(scalarEnvelopeMs) && std::isfinite(selectedEnvelopeMs) &&
            std::isfinite(scalarCompactionMs) && std::isfinite(batchedCompactionMs) &&
            std::isfinite(scalarPeakMs) && std::isfinite(cachedPeakMs) &&
+           std::isfinite(fullSympatheticLookupMs) && std::isfinite(scalarSympatheticLookupMs) &&
            std::isfinite(uncachedFrequencyMs) && std::isfinite(cachedFrequencyMs) &&
            std::isfinite(independentCurveMs) && std::isfinite(sharedCurveMs) &&
            std::isfinite(fullFrequencyBankMs) && std::isfinite(activeFrequencyBankMs) &&
