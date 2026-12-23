@@ -326,6 +326,46 @@ enum class AudioDriver : int {
     Asio = 3
 };
 
+// Pure helper shared by the UI and self-test. ASIO granularity -1 means
+// power-of-two sizes, 0 means discrete sizes, and positive values mean
+// increments from the reported minimum.
+std::vector<int> legalAsioBufferSizes(long minimum, long maximum,
+                                      long preferred, long granularity) {
+    std::vector<int> sizes;
+    if (minimum < 32 || maximum < minimum)
+        return sizes;
+
+    const auto isLegal = [=](long value) {
+        if (value < minimum || value > maximum ||
+            value < 32 || value > kMaximumPortAudioFrames)
+            return false;
+        if (granularity == -1)
+            return (value & (value - 1)) == 0;
+        if (granularity > 0)
+            return ((value - minimum) % granularity) == 0;
+        if (granularity == 0)
+            return value == minimum || value == preferred || value == maximum;
+        return false;
+    };
+
+    const std::array<int, 14> candidates = {
+        32, 64, 128, 256, 384, 512, 1024, 1536, 2048,
+        4096, 8192, 16384, 32768, 65536
+    };
+    for (const int candidate : candidates) {
+        if (isLegal(candidate))
+            sizes.push_back(candidate);
+    }
+    for (const long required : {minimum, preferred, maximum}) {
+        if (isLegal(required))
+            sizes.push_back(static_cast<int>(required));
+    }
+
+    std::sort(sizes.begin(), sizes.end());
+    sizes.erase(std::unique(sizes.begin(), sizes.end()), sizes.end());
+    return sizes;
+}
+
 struct AudioOutputDevice {
     UINT winmmDeviceId = WAVE_MAPPER;
     PaDeviceIndex portAudioDevice = paNoDevice;
@@ -1191,57 +1231,14 @@ private:
         SendMessageW(bufferSizeCombo, CB_RESETCONTENT, 0, 0);
         std::vector<int> sizes;
         const std::array<int, 5> commonSizes = {128, 256, 512, 1024, 2048};
-        const auto addSize = [&sizes](long value) {
-            if (value >= 32 && value <= kMaximumPortAudioFrames &&
-                std::find(sizes.begin(), sizes.end(), static_cast<int>(value)) == sizes.end())
-                sizes.push_back(static_cast<int>(value));
-        };
         const bool asioDriver = currentAudioDriver == AudioDriver::Asio;
-        bool asioQuerySucceeded = false;
         if (asioDriver) {
 #if defined(PA_USE_ASIO)
             long minimum = 0, maximum = 0, preferred = 0, granularity = 0;
-            asioQuerySucceeded = selectedPortAudioDevice != paNoDevice &&
+            if (selectedPortAudioDevice != paNoDevice &&
                 PaAsio_GetAvailableBufferSizes(selectedPortAudioDevice, &minimum, &maximum,
-                                               &preferred, &granularity) == paNoError &&
-                minimum >= 32 && maximum >= minimum;
-            if (asioQuerySucceeded) {
-                const std::array<int, 14> candidates = {
-                    32, 64, 128, 256, 384, 512, 1024, 1536, 2048,
-                    4096, 8192, 16384, 32768, 65536
-                };
-                for (const int candidate : candidates) {
-                    const long value = candidate;
-                    bool accepted = value >= minimum && value <= maximum;
-                    if (accepted && granularity == -1)
-                        accepted = (value & (value - 1)) == 0;
-                    else if (accepted && granularity > 0)
-                        accepted = ((value - minimum) % granularity) == 0;
-                    else if (accepted && granularity == 0)
-                        accepted = value == minimum || value == preferred || value == maximum;
-                    else if (accepted && granularity < -1)
-                        accepted = false;
-                    if (accepted)
-                        addSize(value);
-                }
-                // Preserve exact driver values only when they satisfy the
-                // driver's reported granularity rules.
-                const auto isLegalDriverSize = [=](long value) {
-                    if (value < minimum || value > maximum ||
-                        value < 32 || value > kMaximumPortAudioFrames)
-                        return false;
-                    if (granularity == -1)
-                        return (value & (value - 1)) == 0;
-                    if (granularity > 0)
-                        return ((value - minimum) % granularity) == 0;
-                    if (granularity == 0)
-                        return value == minimum || value == preferred || value == maximum;
-                    return false;
-                };
-                for (const long required : {minimum, preferred, maximum}) {
-                    if (isLegalDriverSize(required))
-                        addSize(required);
-                }
+                                               &preferred, &granularity) == paNoError) {
+                sizes = legalAsioBufferSizes(minimum, maximum, preferred, granularity);
             }
 #endif
         } else {
@@ -1271,8 +1268,10 @@ private:
 
         if (sizes.empty())
             return;
-        if (std::find(sizes.begin(), sizes.end(), currentAudioFrames) == sizes.end())
-            currentAudioFrames = sizes.front();
+        if (std::find(sizes.begin(), sizes.end(), currentAudioFrames) == sizes.end()) {
+            const auto recommended = std::find(sizes.begin(), sizes.end(), kDefaultAudioFrames);
+            currentAudioFrames = recommended != sizes.end() ? *recommended : sizes.front();
+        }
         for (LRESULT i = 0; i < static_cast<LRESULT>(sizes.size()); ++i) {
             const int frames = static_cast<int>(SendMessageW(
                 bufferSizeCombo, CB_GETITEMDATA, static_cast<WPARAM>(i), 0));
@@ -2139,6 +2138,21 @@ public:
     }
 
     static bool runSelfTest() {
+        const auto powerOfTwoSizes = legalAsioBufferSizes(64, 1024, 256, -1);
+        if (powerOfTwoSizes != std::vector<int>({64, 128, 256, 512, 1024}))
+            return false;
+        const auto steppedSizes = legalAsioBufferSizes(128, 1024, 512, 128);
+        if (steppedSizes.empty() ||
+            std::find(steppedSizes.begin(), steppedSizes.end(), 384) == steppedSizes.end() ||
+            std::find(steppedSizes.begin(), steppedSizes.end(), 512) == steppedSizes.end() ||
+            std::find(steppedSizes.begin(), steppedSizes.end(), 640) != steppedSizes.end())
+            return false;
+        const auto discreteSizes = legalAsioBufferSizes(96, 768, 256, 0);
+        if (discreteSizes != std::vector<int>({96, 256, 768}))
+            return false;
+        if (!legalAsioBufferSizes(64, 1024, 256, -2).empty())
+            return false;
+
         // Overflow recovery must discard ambiguous queued note events. This
         // specifically guards against a lost Note Off leaving voices held.
         CommandQueue overflowQueue;
