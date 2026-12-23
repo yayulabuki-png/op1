@@ -88,11 +88,13 @@ public:
             double totalWidthEnergy = 0.0;
             double sideWidthEnergy = 0.0;
             constexpr float calibrationTime = 0.33f;
+            float calibrationAmplitude[PianoModel::partials()];
+            float calibrationStereo[PianoModel::partials()];
+            PianoModel::partialAmplitudeAndStereo(
+                measured, calibrationTime, calibrationAmplitude, calibrationStereo);
             for (int h = 0; h < PianoModel::partials(); ++h) {
-                const double amplitude = PianoModel::partialAmplitude(
-                    measured, h, calibrationTime);
-                const double pan = PianoModel::partialStereo(
-                    measured, h, calibrationTime);
+                const double amplitude = calibrationAmplitude[h];
+                const double pan = calibrationStereo[h];
                 const double energy = amplitude * amplitude;
                 totalWidthEnergy += energy;
                 sideWidthEnergy += energy * pan * pan;
