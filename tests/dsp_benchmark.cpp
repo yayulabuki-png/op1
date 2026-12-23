@@ -250,10 +250,10 @@ int main() {
     const double curveSpeedup = sharedCurveMs > 0.0
         ? independentCurveMs / sharedCurveMs : 0.0;
     std::printf(
-        "Partial ratio/stereo curve lookup microbenchmark (128 partials, 12000 blocks)\\n"
-        "  independent search: %.3f ms\\n"
-        "  shared segment:     %.3f ms\\n"
-        "  speedup: %.3fx\\n",
+        "Partial ratio/stereo curve lookup microbenchmark (128 partials, 12000 blocks)\n"
+        "  independent search: %.3f ms\n"
+        "  shared segment:     %.3f ms\n"
+        "  speedup: %.3fx\n",
         independentCurveMs, sharedCurveMs, curveSpeedup);
 
     return std::isfinite(scalarMs) && std::isfinite(selectedMs) &&
