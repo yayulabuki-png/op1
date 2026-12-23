@@ -306,6 +306,45 @@ struct PianoModel {
                      partialPoints(), seconds);
     }
 
+    // Ratio and stereo trajectories share the same time axis. Locate the
+    // active segment once for the whole partial bank instead of performing
+    // two independent upper_bound searches for every partial.
+    static void partialRatioAndStereo(
+        const Interp& data, float seconds,
+        float* ratios, float* stereo) {
+        if (ratios == nullptr || stereo == nullptr)
+            return;
+        constexpr int count = pianodata::kPartialPoints;
+        const float* times = pianodata::kPartialTimes;
+        const bool before = seconds <= times[0];
+        const bool after = seconds >= times[count - 1];
+        int segment = 0;
+        float fraction = 0.f;
+        if (!before && !after) {
+            const float* upper = std::upper_bound(times, times + count, seconds);
+            const int hi = std::clamp(int(upper - times), 1, count - 1);
+            segment = hi - 1;
+            const float span = std::max(1e-6f, times[hi] - times[segment]);
+            fraction = std::clamp(
+                (seconds - times[segment]) / span, 0.f, 1.f);
+        }
+        for (int h = 0; h < partials(); ++h) {
+            const auto& partial = data.partial[h];
+            if (before) {
+                ratios[h] = partial.ratio[0];
+                stereo[h] = partial.stereo[0];
+            } else if (after) {
+                ratios[h] = partial.ratio[count - 1];
+                stereo[h] = partial.stereo[count - 1];
+            } else {
+                ratios[h] = partial.ratio[segment] +
+                    (partial.ratio[segment + 1] - partial.ratio[segment]) * fraction;
+                stereo[h] = partial.stereo[segment] +
+                    (partial.stereo[segment + 1] - partial.stereo[segment]) * fraction;
+            }
+        }
+    }
+
     static float noiseStereo(const Interp& data, int band, float seconds) {
         if (band < 0 || band >= noiseBands())
             return 0.f;
