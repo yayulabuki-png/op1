@@ -1847,8 +1847,8 @@ private:
             label = L"Select an option";
 
         if (editField) {
-            drawPanel(dc, rect, RGB(38, 48, 62),
-                      (item.itemState & ODS_FOCUS) ? RGB(120, 176, 225) : RGB(68, 83, 101), 7);
+            drawPanel(dc, rect, RGB(27, 38, 49),
+                      (item.itemState & ODS_FOCUS) ? RGB(100, 214, 188) : RGB(58, 77, 92), 7);
             RECT textRect {rect.left + 12, rect.top + 1, rect.right - 30, rect.bottom - 1};
             drawText(dc, label.c_str(), textRect, RGB(239, 243, 248),
                      bodyFont, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
@@ -1864,12 +1864,12 @@ private:
             DeleteObject(arrowBrush);
         } else {
             HBRUSH rowBrush = CreateSolidBrush(selected
-                ? RGB(53, 74, 98) : RGB(29, 36, 47));
+                ? RGB(39, 63, 70) : RGB(21, 29, 39));
             FillRect(dc, &rect, rowBrush);
             DeleteObject(rowBrush);
             if (selected) {
                 RECT accent {rect.left, rect.top + 4, rect.left + 3, rect.bottom - 4};
-                HBRUSH accentBrush = CreateSolidBrush(RGB(120, 176, 225));
+                HBRUSH accentBrush = CreateSolidBrush(RGB(76, 202, 177));
                 FillRect(dc, &accent, accentBrush);
                 DeleteObject(accentBrush);
             }
@@ -1883,16 +1883,12 @@ private:
     void drawRefreshButton(const DRAWITEMSTRUCT& item) {
         const bool pressed = (item.itemState & ODS_SELECTED) != 0;
         const bool disabled = (item.itemState & ODS_DISABLED) != 0;
-        const COLORREF fill = disabled ? RGB(48, 56, 67)
-            : (pressed ? RGB(56, 91, 125) : RGB(65, 112, 153));
+        const COLORREF fill = disabled ? RGB(38, 49, 59)
+            : (pressed ? RGB(34, 98, 88) : RGB(40, 126, 112));
         drawPanel(item.hDC, item.rcItem, fill,
-                  disabled ? RGB(67, 76, 88) : RGB(102, 151, 193), 8);
-        drawText(item.hDC, L"\x21BB", RECT{item.rcItem.left + 5, item.rcItem.top,
-                                      item.rcItem.left + 24, item.rcItem.bottom},
-                 RGB(248, 250, 253), valueFont, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
-        drawText(item.hDC, L"REFRESH", RECT{item.rcItem.left + 23, item.rcItem.top,
-                                            item.rcItem.right - 4, item.rcItem.bottom},
-                 RGB(248, 250, 253), sectionFont,
+                  disabled ? RGB(58, 73, 86) : RGB(88, 180, 158), 8);
+        drawText(item.hDC, L"\x21BB", item.rcItem,
+                 RGB(248, 252, 253), valueFont,
                  DT_CENTER | DT_VCENTER | DT_SINGLELINE);
     }
 
@@ -1900,8 +1896,8 @@ private:
         const bool pressed = (item.itemState & ODS_SELECTED) != 0;
         RECT box {item.rcItem.left + 2, item.rcItem.top + 6,
                   item.rcItem.left + 20, item.rcItem.top + 24};
-        drawPanel(item.hDC, box, softPedalEnabled ? RGB(69, 112, 150) : RGB(38, 48, 62),
-                  softPedalEnabled ? RGB(120, 176, 225) : RGB(91, 106, 123), 4);
+        drawPanel(item.hDC, box, softPedalEnabled ? RGB(40, 126, 112) : RGB(27, 38, 49),
+                  softPedalEnabled ? RGB(100, 214, 188) : RGB(58, 77, 92), 4);
         if (softPedalEnabled) {
             HPEN checkPen = CreatePen(PS_SOLID, 2, RGB(250, 252, 255));
             HGDIOBJ oldPen = SelectObject(item.hDC, checkPen);
@@ -1930,7 +1926,7 @@ private:
         const RECT headerPanel {14, 10, client.right - 14, 68};
         const RECT audioPanel {14, 76, client.right - 14, 174};
         const RECT tonePanel {14, 182, client.right - 14, 414};
-        const RECT keyboardPanel {14, 423, client.right - 14, client.bottom - 12};
+        const RECT keyboardPanel {14, 423, client.right - 14, client.bottom - 6};
         drawPanel(dc, headerPanel, RGB(24, 33, 45), RGB(48, 66, 82), 12);
         drawPanel(dc, audioPanel, RGB(24, 33, 45), RGB(48, 66, 82), 12);
         drawPanel(dc, tonePanel, RGB(24, 33, 45), RGB(48, 66, 82), 12);
