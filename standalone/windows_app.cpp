@@ -36,6 +36,7 @@ constexpr int kAudioBufferCount = 3;
 constexpr int kAudioDeviceComboId = 2103;
 constexpr int kSampleRateComboId = 2104;
 constexpr int kBufferSizeComboId = 2105;
+constexpr int kRefreshAudioButtonId = 2110;
 constexpr int kVoiceCount = 64;
 
 enum ParameterId {
@@ -479,17 +480,19 @@ private:
         makeChild(0, L"STATIC", L"AUDIO OUTPUT", SS_LEFT, 24, 64, 94, 24, 2106);
         audioDeviceCombo = makeChild(0, WC_COMBOBOXW, L"",
             CBS_DROPDOWNLIST | CBS_HASSTRINGS | WS_VSCROLL,
-            124, 58, 300, 220, kAudioDeviceComboId);
-        makeChild(0, L"STATIC", L"RATE", SS_LEFT, 442, 64, 62, 24, 2107);
+            124, 58, 260, 220, kAudioDeviceComboId);
+        refreshAudioButton = makeChild(0, L"BUTTON", L"REFRESH",
+            BS_PUSHBUTTON | WS_TABSTOP, 390, 58, 70, 28, kRefreshAudioButtonId);
+        makeChild(0, L"STATIC", L"RATE", SS_LEFT, 474, 64, 42, 24, 2107);
         sampleRateCombo = makeChild(0, WC_COMBOBOXW, L"",
             CBS_DROPDOWNLIST | CBS_HASSTRINGS | WS_VSCROLL,
-            510, 58, 105, 180, kSampleRateComboId);
-        makeChild(0, L"STATIC", L"BLOCK SIZE", SS_LEFT, 630, 64, 84, 24, 2108);
+            518, 58, 102, 180, kSampleRateComboId);
+        makeChild(0, L"STATIC", L"BLOCK SIZE", SS_LEFT, 633, 64, 80, 24, 2108);
         bufferSizeCombo = makeChild(0, WC_COMBOBOXW, L"",
             CBS_DROPDOWNLIST | CBS_HASSTRINGS | WS_VSCROLL,
-            720, 58, 112, 180, kBufferSizeComboId);
+            716, 58, 108, 180, kBufferSizeComboId);
         audioInfoLabel = makeChild(0, L"STATIC", L"",
-            SS_LEFT, 850, 64, 250, 24, 2109);
+            SS_LEFT, 840, 64, 260, 24, 2109);
 
         for (size_t i = 0; i < sliderData.size(); ++i) {
             Slider& slider = sliderData[i];
@@ -583,6 +586,8 @@ private:
             changeSampleRate();
         } else if (id == kBufferSizeComboId && notification == CBN_SELCHANGE) {
             changeBufferSize();
+        } else if (id == kRefreshAudioButtonId && notification == BN_CLICKED) {
+            refreshAudioDeviceList();
         } else if (id == 2202 && notification == BN_CLICKED) {
             const bool down = SendMessageW(softCheck, BM_GETCHECK, 0, 0) == BST_CHECKED;
             commands.push({kControlChange, 0, 67, down ? 127 : 0, 0.0f});
@@ -856,6 +861,15 @@ private:
         swprintf_s(info, L"%d samples  |  %.2f ms/block  |  3 queued",
                    currentAudioFrames, blockMs);
         SetWindowTextW(audioInfoLabel, info);
+    }
+
+    void refreshAudioDeviceList() {
+        preferredAudioDeviceName = selectedAudioDeviceName;
+        stopAudio();
+        refreshAudioDevices();
+        renderer->prepare(currentAudioRate);
+        updateAudioInfo();
+        startAudio();
     }
 
     void changeAudioDevice() {
@@ -1351,6 +1365,7 @@ private:
     HWND midiCombo = nullptr;
     HWND statusLabel = nullptr;
     HWND audioDeviceCombo = nullptr;
+    HWND refreshAudioButton = nullptr;
     HWND sampleRateCombo = nullptr;
     HWND bufferSizeCombo = nullptr;
     HWND audioInfoLabel = nullptr;
