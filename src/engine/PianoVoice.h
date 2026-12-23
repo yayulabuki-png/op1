@@ -270,8 +270,8 @@ public:
         const float startSeconds = float(double(t) / sr);
         updateOscillatorFrequencies(startSeconds);
 
-        // Scratch buffers below are fully written across the active block or
-        // partial bank before any consumer reads them; skip redundant zeroing.
+        // Scratch buffers are written before their consumers read them.
+        // Partial envelopes only need to cover oscillator-backed harmonics.
         // Only oscillator-backed harmonics are consumed by the oscillator bank.
         // The active list is ordered, so its last entry defines a SIMD-aligned prefix.
         const int partialRenderCount = activePartialCount > 0
