@@ -211,9 +211,26 @@ jobs:
             Write-Host 'No RELEASE.md - skipping release.'
             exit 0
           }
+          if ($env:GITHUB_REF -ne 'refs/heads/main') {
+            throw 'Run the official release workflow from the main branch only.'
+          }
+
           $tag = (Get-Content 'RELEASE.md' -TotalCount 1).Trim() -replace '^[#\s]+', ''
           if ([string]::IsNullOrWhiteSpace($tag)) {
             throw 'RELEASE.md must start with a non-empty release tag.'
+          }
+
+          git fetch --tags --force origin
+          if ($LASTEXITCODE -ne 0) {
+            throw 'Failed to fetch repository tags for release validation.'
+          }
+          $headCommit = (git rev-parse HEAD).Trim()
+          $tagCommitOutput = git rev-list -n 1 $tag 2>$null
+          $tagLookupExitCode = $LASTEXITCODE
+          $tagExists = $tagLookupExitCode -eq 0 -and
+            -not [string]::IsNullOrWhiteSpace(($tagCommitOutput -join '').Trim())
+          if ($tagExists -and ($tagCommitOutput -join '').Trim() -ne $headCommit) {
+            throw "Release tag $tag already points to a different commit. Bump RELEASE.md instead of replacing assets for a different source revision."
           }
 
           $archive = "Fmvst-Piano-$tag-source.zip"
@@ -252,7 +269,11 @@ jobs:
 
           gh release view $tag *> $null
           if ($LASTEXITCODE -ne 0) {
-            gh release create $tag --title "Fmvst-Piano $tag" --notes-file RELEASE.md
+            if ($tagExists) {
+              gh release create $tag --title "Fmvst-Piano $tag" --notes-file RELEASE.md --verify-tag
+            } else {
+              gh release create $tag --title "Fmvst-Piano $tag" --notes-file RELEASE.md --target $headCommit
+            }
             if ($LASTEXITCODE -ne 0) {
               throw 'Failed to create GitHub release.'
             }
