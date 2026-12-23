@@ -521,6 +521,42 @@ int main() {
     check(finiteBuffer(lowRateLeft, kChunk) && finiteBuffer(lowRateRight, kChunk),
           "low sample rates do not create invalid noise filters");
 
+    // Harmonic frequency/stereo trajectories stop changing after their
+    // final measured point. A later glide command must invalidate that frozen
+    // bank and update oscillator coefficients again.
+    PianoVoice frozenVoice, glidedVoice;
+    frozenVoice.prepare(8000.0);
+    glidedVoice.prepare(8000.0);
+    frozenVoice.start(0, 21, 127, tone, 91);
+    glidedVoice.start(0, 21, 127, tone, 91);
+    constexpr int kFinalCurveWarmupBlocks =
+        int(std::ceil(13.1 * 8000.0 / kChunk));
+    for (int block = 0; block < kFinalCurveWarmupBlocks; ++block) {
+        float frozenL[kChunk] = {}, frozenR[kChunk] = {};
+        float glidedL[kChunk] = {}, glidedR[kChunk] = {};
+        frozenVoice.render(frozenL, frozenR, kChunk);
+        glidedVoice.render(glidedL, glidedR, kChunk);
+    }
+    check(frozenVoice.active && glidedVoice.active,
+          "voices remain active after the final measured harmonic curve");
+    glidedVoice.setGlide(1.35, 0.0);
+    float frozenTailL[kChunk] = {}, frozenTailR[kChunk] = {};
+    float glidedTailL[kChunk] = {}, glidedTailR[kChunk] = {};
+    frozenVoice.render(frozenTailL, frozenTailR, kChunk);
+    glidedVoice.render(glidedTailL, glidedTailR, kChunk);
+    double glideDifference = 0.0;
+    bool glideFinite = finiteBuffer(frozenTailL, kChunk) &&
+                       finiteBuffer(frozenTailR, kChunk) &&
+                       finiteBuffer(glidedTailL, kChunk) &&
+                       finiteBuffer(glidedTailR, kChunk);
+    for (int i = 0; i < kChunk; ++i) {
+        glideDifference += std::fabs(double(frozenTailL[i]) - glidedTailL[i]);
+        glideDifference += std::fabs(double(frozenTailR[i]) - glidedTailR[i]);
+    }
+    check(glideFinite, "post-freeze pitch change remains finite");
+    check(glideDifference > 1e-12,
+          "a new immediate glide recalculates the frozen oscillator bank");
+
     voice.prepare(0.0);
     voice.start(0, 60, 90, tone, 6);
     float oversizedLeft[kChunk + 1] = {}, oversizedRight[kChunk + 1] = {};
