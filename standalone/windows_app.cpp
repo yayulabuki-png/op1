@@ -862,6 +862,7 @@ private:
 
     void refreshAudioDeviceList() {
         preferredAudioDeviceName = selectedAudioDeviceName;
+        releaseAllNotes();
         stopAudio();
         refreshAudioDevices();
         renderer->prepare(currentAudioRate);
