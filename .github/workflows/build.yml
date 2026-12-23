@@ -198,7 +198,7 @@ jobs:
       - name: Create or update GitHub release
         shell: pwsh
         env:
-          GH_TOKEN: \${{ github.token }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           if (!(Test-Path 'RELEASE.md')) {
             Write-Host 'No RELEASE.md - skipping release.'
