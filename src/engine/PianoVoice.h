@@ -460,13 +460,13 @@ private:
         if (count >= kOsc || !std::isfinite(hz) || hz <= 0.f || gain <= 0.f)
             return;
         const int i = count++;
-        const double om = hz * radiansPerHz;
+        // The final note-start frequency update fills cr/ci for the complete
+        // oscillator bank. Defer these coefficients rather than calculating
+        // trigonometric values here and immediately recalculating them below.
         // The unison split is static for the life of this voice. Fold it into
         // the base frequency once instead of evaluating exp2() every block.
         frequencyBase[i] = double(harmonic + 1) * f0 *
                            std::exp2(double(split) / 1200.0);
-        cr[i] = float(std::cos(om));
-        ci[i] = float(std::sin(om));
         re[i] = std::cos(phase);
         im[i] = std::sin(phase);
         baseGain[i] = gain;
