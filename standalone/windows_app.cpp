@@ -526,7 +526,7 @@ private:
         audioDeviceCombo = makeChild(0, WC_COMBOBOXW, L"",
             comboStyle, 124, 60, 260, 220, kAudioDeviceComboId);
         refreshAudioButton = makeChild(0, L"BUTTON", L"REFRESH",
-            BS_OWNERDRAW | WS_TABSTOP, 390, 60, 70, 32, kRefreshAudioButtonId);
+            BS_OWNERDRAW | WS_TABSTOP, 390, 60, 78, 32, kRefreshAudioButtonId);
         makeLabel(L"SAMPLE RATE", 474, 62, 80, 30, 2107);
         sampleRateCombo = makeChild(0, WC_COMBOBOXW, L"",
             comboStyle, 558, 60, 104, 180, kSampleRateComboId);
@@ -1342,7 +1342,7 @@ private:
         drawPanel(dc, tonePanel, RGB(31, 38, 49), RGB(55, 66, 82), 14);
         drawText(dc, L"TONE SHAPING", RECT{690, 220, 900, 244},
                  RGB(128, 174, 218), sectionFont, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
-        drawText(dc, L"Fine-tune the character of the piano.", RECT{900, 220, 1080, 244},
+        drawText(dc, L"Shape your piano tone.", RECT{900, 220, 1080, 244},
                  RGB(146, 159, 176), bodyFont, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
 
         RECT playPanel {24, 232, 640, 520};
