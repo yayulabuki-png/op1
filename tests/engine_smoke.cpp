@@ -57,9 +57,13 @@ int main() {
     // endpoints, every knot, and the midpoint of every segment.
     float batchedRatios[PianoModel::partials()] {};
     float batchedStereo[PianoModel::partials()] {};
+    float batchedAmplitude[PianoModel::partials()] {};
+    float batchedAmplitudeStereo[PianoModel::partials()] {};
     const auto checkBatchedCurves = [&](float seconds) {
         PianoModel::partialRatioAndStereo(
             dynamicNote, seconds, batchedRatios, batchedStereo);
+        PianoModel::partialAmplitudeAndStereo(
+            dynamicNote, seconds, batchedAmplitude, batchedAmplitudeStereo);
         for (int h = 0; h < PianoModel::partials(); ++h) {
             check(std::fabs(batchedRatios[h] -
                             PianoModel::partialRatio(dynamicNote, h, seconds)) <= 1e-7f,
@@ -67,6 +71,12 @@ int main() {
             check(std::fabs(batchedStereo[h] -
                             PianoModel::partialStereo(dynamicNote, h, seconds)) <= 1e-7f,
                   "batched partial stereo matches independent curve interpolation");
+            check(std::fabs(batchedAmplitude[h] -
+                            PianoModel::partialAmplitude(dynamicNote, h, seconds)) <= 1e-7f,
+                  "batched partial amplitude matches independent curve interpolation");
+            check(std::fabs(batchedAmplitudeStereo[h] -
+                            PianoModel::partialStereo(dynamicNote, h, seconds)) <= 1e-7f,
+                  "batched amplitude/stereo helper preserves stereo interpolation");
         }
     };
     checkBatchedCurves(pianodata::kPartialTimes[0] - 1.f);
