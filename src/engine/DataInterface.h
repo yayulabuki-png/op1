@@ -416,6 +416,47 @@ struct PianoModel {
         // for an exponential tail, with a practical resonator cap.
         return std::clamp(decayT20(note) * 3.0f, 0.45f, 7.0f);
     }
+
+    // Compacting can inspect the same partial more than once because unison
+    // oscillators share a harmonic index. Locate the time segment once, then
+    // interpolate only the active oscillator indices.
+    static void partialAmplitudeBank(
+        const Interp& data, float seconds,
+        const int* partialIndices, int oscillatorCount, float* amplitudes) {
+        if (partialIndices == nullptr || amplitudes == nullptr || oscillatorCount <= 0)
+            return;
+        constexpr int count = pianodata::kPartialPoints;
+        const float* times = pianodata::kPartialTimes;
+        const bool before = seconds <= times[0];
+        const bool after = seconds >= times[count - 1];
+        int segment = 0;
+        float fraction = 0.f;
+        if (!before && !after) {
+            const float* upper = std::upper_bound(times, times + count, seconds);
+            const int hi = std::clamp(int(upper - times), 1, count - 1);
+            segment = hi - 1;
+            const float span = std::max(1e-6f, times[hi] - times[segment]);
+            fraction = std::clamp(
+                (seconds - times[segment]) / span, 0.f, 1.f);
+        }
+        for (int i = 0; i < oscillatorCount; ++i) {
+            const int partialIndex = partialIndices[i];
+            if (partialIndex < 0 || partialIndex >= partials()) {
+                amplitudes[i] = 0.f;
+                continue;
+            }
+            const auto& curveValues = data.partial[partialIndex].amplitude;
+            if (before) {
+                amplitudes[i] = curveValues[0];
+            } else if (after) {
+                amplitudes[i] = curveValues[count - 1];
+            } else {
+                amplitudes[i] = curveValues[segment] +
+                    (curveValues[segment + 1] - curveValues[segment]) * fraction;
+            }
+        }
+    }
+
 };
 
 } // namespace fmvst
