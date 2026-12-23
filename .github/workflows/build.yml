@@ -82,6 +82,14 @@ jobs:
             throw "Standalone renderer self-test failed with exit code $($testProcess.ExitCode)."
           }
 
+      - name: Run Windows audio backend self-test
+        shell: pwsh
+        run: |
+          $testProcess = Start-Process -FilePath 'build/Release/fmvst_standalone.exe' -ArgumentList '--audio-backend-self-test' -Wait -PassThru -NoNewWindow
+          if ($testProcess.ExitCode -ne 0) {
+            throw "Windows audio backend self-test failed with exit code $($testProcess.ExitCode)."
+          }
+
       - name: Package standalone Windows app
         shell: pwsh
         run: |
