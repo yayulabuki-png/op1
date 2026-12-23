@@ -455,7 +455,20 @@ struct PianoModel {
     }
 
     static float decayT20(int note) {
-        return lookup(note, 80).decayT20;
+        // sympatheticT60() needs only the note-level decay at velocity 80
+        // (fixed layer 2). Avoid constructing the full interpolated model,
+        // including 128 partial curves, noise bands and body-mode data.
+        const int key = std::clamp(note, midi(0), midi(keys() - 1));
+        int k0 = 0;
+        while (k0 < keys() - 2 && key >= midi(k0 + 1))
+            ++k0;
+        const int k1 = k0 + 1;
+        const float keyFraction = std::clamp(
+            (key - midi(k0)) / float(midi(k1) - midi(k0)), 0.f, 1.f);
+        const float lower = pianodata::kNotes[k0][2].decayT20;
+        const float upper = pianodata::kNotes[k1][2].decayT20;
+        return std::clamp(
+            lower + (upper - lower) * keyFraction, 0.15f, 18.f);
     }
 
     static float sympatheticT60(int note) {
