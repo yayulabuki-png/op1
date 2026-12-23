@@ -38,6 +38,7 @@ constexpr wchar_t kWindowTitle[] = L"Fmvst Piano";
 constexpr int kDefaultAudioRate = 48000;
 constexpr int kDefaultAudioFrames = 512;
 constexpr int kMaximumAudioFrames = 8192;
+constexpr int kMaximumPortAudioFrames = 65536;
 constexpr int kAudioBufferCount = 3;
 constexpr int kAudioApiComboId = 2112;
 constexpr int kAudioDeviceComboId = 2103;
@@ -80,11 +81,28 @@ public:
     void push(const Command& command) {
         EnterCriticalSection(&lock);
         const size_t next = (writeIndex + 1) % commands.size();
-        if (next == readIndex)
+        if (next == readIndex) {
+            // Dropping an old note-off can leave a voice held forever.
+            // Signal a panic reset so the audio consumer releases all voices
+            // and discards the ambiguous backlog on its next render block.
+            overflowPending.store(true, std::memory_order_release);
             readIndex = (readIndex + 1) % commands.size();
+        }
         commands[writeIndex] = command;
         writeIndex = next;
         LeaveCriticalSection(&lock);
+    }
+
+    bool consumeOverflow() {
+        if (!overflowPending.exchange(false, std::memory_order_acq_rel))
+            return false;
+        if (!TryEnterCriticalSection(&lock)) {
+            overflowPending.store(true, std::memory_order_release);
+            return true;
+        }
+        readIndex = writeIndex;
+        LeaveCriticalSection(&lock);
+        return true;
     }
 
     bool pop(Command& command) {
@@ -105,6 +123,7 @@ public:
 private:
     CRITICAL_SECTION lock {};
     std::array<Command, 512> commands {};
+    std::atomic<bool> overflowPending {false};
     size_t readIndex = 0;
     size_t writeIndex = 0;
 };
@@ -179,6 +198,21 @@ public:
 
 private:
     void applyQueuedCommands() {
+        if (commandQueue.consumeOverflow()) {
+            // The bounded queue overflowed, so an arbitrary note-on/off
+            // sequence may have been lost. Release every voice and clear
+            // pedal state rather than risk a permanently stuck note.
+            sustain.fill(0.0f);
+            softPedal.fill(0.0f);
+            for (auto& voice : voices) {
+                if (voice.active) {
+                    voice.setSustainAmount(0.0f);
+                    voice.release();
+                }
+            }
+            return;
+        }
+
         Command command;
         while (commandQueue.pop(command)) {
             if (command.type == kNoteOn) {
@@ -492,8 +526,17 @@ private:
                 return 0;
 
             case WM_TIMER:
+                if (currentAudioDriver != AudioDriver::WinMM && paStream != nullptr &&
+                    audioRunning.load(std::memory_order_acquire) &&
+                    Pa_IsStreamActive(paStream) != 1) {
+                    // Endpoint removal or a driver-side stop can end PortAudio
+                    // without invoking a user callback. Detect it on the UI
+                    // timer so the user gets a recoverable device-refresh path.
+                    audioRunning.store(false, std::memory_order_release);
+                    audioError.store(MMSYSERR_NODRIVER, std::memory_order_release);
+                }
                 if (audioError.load() != MMSYSERR_NOERROR)
-                    setStatus(L"Audio output stopped. Choose another output or supported rate above.");
+                    setStatus(L"Audio output stopped. Refresh devices or choose another output.");
                 return 0;
 
             case WM_GETMINMAXINFO: {
@@ -950,10 +993,15 @@ private:
         preferredAudioDeviceName = savedDevice;
 
         const int savedDriver = GetPrivateProfileIntW(
-            L"Audio", L"Driver", static_cast<int>(AudioDriver::WinMM), settingsFilePath.c_str());
+            L"Audio", L"Driver", -1, settingsFilePath.c_str());
         if (savedDriver >= static_cast<int>(AudioDriver::WinMM) &&
-            savedDriver <= static_cast<int>(AudioDriver::Asio))
+            savedDriver <= static_cast<int>(AudioDriver::Asio)) {
             currentAudioDriver = static_cast<AudioDriver>(savedDriver);
+        } else {
+            // Prefer the modern shared Windows audio engine on first launch.
+            // refreshAudioApiOptions() falls back to WinMM when WASAPI is absent.
+            currentAudioDriver = AudioDriver::WasapiShared;
+        }
 
         const int savedRate = GetPrivateProfileIntW(
             L"Audio", L"SampleRate", kDefaultAudioRate, settingsFilePath.c_str());
@@ -962,7 +1010,7 @@ private:
 
         const int savedFrames = GetPrivateProfileIntW(
             L"Audio", L"BlockSize", kDefaultAudioFrames, settingsFilePath.c_str());
-        if (savedFrames >= 32 && savedFrames <= kMaximumAudioFrames)
+        if (savedFrames >= 0 && savedFrames <= kMaximumPortAudioFrames)
             currentAudioFrames = savedFrames;
     }
 
@@ -1132,14 +1180,25 @@ private:
         SendMessageW(bufferSizeCombo, CB_RESETCONTENT, 0, 0);
         std::vector<int> sizes;
         const std::array<int, 5> commonSizes = {128, 256, 512, 1024, 2048};
-        if (currentAudioDriver == AudioDriver::Asio) {
+        const auto addSize = [&sizes](long value) {
+            if (value >= 32 && value <= kMaximumPortAudioFrames &&
+                std::find(sizes.begin(), sizes.end(), static_cast<int>(value)) == sizes.end())
+                sizes.push_back(static_cast<int>(value));
+        };
+        const bool asioDriver = currentAudioDriver == AudioDriver::Asio;
+        bool asioQuerySucceeded = false;
+        if (asioDriver) {
 #if defined(PA_USE_ASIO)
             long minimum = 0, maximum = 0, preferred = 0, granularity = 0;
-            if (selectedPortAudioDevice != paNoDevice &&
+            asioQuerySucceeded = selectedPortAudioDevice != paNoDevice &&
                 PaAsio_GetAvailableBufferSizes(selectedPortAudioDevice, &minimum, &maximum,
                                                &preferred, &granularity) == paNoError &&
-                minimum > 0 && maximum >= minimum) {
-                const std::array<int, 11> candidates = {32, 64, 128, 256, 384, 512, 1024, 1536, 2048, 4096, 8192};
+                minimum >= 32 && maximum >= minimum;
+            if (asioQuerySucceeded) {
+                const std::array<int, 14> candidates = {
+                    32, 64, 128, 256, 384, 512, 1024, 1536, 2048,
+                    4096, 8192, 16384, 32768, 65536
+                };
                 for (const int candidate : candidates) {
                     const long value = candidate;
                     bool accepted = value >= minimum && value <= maximum;
@@ -1149,19 +1208,28 @@ private:
                         accepted = ((value - minimum) % granularity) == 0;
                     else if (accepted && granularity == 0)
                         accepted = value == minimum || value == preferred || value == maximum;
+                    else if (accepted && granularity < -1)
+                        accepted = false;
                     if (accepted)
-                        sizes.push_back(candidate);
+                        addSize(value);
                 }
-                for (const long required : {minimum, preferred, maximum}) {
-                    if (required >= 32 && required <= kMaximumAudioFrames &&
-                        std::find(sizes.begin(), sizes.end(), static_cast<int>(required)) == sizes.end())
-                        sizes.push_back(static_cast<int>(required));
+                // Preserve the exact driver-reported endpoints and preferred
+                // value even when they are not one of the common menu sizes.
+                if (granularity >= -1) {
+                    addSize(minimum);
+                    addSize(preferred);
+                    addSize(maximum);
                 }
             }
 #endif
-        }
-        if (sizes.empty())
+        } else {
             sizes.assign(commonSizes.begin(), commonSizes.end());
+        }
+
+        // If the ASIO driver cannot report its legal values, ask PortAudio to
+        // use the driver's own default rather than offering guessed sizes.
+        if (asioDriver && sizes.empty())
+            sizes.push_back(0);
         std::sort(sizes.begin(), sizes.end());
         sizes.erase(std::unique(sizes.begin(), sizes.end()), sizes.end());
 
@@ -1188,17 +1256,34 @@ private:
                 break;
             }
         }
+        EnableWindow(bufferSizeCombo, TRUE);
+        if (asioDriver && currentAudioFrames == 0) {
+            // 0 is PortAudio's paFramesPerBufferUnspecified: the driver owns
+            // the actual hardware block size when it cannot enumerate choices.
+            wchar_t label[64] {};
+            swprintf_s(label, L"Driver default");
+            SendMessageW(bufferSizeCombo, CB_SETITEMDATA, 0, 0);
+            SetWindowTextW(bufferSizeCombo, label);
+        }
     }
 
     void updateAudioInfo() {
         if (audioInfoLabel == nullptr)
             return;
         wchar_t info[160] {};
-        const double blockMs = currentAudioRate > 0
+        const double blockMs = currentAudioRate > 0 && currentAudioFrames > 0
                                    ? 1000.0 * currentAudioFrames / currentAudioRate : 0.0;
         if (currentAudioDriver == AudioDriver::WinMM) {
             swprintf_s(info, L"%d samples | %.2f ms | 3 queued",
                        currentAudioFrames, blockMs);
+        } else if (currentAudioDriver == AudioDriver::Asio && currentAudioFrames == 0) {
+            double outputLatencyMs = 0.0;
+            if (paStream != nullptr) {
+                const PaStreamInfo* streamInfo = Pa_GetStreamInfo(paStream);
+                if (streamInfo != nullptr)
+                    outputLatencyMs = streamInfo->outputLatency * 1000.0;
+            }
+            swprintf_s(info, L"Driver default | %.1f ms out", outputLatencyMs);
         } else {
             double outputLatencyMs = 0.0;
             if (paStream != nullptr) {
@@ -1296,8 +1381,16 @@ private:
             return;
         const int frames = static_cast<int>(SendMessageW(
             bufferSizeCombo, CB_GETITEMDATA, static_cast<WPARAM>(selection), 0));
-        if (frames < 32 || frames > kMaximumAudioFrames || frames == currentAudioFrames)
+        if (frames == currentAudioFrames)
             return;
+        if (currentAudioDriver == AudioDriver::WinMM) {
+            if (frames < 32 || frames > kMaximumAudioFrames)
+                return;
+        } else {
+            if (frames < 0 || frames > kMaximumPortAudioFrames ||
+                (frames == 0 && currentAudioDriver != AudioDriver::Asio))
+                return;
+        }
         restartAudio(currentAudioRate, frames);
     }
 
@@ -1358,9 +1451,12 @@ private:
             output.hostApiSpecificStreamInfo = &activeWasapiStreamInfo;
         }
 #endif
+        const unsigned long framesPerBuffer = currentAudioFrames > 0
+            ? static_cast<unsigned long>(currentAudioFrames)
+            : paFramesPerBufferUnspecified;
         PaError result = Pa_OpenStream(&paStream, nullptr, &output,
                                        static_cast<double>(currentAudioRate),
-                                       static_cast<unsigned long>(currentAudioFrames),
+                                       framesPerBuffer,
                                        paNoFlag, portAudioCallback, this);
         if (result != paNoError) {
             paStream = nullptr;
