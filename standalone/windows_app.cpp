@@ -784,6 +784,8 @@ private:
             static_cast<size_t>(selection) < audioDeviceNames.size()
                 ? audioDeviceNames[static_cast<size_t>(selection)]
                 : L"Selected output";
+        // Close the current waveOut handle before querying formats for the new device.
+        stopAudio();
         refreshSampleRates();
         restartAudio();
     }
