@@ -567,17 +567,17 @@ double runFinalCurveFrequencyUpdateBenchmark(bool frozen, int& averageOscillator
 
         int activeIndices[fmvst::PianoModel::partials()];
         int activeCount = 0;
-        int oscillatorPartial[fmvst::PianoVoice::kOsc];
-        double frequencyBase[fmvst::PianoVoice::kOsc];
-        float panScale[fmvst::PianoVoice::kOsc];
+        int oscillatorPartial[(fmvst::PianoModel::partials() * 2)];
+        double frequencyBase[(fmvst::PianoModel::partials() * 2)];
+        float panScale[(fmvst::PianoModel::partials() * 2)];
         float ratiosA[fmvst::PianoModel::partials()];
         float stereoA[fmvst::PianoModel::partials()];
         float ratiosB[fmvst::PianoModel::partials()];
         float stereoB[fmvst::PianoModel::partials()];
-        double phaseCos[fmvst::PianoVoice::kOsc] {};
-        double phaseSin[fmvst::PianoVoice::kOsc] {};
-        float leftPan[fmvst::PianoVoice::kOsc] {};
-        float rightPan[fmvst::PianoVoice::kOsc] {};
+        double phaseCos[(fmvst::PianoModel::partials() * 2)] {};
+        double phaseSin[(fmvst::PianoModel::partials() * 2)] {};
+        float leftPan[(fmvst::PianoModel::partials() * 2)] {};
+        float rightPan[(fmvst::PianoModel::partials() * 2)] {};
         int oscillatorCount = 0;
 
         for (int h = 0; h < fmvst::PianoModel::partials(); ++h) {
@@ -592,9 +592,7 @@ double runFinalCurveFrequencyUpdateBenchmark(bool frozen, int& averageOscillator
             activeIndices[activeCount++] = h;
             const float splitCents = std::clamp(partial.beatCents, -12.f, 12.f);
             const float unisonLevel = std::clamp(partial.unisonLevel, 0.f, 0.90f);
-            const float normalizer = 1.f / std::sqrt(1.f + unisonLevel * unisonLevel);
-            const float primaryGain = normalizer;
-            if (oscillatorCount < fmvst::PianoVoice::kOsc) {
+            if (oscillatorCount < (fmvst::PianoModel::partials() * 2)) {
                 oscillatorPartial[oscillatorCount] = h;
                 frequencyBase[oscillatorCount] = double(h + 1) * fundamental;
                 panScale[oscillatorCount] = 1.f;
@@ -603,14 +601,13 @@ double runFinalCurveFrequencyUpdateBenchmark(bool frozen, int& averageOscillator
             const double companionHz = double(startFrequency) *
                 std::exp2(double(splitCents) / 1200.0);
             if (unisonLevel > 0.015f && companionHz < std::min(maxFrequency, sampleRate * 0.46) &&
-                oscillatorCount < fmvst::PianoVoice::kOsc) {
+                oscillatorCount < (fmvst::PianoModel::partials() * 2)) {
                 oscillatorPartial[oscillatorCount] = h;
                 frequencyBase[oscillatorCount] = double(h + 1) * fundamental *
                     std::exp2(double(splitCents) / 1200.0);
                 panScale[oscillatorCount] = -0.65f;
                 ++oscillatorCount;
             }
-            (void)primaryGain;
         }
         totalOscillators += oscillatorCount;
 
