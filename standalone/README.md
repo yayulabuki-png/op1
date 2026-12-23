@@ -17,6 +17,13 @@ The instrument is a pure synthesis engine. It does not load or play WAV/PCM samp
 - Use the Soft pedal checkbox.
 - Adjust Brightness, Warmth, String Resonance, Room, and Output.
 
-Audio output uses the Windows waveOut device at 48 kHz stereo. Select the desired output device as the Windows default before launching the app.
+## Audio output
+
+- Choose **Windows default output** or a specific waveOut device in the AUDIO OUTPUT list.
+- The RATE list contains stereo 16-bit PCM rates (44.1, 48, or 96 kHz) that Windows reports as supported by the selected device through `WAVE_FORMAT_QUERY`.
+- BLOCK SIZE selects the standalone app's render block (128, 256, 512, 1024, or 2048 samples). The adjacent readout shows samples per block and its duration at the selected rate. This is not a hardware-buffer or round-trip-latency measurement.
+- Changing the output, rate, or block size safely stops and reopens the waveOut stream with the new format.
+
+The VST3 audio device and buffer are controlled by the host application; these selectors apply only to the standalone app.
 
 The standalone currently supports Windows x64. It shares the measured piano voice engine and DSP with the VST3 build.
