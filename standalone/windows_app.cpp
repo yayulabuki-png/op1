@@ -17,8 +17,8 @@
 #include <cstdint>
 #include <memory>
 #include <iterator>
-#include <mutex>
 #include <string>
+#include <thread>
 #include <vector>
 
 namespace {
@@ -857,6 +857,14 @@ private:
             return;
         }
 
+        audioBufferEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+        if (audioBufferEvent == nullptr) {
+            audioError.store(MMSYSERR_NOMEM);
+            stopAudio();
+            setStatus(L"Could not create the audio buffer event");
+            return;
+        }
+
         for (auto& buffer : audioBuffers) {
             buffer.header = {};
             buffer.header.lpData = reinterpret_cast<LPSTR>(buffer.samples.data());
@@ -874,52 +882,86 @@ private:
         }
 
         audioRunning.store(true);
-        for (auto& buffer : audioBuffers)
+        for (auto& buffer : audioBuffers) {
             submitBuffer(buffer);
-        if (audioError.load() == MMSYSERR_NOERROR) {
-            wchar_t status[256] {};
-            swprintf_s(status, L"Audio ready  |  %ls  |  %d Hz",
-                       selectedAudioDeviceName.c_str(), currentAudioRate);
-            setStatus(status);
+            if (!audioRunning.load())
+                break;
         }
+
+        if (audioError.load() != MMSYSERR_NOERROR) {
+            stopAudio();
+            setStatus(L"Could not queue Windows audio output");
+            return;
+        }
+
+        try {
+            audioWorker = std::thread(&App::audioWorkerLoop, this);
+        } catch (...) {
+            audioError.store(MMSYSERR_NOMEM);
+            stopAudio();
+            setStatus(L"Could not start the audio worker");
+            return;
+        }
+
+        wchar_t status[256] {};
+        swprintf_s(status, L"Audio ready  |  %ls  |  %d Hz",
+                   selectedAudioDeviceName.c_str(), currentAudioRate);
+        setStatus(status);
         updateAudioInfo();
     }
 
     static void CALLBACK waveOutCallback(HWAVEOUT, UINT message, DWORD_PTR instance,
-                                         DWORD_PTR parameter1, DWORD_PTR) {
+                                         DWORD_PTR, DWORD_PTR) {
         if (message != WOM_DONE)
             return;
         auto* self = reinterpret_cast<App*>(instance);
-        if (self != nullptr)
-            self->onAudioBufferDone(reinterpret_cast<WAVEHDR*>(parameter1));
+        if (self != nullptr && self->audioBufferEvent != nullptr)
+            SetEvent(self->audioBufferEvent);
     }
 
-    void onAudioBufferDone(WAVEHDR* header) {
-        if (!audioRunning.load() || header == nullptr)
-            return;
-        for (auto& buffer : audioBuffers) {
-            if (&buffer.header == header) {
-                submitBuffer(buffer);
-                return;
+    void audioWorkerLoop() {
+        SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
+        while (audioRunning.load()) {
+            const DWORD waitResult = WaitForSingleObject(audioBufferEvent, INFINITE);
+            if (waitResult != WAIT_OBJECT_0) {
+                audioError.store(MMSYSERR_ERROR);
+                audioRunning.store(false);
+                break;
+            }
+
+            ResetEvent(audioBufferEvent);
+            if (!audioRunning.load())
+                break;
+
+            for (auto& buffer : audioBuffers) {
+                if (!audioRunning.load())
+                    break;
+                if ((buffer.header.dwFlags & WHDR_DONE) != 0)
+                    submitBuffer(buffer);
             }
         }
     }
 
     void submitBuffer(AudioBuffer& buffer) {
-        std::lock_guard<std::mutex> lock(audioLifecycleMutex);
         if (!audioRunning.load() || waveOut == nullptr)
             return;
         renderer->renderPcm16(buffer.samples.data(), currentAudioFrames);
         const MMRESULT result = waveOutWrite(waveOut, &buffer.header, sizeof(buffer.header));
-        if (result != MMSYSERR_NOERROR)
+        if (result != MMSYSERR_NOERROR) {
             audioError.store(result);
+            audioRunning.store(false);
+            if (audioBufferEvent != nullptr)
+                SetEvent(audioBufferEvent);
+        }
     }
 
     void stopAudio() {
         audioRunning.store(false);
-        {
-            std::lock_guard<std::mutex> lock(audioLifecycleMutex);
-        }
+        if (audioBufferEvent != nullptr)
+            SetEvent(audioBufferEvent);
+        if (audioWorker.joinable())
+            audioWorker.join();
+
         if (waveOut != nullptr) {
             waveOutReset(waveOut);
             for (int i = 0; i < preparedBufferCount; ++i)
@@ -928,6 +970,11 @@ private:
             preparedBufferCount = 0;
             waveOutClose(waveOut);
             waveOut = nullptr;
+        }
+
+        if (audioBufferEvent != nullptr) {
+            CloseHandle(audioBufferEvent);
+            audioBufferEvent = nullptr;
         }
     }
 
@@ -1217,7 +1264,8 @@ private:
     UINT audioDeviceId = WAVE_MAPPER;
     int currentAudioRate = kDefaultAudioRate;
     int currentAudioFrames = kDefaultAudioFrames;
-    std::mutex audioLifecycleMutex;
+    HANDLE audioBufferEvent = nullptr;
+    std::thread audioWorker;
     std::array<Slider, 5> sliderData {};
     std::vector<UINT> midiDeviceIds;
     std::array<bool, 128> computerHeldNotes {};
