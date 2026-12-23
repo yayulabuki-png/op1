@@ -2265,8 +2265,8 @@ public:
         // Exercise simultaneous voices and note-off/damper transitions in the
         // same variable-block renderer path used by PortAudio and WinMM.
         CommandQueue polyphonyQueue;
-        PianoRenderer polyphonyRenderer(polyphonyQueue);
-        polyphonyRenderer.prepare(48000);
+        auto polyphonyRenderer = std::make_unique<PianoRenderer>(polyphonyQueue);
+        polyphonyRenderer->prepare(48000);
         constexpr std::array<int, 8> chord = {48, 52, 55, 60, 64, 67, 72, 76};
         for (const int note : chord)
             polyphonyQueue.push({kNoteOn, 0, note, 92, 0.0f});
@@ -2288,7 +2288,7 @@ public:
             const int requested = polyphonyBlocks[
                 polyphonyBlockIndex++ % polyphonyBlocks.size()];
             const int frames = std::min(requested, polyphonyFrames - polyphonyRendered);
-            polyphonyRenderer.renderPcm16(polyphonyPcm.data(), frames);
+            polyphonyRenderer->renderPcm16(polyphonyPcm.data(), frames);
             for (int i = 0; i < frames * 2; ++i) {
                 const long value = std::labs(
                     static_cast<long>(polyphonyPcm[static_cast<size_t>(i)]));
