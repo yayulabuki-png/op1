@@ -97,6 +97,46 @@ int main() {
                   "batched amplitude/stereo helper preserves stereo interpolation");
         }
     };
+    // Frequency updates can contain duplicate oscillator indices for unison.
+    // The active-bank helper must match scalar interpolation for all represented
+    // harmonics and must leave unrequested output slots untouched.
+    constexpr int kFrequencyBankOscillators = PianoModel::partials() * 2 + 2;
+    int frequencyBankIndices[kFrequencyBankOscillators];
+    for (int h = 0; h < PianoModel::partials(); ++h) {
+        frequencyBankIndices[h * 2] = h;
+        frequencyBankIndices[h * 2 + 1] = h;
+    }
+    frequencyBankIndices[kFrequencyBankOscillators - 2] = -1;
+    frequencyBankIndices[kFrequencyBankOscillators - 1] = PianoModel::partials();
+    float frequencyBankRatios[PianoModel::partials()] {};
+    float frequencyBankStereo[PianoModel::partials()] {};
+    const int sparseFrequencyIndices[] = {3, 3, 11, 64, -1, PianoModel::partials()};
+    float sparseFrequencyRatios[PianoModel::partials()];
+    float sparseFrequencyStereo[PianoModel::partials()];
+    std::fill(sparseFrequencyRatios,
+              sparseFrequencyRatios + PianoModel::partials(), -999.f);
+    std::fill(sparseFrequencyStereo,
+              sparseFrequencyStereo + PianoModel::partials(), -999.f);
+    PianoModel::partialRatioAndStereoBank(
+        dynamicNote, 0.5f, sparseFrequencyIndices,
+        int(sizeof(sparseFrequencyIndices) / sizeof(sparseFrequencyIndices[0])),
+        sparseFrequencyRatios, sparseFrequencyStereo);
+    for (int h : {3, 11, 64}) {
+        check(std::fabs(sparseFrequencyRatios[h] -
+                        PianoModel::partialRatio(dynamicNote, h, 0.5f)) <= 1e-7f,
+              "active partial ratio bank matches scalar curve for requested harmonic");
+        check(std::fabs(sparseFrequencyStereo[h] -
+                        PianoModel::partialStereo(dynamicNote, h, 0.5f)) <= 1e-7f,
+              "active partial stereo bank matches scalar curve for requested harmonic");
+    }
+    for (int h = 0; h < PianoModel::partials(); ++h) {
+        if (h != 3 && h != 11 && h != 64) {
+            check(sparseFrequencyRatios[h] == -999.f &&
+                  sparseFrequencyStereo[h] == -999.f,
+                  "active partial curve bank leaves inactive outputs untouched");
+        }
+    }
+
     checkBatchedCurves(pianodata::kPartialTimes[0] - 1.f);
     for (int point = 0; point < PianoModel::partialPoints(); ++point) {
         checkBatchedCurves(pianodata::kPartialTimes[point]);
@@ -108,6 +148,31 @@ int main() {
         }
     }
     checkBatchedCurves(pianodata::kPartialTimes[PianoModel::partialPoints() - 1] + 1.f);
+    const auto checkActiveFrequencyBank = [&](float seconds) {
+        PianoModel::partialRatioAndStereoBank(
+            dynamicNote, seconds, frequencyBankIndices,
+            kFrequencyBankOscillators, frequencyBankRatios, frequencyBankStereo);
+        for (int h = 0; h < PianoModel::partials(); ++h) {
+            check(std::fabs(frequencyBankRatios[h] -
+                            PianoModel::partialRatio(dynamicNote, h, seconds)) <= 1e-7f,
+                  "deduplicated active ratio bank matches scalar interpolation");
+            check(std::fabs(frequencyBankStereo[h] -
+                            PianoModel::partialStereo(dynamicNote, h, seconds)) <= 1e-7f,
+                  "deduplicated active stereo bank matches scalar interpolation");
+        }
+    };
+    checkActiveFrequencyBank(pianodata::kPartialTimes[0] - 1.f);
+    for (int point = 0; point < PianoModel::partialPoints(); ++point) {
+        checkActiveFrequencyBank(pianodata::kPartialTimes[point]);
+        if (point + 1 < PianoModel::partialPoints()) {
+            const float midpoint = 0.5f *
+                (pianodata::kPartialTimes[point] + pianodata::kPartialTimes[point + 1]);
+            checkActiveFrequencyBank(midpoint);
+        }
+    }
+    checkActiveFrequencyBank(
+        pianodata::kPartialTimes[PianoModel::partialPoints() - 1] + 1.f);
+
     float previousEnvelope = -1.f;
     bool envelopeChanges = false;
     for (int point = 0; point < PianoModel::envelopePoints(); ++point) {
