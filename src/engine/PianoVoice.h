@@ -270,13 +270,16 @@ public:
         const float startSeconds = float(double(t) / sr);
         updateOscillatorFrequencies(startSeconds);
 
-        // Scratch buffers below are fully written across the active block or
-        // partial bank before any consumer reads them; skip redundant zeroing.
+        // Scratch buffers are written before their consumers read them.
+        // Partial envelopes only need to cover oscillator-backed harmonics.
+        // Only oscillator-backed harmonics are consumed by the oscillator bank.
+        // The active list is ordered, so its last entry defines a SIMD-aligned prefix.
+        const int partialRenderCount = activePartialCount > 0
+            ? ((activePartialIndices[activePartialCount - 1] + 8) & ~7) : 0;
         float partialEnvelope[kChunk][PianoModel::partials()];
         float noiseEnvelope[kChunk][PianoModel::noiseBands()];
         float noisePanEnvelope[kChunk][PianoModel::noiseBands()];
         float noteEnvelope[kChunk];
-        std::array<float, PianoModel::partials()> partialDamper = partialDamperState;
         float bodyDamper = bodyDamperState;
         float partialFraction[kChunk];
         float partialCommonEnvelope[kChunk];
@@ -325,28 +328,26 @@ public:
             while (segmentEnd < n &&
                    partialSegmentAtFrame[segmentEnd] == segment)
                 ++segmentEnd;
-            for (int h = 0; h < PianoModel::partials(); ++h) {
+            for (int h = 0; h < partialRenderCount; ++h) {
                 const auto& curve = measured.partial[h].amplitude;
                 amplitudeBase[h] = curve[segment];
                 amplitudeDelta[h] = curve[segment + 1] - curve[segment];
             }
             dsp::renderPartialEnvelopeBank(
-                PianoModel::partials(), segmentEnd - envelopeFrame,
+                partialRenderCount, segmentEnd - envelopeFrame,
                 amplitudeBase, amplitudeDelta,
                 partialFraction + envelopeFrame,
                 partialCommonEnvelope + envelopeFrame,
                 partialKillGain + envelopeFrame,
-                masterGain, damping, partialDamper.data(),
+                masterGain, damping, partialDamperState.data(),
                 partialDamperStep.data(),
                 &partialEnvelope[envelopeFrame][0],
                 PianoModel::partials());
             envelopeFrame = segmentEnd;
         }
 
-        if (damping) {
-            partialDamperState = partialDamper;
+        if (damping)
             bodyDamperState = bodyDamper;
-        }
 
         float accum[2][kChunk][dsp::kKernelWidth] = {};
         dsp::renderOscillatorBank(

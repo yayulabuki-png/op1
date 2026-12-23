@@ -233,6 +233,114 @@ double runEnvelopeKernel(
 
 
 
+double runPartialEnvelopePrefixBenchmark(bool activePrefix, int& averagePrefix) {
+    constexpr int partials = fmvst::PianoModel::partials();
+    constexpr int frames = fmvst::kChunk;
+    constexpr int blocks = 1200;
+    constexpr double sampleRate = 48000.0;
+    constexpr float maxFrequency = 19000.f;
+    constexpr int testNotes[] = {36, 60, 84, 96};
+    int prefixSum = 0;
+    double checksum = 0.0;
+    double elapsedMs = 0.0;
+
+    for (int noteNumber : testNotes) {
+        const auto note = fmvst::PianoModel::lookup(noteNumber, 96);
+        const double fundamental = 440.0 * std::exp2(
+            (noteNumber - 69) / 12.0 + note.cents / 1200.0);
+        float startRatios[partials];
+        float startStereo[partials];
+        fmvst::PianoModel::partialRatioAndStereo(
+            note, 0.16f, startRatios, startStereo);
+
+        int activeIndices[partials];
+        int activeCount = 0;
+        int prefixCount = 0;
+        for (int h = 0; h < partials; ++h) {
+            const auto& partial = note.partial[h];
+            if (partial.peakAmplitude < 1e-5f)
+                continue;
+            const double frequency =
+                double(h + 1) * fundamental * startRatios[h];
+            if (frequency >= std::min(double(maxFrequency), sampleRate * 0.46))
+                continue;
+            activeIndices[activeCount++] = h;
+            prefixCount = (h + 8) & ~7;
+        }
+        prefixSum += prefixCount;
+
+        float amplitudeBase[partials];
+        float amplitudeDelta[partials];
+        float damperStep[partials];
+        float fraction[frames];
+        float common[frames];
+        float kill[frames];
+        float fullState[partials];
+        float activeState[partials];
+        float fullOutput[frames * partials] {};
+        float activeOutput[frames * partials] {};
+        for (int h = 0; h < partials; ++h) {
+            const auto& curve = note.partial[h].amplitude;
+            amplitudeBase[h] = curve[5];
+            amplitudeDelta[h] = curve[6] - curve[5];
+            damperStep[h] = 0.9997f - 0.0000005f * float(h);
+            fullState[h] = activeState[h] = 0.93f - 0.0001f * float(h);
+        }
+        for (int frame = 0; frame < frames; ++frame) {
+            fraction[frame] = float(frame) / float(frames);
+            common[frame] = 0.91f - 0.004f * float(frame);
+            kill[frame] = 1.f - 0.002f * float(frame);
+        }
+
+        // Check that every live harmonic and its damper state match the full bank.
+        fmvst::dsp::renderPartialEnvelopeBank(
+            partials, frames, amplitudeBase, amplitudeDelta, fraction,
+            common, kill, 0.82f, true, fullState, damperStep,
+            fullOutput, partials);
+        fmvst::dsp::renderPartialEnvelopeBank(
+            prefixCount, frames, amplitudeBase, amplitudeDelta, fraction,
+            common, kill, 0.82f, true, activeState, damperStep,
+            activeOutput, partials);
+        for (int index = 0; index < activeCount; ++index) {
+            const int h = activeIndices[index];
+            if (std::fabs(fullState[h] - activeState[h]) > 1e-7f)
+                return -1.0;
+            for (int frame = 0; frame < frames; ++frame) {
+                const float a = fullOutput[frame * partials + h];
+                const float b = activeOutput[frame * partials + h];
+                if (std::fabs(a - b) > 1e-7f)
+                    return -1.0;
+            }
+        }
+
+        // Reset state before timing and consume only live oscillator lanes.
+        for (int h = 0; h < partials; ++h)
+            fullState[h] = activeState[h] = 0.93f - 0.0001f * float(h);
+        float* state = activePrefix ? activeState : fullState;
+        const int renderCount = activePrefix ? prefixCount : partials;
+        float output[frames * partials] {};
+        const auto start = std::chrono::steady_clock::now();
+        for (int block = 0; block < blocks; ++block) {
+            fmvst::dsp::renderPartialEnvelopeBank(
+                renderCount, frames, amplitudeBase, amplitudeDelta, fraction,
+                common, kill, 0.82f, true, state, damperStep,
+                output, partials);
+            if (activeCount > 0) {
+                const int index = block % activeCount;
+                const int frame = (block * 7) % frames;
+                checksum += double(output[frame * partials + activeIndices[index]]);
+            }
+        }
+        const auto stop = std::chrono::steady_clock::now();
+        elapsedMs += std::chrono::duration<double, std::milli>(stop - start).count();
+    }
+
+    averagePrefix = prefixSum /
+        int(sizeof(testNotes) / sizeof(testNotes[0]));
+    checksumSink += checksum;
+    return elapsedMs;
+}
+
 double runCompactionCurveLookupBenchmark(bool sharedSegment) {
     constexpr int oscillators = 256;
     constexpr int partials = fmvst::PianoModel::partials();
@@ -755,6 +863,27 @@ int main() {
         "  speedup: %.3fx\n",
         scalarEnvelopeMs, selectedEnvelopeMs, envelopeSpeedup);
 
+    int averageActivePrefix = 0;
+    int ignoredAveragePrefix = 0;
+    const double fullPartialEnvelopeMs =
+        runPartialEnvelopePrefixBenchmark(false, ignoredAveragePrefix);
+    const double activePartialEnvelopeMs =
+        runPartialEnvelopePrefixBenchmark(true, averageActivePrefix);
+    if (fullPartialEnvelopeMs <= 0.0 || activePartialEnvelopeMs <= 0.0) {
+        std::fprintf(stderr, "Active-prefix partial-envelope parity check failed.\\n");
+        return 1;
+    }
+    const double activePartialEnvelopeSpeedup = activePartialEnvelopeMs > 0.0
+        ? fullPartialEnvelopeMs / activePartialEnvelopeMs : 0.0;
+    std::printf(
+        "Active-prefix partial-envelope microbenchmark (4 registers, 1200 blocks each)\n"
+        "  full 128 partials: %.3f ms\n"
+        "  active prefix:     %.3f ms\n"
+        "  average prefix:    %d / 128 partials\n"
+        "  speedup: %.3fx\n",
+        fullPartialEnvelopeMs, activePartialEnvelopeMs,
+        averageActivePrefix, activePartialEnvelopeSpeedup);
+
     const double scalarCompactionMs = runCompactionCurveLookupBenchmark(false);
     const double batchedCompactionMs = runCompactionCurveLookupBenchmark(true);
     const double compactionSpeedup = batchedCompactionMs > 0.0
@@ -882,5 +1011,6 @@ int main() {
            std::isfinite(uncachedFrequencyMs) && std::isfinite(cachedFrequencyMs) &&
            std::isfinite(independentCurveMs) && std::isfinite(sharedCurveMs) &&
            std::isfinite(fullFrequencyBankMs) && std::isfinite(activeFrequencyBankMs) &&
-           std::isfinite(independentNoteStartMs) && std::isfinite(sharedNoteStartMs) ? 0 : 1;
+           std::isfinite(independentNoteStartMs) && std::isfinite(sharedNoteStartMs) &&
+           fullPartialEnvelopeMs > 0.0 && activePartialEnvelopeMs > 0.0 ? 0 : 1;
 }
