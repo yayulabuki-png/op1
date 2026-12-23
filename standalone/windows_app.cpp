@@ -277,6 +277,7 @@ private:
 struct AudioBuffer {
     WAVEHDR header {};
     std::array<short, kMaximumAudioFrames * 2> samples {};
+    std::atomic<bool> ready {false};
 };
 
 struct Slider {
@@ -358,6 +359,7 @@ private:
         switch (message) {
             case WM_CREATE:
                 initializeUi();
+                loadAudioSettings();
                 refreshAudioDevices();
                 renderer->prepare(currentAudioRate);
                 startAudio();
@@ -430,6 +432,7 @@ private:
                 releaseAllNotes();
                 stopMidi();
                 stopAudio();
+                saveAudioSettings();
                 PostQuitMessage(0);
                 return 0;
 
@@ -857,7 +860,7 @@ private:
             return;
         }
 
-        audioBufferEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+        audioBufferEvent = CreateEventW(nullptr, FALSE, FALSE, nullptr);
         if (audioBufferEvent == nullptr) {
             audioError.store(MMSYSERR_NOMEM);
             stopAudio();
@@ -911,12 +914,22 @@ private:
     }
 
     static void CALLBACK waveOutCallback(HWAVEOUT, UINT message, DWORD_PTR instance,
-                                         DWORD_PTR, DWORD_PTR) {
+                                         DWORD_PTR parameter1, DWORD_PTR) {
         if (message != WOM_DONE)
             return;
         auto* self = reinterpret_cast<App*>(instance);
-        if (self != nullptr && self->audioBufferEvent != nullptr)
-            SetEvent(self->audioBufferEvent);
+        auto* completedHeader = reinterpret_cast<WAVEHDR*>(parameter1);
+        if (self == nullptr || completedHeader == nullptr)
+            return;
+
+        for (auto& buffer : self->audioBuffers) {
+            if (&buffer.header == completedHeader) {
+                buffer.ready.store(true, std::memory_order_release);
+                if (self->audioBufferEvent != nullptr)
+                    SetEvent(self->audioBufferEvent);
+                return;
+            }
+        }
     }
 
     void audioWorkerLoop() {
@@ -929,14 +942,13 @@ private:
                 break;
             }
 
-            ResetEvent(audioBufferEvent);
             if (!audioRunning.load())
                 break;
 
             for (auto& buffer : audioBuffers) {
                 if (!audioRunning.load())
                     break;
-                if ((buffer.header.dwFlags & WHDR_DONE) != 0)
+                if (buffer.ready.exchange(false, std::memory_order_acq_rel))
                     submitBuffer(buffer);
             }
         }
@@ -964,9 +976,11 @@ private:
 
         if (waveOut != nullptr) {
             waveOutReset(waveOut);
-            for (int i = 0; i < preparedBufferCount; ++i)
-                waveOutUnprepareHeader(waveOut, &audioBuffers[static_cast<size_t>(i)].header,
-                                       sizeof(WAVEHDR));
+            for (int i = 0; i < preparedBufferCount; ++i) {
+                auto& buffer = audioBuffers[static_cast<size_t>(i)];
+                waveOutUnprepareHeader(waveOut, &buffer.header, sizeof(WAVEHDR));
+                buffer.ready.store(false, std::memory_order_relaxed);
+            }
             preparedBufferCount = 0;
             waveOutClose(waveOut);
             waveOut = nullptr;
