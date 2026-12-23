@@ -372,7 +372,9 @@ struct PianoModel {
             oscillatorCount <= 0)
             return;
         constexpr int count = pianodata::kPartialPoints;
-        bool calculated[partials()] {};
+        // Callers pass an ordered active-harmonic list. Repeated adjacent
+        // indices (for unison oscillators) need only one curve interpolation.
+        int previousPartial = -1;
         const float* times = pianodata::kPartialTimes;
         const bool before = seconds <= times[0];
         const bool after = seconds >= times[count - 1];
@@ -388,9 +390,9 @@ struct PianoModel {
         }
         for (int i = 0; i < oscillatorCount; ++i) {
             const int h = partialIndices[i];
-            if (h < 0 || h >= partials() || calculated[h])
+            if (h < 0 || h >= partials() || h == previousPartial)
                 continue;
-            calculated[h] = true;
+            previousPartial = h;
             const auto& partial = data.partial[h];
             if (before) {
                 ratios[h] = partial.ratio[0];
