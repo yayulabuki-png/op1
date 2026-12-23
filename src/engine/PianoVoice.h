@@ -469,8 +469,9 @@ private:
 
     void updateOscillatorFrequencies(float seconds) {
         const double glideRatio = std::clamp(glideCurrent, 0.25, 4.0);
-        float measuredRatio[PianoModel::partials()] {};
-        float measuredStereo[PianoModel::partials()] {};
+        // The full partial bank is assigned below before any indexed read.
+        float measuredRatio[PianoModel::partials()];
+        float measuredStereo[PianoModel::partials()];
         PianoModel::partialRatioAndStereo(
             measured, seconds, measuredRatio, measuredStereo);
         for (int i = 0; i < count; ++i) {
