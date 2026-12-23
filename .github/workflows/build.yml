@@ -181,10 +181,103 @@ jobs:
           path: piano.wav
           retention-days: 7
 
+  validate_release:
+    name: Validate Windows release assets
+    needs: [windows]
+    if: github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && inputs.publish_release != true)
+    permissions:
+      actions: read
+      contents: read
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download VST3 package
+        uses: actions/download-artifact@v4
+        with:
+          name: fmvst-piano-windows-vst3
+          path: release-assets/vst3
+
+      - name: Download standalone package
+        uses: actions/download-artifact@v4
+        with:
+          name: fmvst-piano-standalone-windows
+          path: release-assets/standalone
+
+      - name: Validate package contents and create source checksums
+        shell: pwsh
+        run: |
+          if (!(Test-Path 'RELEASE.md')) {
+            throw 'RELEASE.md is missing.'
+          }
+          $tag = (Get-Content 'RELEASE.md' -TotalCount 1).Trim() -replace '^[#\s]+', ''
+          if ([string]::IsNullOrWhiteSpace($tag)) {
+            throw 'RELEASE.md must start with a non-empty release tag.'
+          }
+
+          $vst3 = 'release-assets/vst3/Fmvst-Piano-Windows-x64-VST3.zip'
+          $standalone = 'release-assets/standalone/Fmvst-Piano-Standalone-Windows-x64.zip'
+          foreach ($asset in @($vst3, $standalone)) {
+            if (!(Test-Path -LiteralPath $asset)) {
+              throw "Required Windows package is missing: $asset"
+            }
+            if ((Get-Item -LiteralPath $asset).Length -le 0) {
+              throw "Required Windows package is empty: $asset"
+            }
+          }
+
+          Expand-Archive -LiteralPath $vst3 -DestinationPath 'release-assets/verify-vst3' -Force
+          Expand-Archive -LiteralPath $standalone -DestinationPath 'release-assets/verify-standalone' -Force
+          $vst3Root = 'release-assets/verify-vst3/Fmvst Piano.vst3'
+          $requiredVst3Files = @(
+            "$vst3Root/Contents/x86_64-win/Fmvst Piano.vst3",
+            'release-assets/verify-vst3/install_vst3.ps1',
+            'release-assets/verify-vst3/uninstall_vst3.ps1'
+          )
+          foreach ($path in $requiredVst3Files) {
+            if (!(Test-Path -LiteralPath $path)) {
+              throw "VST3 package is missing required content: $path"
+            }
+          }
+          foreach ($path in @(
+            'release-assets/verify-standalone/Fmvst Piano.exe',
+            'release-assets/verify-standalone/README.md'
+          )) {
+            if (!(Test-Path -LiteralPath $path)) {
+              throw "Standalone package is missing required content: $path"
+            }
+          }
+
+          $archive = "release-assets/Fmvst-Piano-$tag-source.zip"
+          git archive --format=zip --output=$archive HEAD
+          if ($LASTEXITCODE -ne 0 -or !(Test-Path -LiteralPath $archive)) {
+            throw 'Failed to create the source archive.'
+          }
+
+          $checksumFile = "release-assets/Fmvst-Piano-$tag-SHA256SUMS.txt"
+          $checksumLines = @()
+          foreach ($asset in @($archive, $vst3, $standalone)) {
+            $hash = (Get-FileHash -LiteralPath $asset -Algorithm SHA256).Hash.ToLowerInvariant()
+            $checksumLines += "$hash  $(Split-Path -Leaf $asset)"
+          }
+          $checksumLines | Set-Content -LiteralPath $checksumFile -Encoding ascii
+          $checksumLines | ForEach-Object { Write-Host $_ }
+
+      - name: Upload validated release candidate
+        uses: actions/upload-artifact@v4
+        with:
+          name: fmvst-piano-windows-release-candidate
+          path: |
+            release-assets/Fmvst-Piano-*-source.zip
+            release-assets/Fmvst-Piano-*-SHA256SUMS.txt
+            release-assets/vst3/Fmvst-Piano-Windows-x64-VST3.zip
+            release-assets/standalone/Fmvst-Piano-Standalone-Windows-x64.zip
+          retention-days: 14
+
   release:
     name: Publish Windows release
     needs: [windows]
-    if: github.event_name == 'workflow_dispatch'
+    if: github.event_name == 'workflow_dispatch' && inputs.publish_release == true
     permissions:
       actions: read
       contents: write
