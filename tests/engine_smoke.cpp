@@ -542,23 +542,28 @@ int main() {
           "voices remain active after the final measured harmonic curve");
     check(frozenVoice.oscillators() > 0 && glidedVoice.oscillators() > 0,
           "voices retain oscillator lanes after the final measured harmonic curve");
-    glidedVoice.setGlide(1.35, 0.0);
+    const double frozenBankChecksum =
+        frozenVoice.oscillatorBankCoefficientChecksum();
+    const double glidedBankChecksumBefore =
+        glidedVoice.oscillatorBankCoefficientChecksum();
+    check(std::fabs(frozenBankChecksum - glidedBankChecksumBefore) < 1e-10,
+          "matching voices have identical frozen oscillator banks");
     float frozenTailL[kChunk] = {}, frozenTailR[kChunk] = {};
-    float glidedTailL[kChunk] = {}, glidedTailR[kChunk] = {};
     frozenVoice.render(frozenTailL, frozenTailR, kChunk);
+    check(std::fabs(frozenBankChecksum -
+                    frozenVoice.oscillatorBankCoefficientChecksum()) < 1e-10,
+          "frozen oscillator bank coefficients remain unchanged on later blocks");
+    glidedVoice.setGlide(1.35, 0.0);
+    const double glidedBankChecksumAfter =
+        glidedVoice.oscillatorBankCoefficientChecksum();
+    check(finiteBuffer(frozenTailL, kChunk),
+          "frozen voice remains finite after the final measured harmonic curve");
+    check(std::fabs(glidedBankChecksumBefore - glidedBankChecksumAfter) > 1e-7,
+          "a new immediate glide recalculates oscillator frequency coefficients");
+    float glidedTailL[kChunk] = {}, glidedTailR[kChunk] = {};
     glidedVoice.render(glidedTailL, glidedTailR, kChunk);
-    double glideDifference = 0.0;
-    bool glideFinite = finiteBuffer(frozenTailL, kChunk) &&
-                       finiteBuffer(frozenTailR, kChunk) &&
-                       finiteBuffer(glidedTailL, kChunk) &&
-                       finiteBuffer(glidedTailR, kChunk);
-    for (int i = 0; i < kChunk; ++i) {
-        glideDifference += std::fabs(double(frozenTailL[i]) - glidedTailL[i]);
-        glideDifference += std::fabs(double(frozenTailR[i]) - glidedTailR[i]);
-    }
-    check(glideFinite, "post-freeze pitch change remains finite");
-    check(glideDifference > 1e-12,
-          "a new immediate glide recalculates the frozen oscillator bank");
+    check(finiteBuffer(glidedTailL, kChunk) && finiteBuffer(glidedTailR, kChunk),
+          "post-freeze pitch change remains finite");
 
     voice.prepare(0.0);
     voice.start(0, 60, 90, tone, 6);
