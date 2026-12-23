@@ -542,6 +542,9 @@ int main() {
           "voices remain active after the final measured harmonic curve");
     check(frozenVoice.oscillators() > 0 && glidedVoice.oscillators() > 0,
           "voices retain oscillator lanes after the final measured harmonic curve");
+    check(frozenVoice.oscillatorFrequencyBankFrozen() &&
+          glidedVoice.oscillatorFrequencyBankFrozen(),
+          "oscillator frequency banks freeze after the final measured curve");
     const double frozenBankChecksum =
         frozenVoice.oscillatorBankCoefficientChecksum();
     const double glidedBankChecksumBefore =
