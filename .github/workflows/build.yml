@@ -6,6 +6,12 @@ on:
   pull_request:
     branches: [main, master]
   workflow_dispatch:
+    inputs:
+      publish_release:
+        description: "Publish the public GitHub release (requires verified redistribution rights)"
+        required: true
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -199,15 +205,12 @@ jobs:
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
+          PUBLISH_RELEASE: ${{ inputs.publish_release }}
         run: |
           if (!(Test-Path 'RELEASE.md')) {
             Write-Host 'No RELEASE.md - skipping release.'
             exit 0
           }
-          if (!(Test-Path 'LICENSE') -and !(Test-Path 'LICENSE.md')) {
-            throw 'Public release blocked: confirm redistribution rights and add LICENSE or LICENSE.md first.'
-          }
-
           $tag = (Get-Content 'RELEASE.md' -TotalCount 1).Trim() -replace '^[#\s]+', ''
           if ([string]::IsNullOrWhiteSpace($tag)) {
             throw 'RELEASE.md must start with a non-empty release tag.'
@@ -228,6 +231,15 @@ jobs:
           git archive --format=zip --output=$archive HEAD
           if ($LASTEXITCODE -ne 0) {
             throw 'Failed to create source archive.'
+          }
+
+          if ($env:PUBLISH_RELEASE -ne 'true') {
+            Write-Host "Release dry run passed for $tag. Set publish_release=true only after the project license and redistribution rights are verified."
+            exit 0
+          }
+
+          if (!(Test-Path 'LICENSE') -and !(Test-Path 'LICENSE.md')) {
+            throw 'Public release blocked: confirm redistribution rights and add LICENSE or LICENSE.md first.'
           }
 
           gh release view $tag *> $null
