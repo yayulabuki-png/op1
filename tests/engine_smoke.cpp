@@ -525,11 +525,11 @@ int main() {
     // final measured point. A later glide command must invalidate that frozen
     // bank and update oscillator coefficients again.
     PianoVoice frozenVoice, glidedVoice;
-    frozenVoice.prepare(8000.0);
-    glidedVoice.prepare(8000.0);
-    frozenVoice.start(0, 21, 127, tone, 91);
-    glidedVoice.start(0, 21, 127, tone, 91);
-    constexpr int kFinalCurveWarmupSamples = 104800; // 13.1 seconds at 8 kHz.
+    frozenVoice.prepare(48000.0);
+    glidedVoice.prepare(48000.0);
+    frozenVoice.start(0, 60, 127, tone, 91);
+    glidedVoice.start(0, 60, 127, tone, 91);
+    constexpr int kFinalCurveWarmupSamples = 628800; // 13.1 seconds at 48 kHz.
     constexpr int kFinalCurveWarmupBlocks =
         (kFinalCurveWarmupSamples + kChunk - 1) / kChunk;
     for (int block = 0; block < kFinalCurveWarmupBlocks; ++block) {
@@ -540,6 +540,8 @@ int main() {
     }
     check(frozenVoice.active && glidedVoice.active,
           "voices remain active after the final measured harmonic curve");
+    check(frozenVoice.oscillators() > 0 && glidedVoice.oscillators() > 0,
+          "voices retain oscillator lanes after the final measured harmonic curve");
     glidedVoice.setGlide(1.35, 0.0);
     float frozenTailL[kChunk] = {}, frozenTailR[kChunk] = {};
     float glidedTailL[kChunk] = {}, glidedTailR[kChunk] = {};
