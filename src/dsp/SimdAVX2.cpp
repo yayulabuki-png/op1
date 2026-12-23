@@ -236,8 +236,8 @@ extern "C" void fmvst_process_noise_bands_avx2(
 
         const __m256 filterInput = _mm256_sub_ps(input, x2);
         __m256 filtered = _mm256_mul_ps(b0, filterInput);
-        filtered = _mm256_sub_ps(filtered, _mm256_mul_ps(a1, y1));
-        filtered = _mm256_sub_ps(filtered, _mm256_mul_ps(a2, y2));
+        filtered = _mm256_fnmadd_ps(a1, y1, filtered);
+        filtered = _mm256_fnmadd_ps(a2, y2, filtered);
 
         x2 = _mm256_blendv_ps(x2, x1, activeMask);
         x1 = _mm256_blendv_ps(x1, input, activeMask);
