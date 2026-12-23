@@ -174,6 +174,7 @@ if(BUILD_TESTING)
   add_executable(piano_dsp_benchmark tests/dsp_benchmark.cpp)
   target_include_directories(piano_dsp_benchmark PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}"
+    "${FMVST_GENERATED_DATA_DIR}"
   )
   target_link_libraries(piano_dsp_benchmark PRIVATE fmvst_simd)
 
