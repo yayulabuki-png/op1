@@ -162,6 +162,8 @@ double runNoteStartCurveLookupBenchmark(bool sharedSegment) {
     const auto note = fmvst::PianoModel::lookup(60, 96);
     float ratios[partials];
     float stereo[partials];
+    float calibrationAmplitude[partials];
+    float calibrationStereo[partials];
     bool hasAmplitude[partials] {};
     for (int h = 0; h < partials; ++h) {
         for (int point = 0; point < points; ++point)
@@ -179,9 +181,18 @@ double runNoteStartCurveLookupBenchmark(bool sharedSegment) {
         if (sharedSegment) {
             fmvst::PianoModel::partialRatioAndStereo(
                 note, seconds, ratios, stereo);
+            fmvst::PianoModel::partialAmplitudeAndStereo(
+                note, seconds, calibrationAmplitude, calibrationStereo);
         }
 
         for (int h = 0; h < partials; ++h) {
+            const float amplitude = sharedSegment
+                ? calibrationAmplitude[h]
+                : fmvst::PianoModel::partialAmplitude(note, h, seconds);
+            const float widthStereo = sharedSegment
+                ? calibrationStereo[h]
+                : fmvst::PianoModel::partialStereo(note, h, seconds);
+            checksum += double(amplitude) * 0.2 + double(widthStereo) * 0.15;
             const float damperRatio = sharedSegment
                 ? ratios[h]
                 : fmvst::PianoModel::partialRatio(note, h, seconds);
