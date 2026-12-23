@@ -688,6 +688,56 @@ private:
             == MMSYSERR_NOERROR;
     }
 
+    void loadAudioSettings() {
+        const DWORD required = GetEnvironmentVariableW(L"APPDATA", nullptr, 0);
+        if (required > 1) {
+            std::vector<wchar_t> appData(static_cast<size_t>(required), L'\\0');
+            const DWORD written = GetEnvironmentVariableW(
+                L"APPDATA", appData.data(), required);
+            if (written > 0 && written < required) {
+                std::wstring folder(appData.data(), written);
+                folder += L"\\Fmvst Piano";
+                CreateDirectoryW(folder.c_str(), nullptr);
+                settingsFilePath = folder + L"\\settings.ini";
+            }
+        }
+        if (settingsFilePath.empty())
+            settingsFilePath = L".\\FmvstPiano.ini";
+
+        wchar_t savedDevice[256] {};
+        GetPrivateProfileStringW(L"Audio", L"OutputDevice",
+            L"Windows default output", savedDevice,
+            static_cast<DWORD>(std::size(savedDevice)), settingsFilePath.c_str());
+        preferredAudioDeviceName = savedDevice;
+
+        const int savedRate = GetPrivateProfileIntW(
+            L"Audio", L"SampleRate", kDefaultAudioRate, settingsFilePath.c_str());
+        if (savedRate == 44100 || savedRate == 48000 || savedRate == 96000)
+            currentAudioRate = savedRate;
+
+        const int savedFrames = GetPrivateProfileIntW(
+            L"Audio", L"BlockSize", kDefaultAudioFrames, settingsFilePath.c_str());
+        if (savedFrames == 128 || savedFrames == 256 || savedFrames == 512 ||
+            savedFrames == 1024 || savedFrames == 2048)
+            currentAudioFrames = savedFrames;
+    }
+
+    void saveAudioSettings() const {
+        if (settingsFilePath.empty())
+            return;
+        WritePrivateProfileStringW(L"Audio", L"OutputDevice",
+            selectedAudioDeviceName.c_str(), settingsFilePath.c_str());
+
+        wchar_t number[24] {};
+        swprintf_s(number, L"%d", currentAudioRate);
+        WritePrivateProfileStringW(L"Audio", L"SampleRate",
+            number, settingsFilePath.c_str());
+
+        swprintf_s(number, L"%d", currentAudioFrames);
+        WritePrivateProfileStringW(L"Audio", L"BlockSize",
+            number, settingsFilePath.c_str());
+    }
+
     void refreshAudioDevices() {
         SendMessageW(audioDeviceCombo, CB_RESETCONTENT, 0, 0);
         audioDeviceNames.clear();
@@ -711,9 +761,21 @@ private:
                 addDevice(i, caps.szPname);
         }
 
-        SendMessageW(audioDeviceCombo, CB_SETCURSEL, 0, 0);
-        audioDeviceId = WAVE_MAPPER;
-        selectedAudioDeviceName = L"Windows default output";
+        LRESULT selectedItem = 0;
+        for (size_t i = 0; i < audioDeviceNames.size(); ++i) {
+            if (audioDeviceNames[i] == preferredAudioDeviceName) {
+                selectedItem = static_cast<LRESULT>(i);
+                break;
+            }
+        }
+        SendMessageW(audioDeviceCombo, CB_SETCURSEL,
+                     static_cast<WPARAM>(selectedItem), 0);
+        audioDeviceId = static_cast<UINT>(SendMessageW(
+            audioDeviceCombo, CB_GETITEMDATA, static_cast<WPARAM>(selectedItem), 0));
+        selectedAudioDeviceName = audioDeviceNames.empty()
+            ? L"Windows default output"
+            : audioDeviceNames[static_cast<size_t>(selectedItem)];
+        preferredAudioDeviceName = selectedAudioDeviceName;
         refreshSampleRates();
         refreshBufferSizes();
         updateAudioInfo();
@@ -784,7 +846,7 @@ private:
         wchar_t info[128] {};
         const double blockMs = currentAudioRate > 0
                                    ? 1000.0 * currentAudioFrames / currentAudioRate : 0.0;
-        swprintf_s(info, L"%d frames  |  %.2f ms / block",
+        swprintf_s(info, L"%d samples  |  %.2f ms/block  |  3 queued",
                    currentAudioFrames, blockMs);
         SetWindowTextW(audioInfoLabel, info);
     }
@@ -911,6 +973,8 @@ private:
                    selectedAudioDeviceName.c_str(), currentAudioRate);
         setStatus(status);
         updateAudioInfo();
+        preferredAudioDeviceName = selectedAudioDeviceName;
+        saveAudioSettings();
     }
 
     static void CALLBACK waveOutCallback(HWAVEOUT, UINT message, DWORD_PTR instance,
@@ -1275,6 +1339,8 @@ private:
     std::array<AudioBuffer, kAudioBufferCount> audioBuffers {};
     std::vector<std::wstring> audioDeviceNames;
     std::wstring selectedAudioDeviceName {L"Windows default output"};
+    std::wstring preferredAudioDeviceName {L"Windows default output"};
+    std::wstring settingsFilePath;
     UINT audioDeviceId = WAVE_MAPPER;
     int currentAudioRate = kDefaultAudioRate;
     int currentAudioFrames = kDefaultAudioFrames;
