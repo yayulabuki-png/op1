@@ -2076,6 +2076,21 @@ private:
         return -1;
     }
 
+    void invalidateKeyboard() {
+        if (hwnd == nullptr)
+            return;
+        RECT client {};
+        GetClientRect(hwnd, &client);
+        RECT dirty = keyboardArea(client);
+        dirty.left = std::max<LONG>(0, dirty.left - 2);
+        dirty.top = std::max<LONG>(0, dirty.top - 2);
+        dirty.right = std::min<LONG>(client.right, dirty.right + 2);
+        dirty.bottom = std::min<LONG>(client.bottom, dirty.bottom + 30);
+        // Key presses only change the key bed and its octave labels. Avoid
+        // repainting the audio selectors and all tone controls for each note.
+        InvalidateRect(hwnd, &dirty, FALSE);
+    }
+
     void handleMouseDown(int x, int y) {
         const int note = hitTestPiano(x, y);
         if (note < 0)
@@ -2083,7 +2098,7 @@ private:
         SetCapture(hwnd);
         mouseHeldNote = note;
         commands.push({kNoteOn, 0, note, 100, 0.0f});
-        InvalidateRect(hwnd, nullptr, FALSE);
+        invalidateKeyboard();
     }
 
     void handleMouseUp() {
@@ -2097,7 +2112,7 @@ private:
             commands.push({kNoteOff, 0, mouseHeldNote, 0, 0.0f});
             mouseHeldNote = -1;
             if (hwnd != nullptr)
-                InvalidateRect(hwnd, nullptr, FALSE);
+                invalidateKeyboard();
         }
     }
 
@@ -2127,7 +2142,7 @@ private:
             return;
         computerHeldNotes[static_cast<size_t>(note)] = true;
         commands.push({kNoteOn, 0, note, 92, 0.0f});
-        InvalidateRect(hwnd, nullptr, FALSE);
+        invalidateKeyboard();
     }
 
     void handleKeyUp(WPARAM key) {
@@ -2140,7 +2155,7 @@ private:
             return;
         computerHeldNotes[static_cast<size_t>(note)] = false;
         commands.push({kNoteOff, 0, note, 0, 0.0f});
-        InvalidateRect(hwnd, nullptr, FALSE);
+        invalidateKeyboard();
     }
 
     void releaseComputerKeys() {
@@ -2151,7 +2166,7 @@ private:
             }
         }
         setSustainDepth(0);
-        InvalidateRect(hwnd, nullptr, FALSE);
+        invalidateKeyboard();
     }
 
     void releaseAllNotes() {
