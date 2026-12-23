@@ -50,6 +50,16 @@ public:
 
     int oscillators() const { return used; }
 
+    // Damper closure uses three fixed frequency bands. Expose the bucket
+    // mapping so its exact boundaries can be parity-tested independently.
+    static int damperT60BandIndex(float frequency) {
+        if (frequency < 420.f)
+            return 0;
+        if (frequency < 1800.f)
+            return 1;
+        return 2;
+    }
+
     void start(int ch, int n, int velocity, const PianoTone& tone,
                uint64_t stamp, float softPedal = 0.f) {
         n = std::clamp(n, 21, 108);
@@ -525,14 +535,22 @@ private:
         bodyDamperClosedStep = float(std::exp(-6.90775527898 / (0.80 * sr)));
         bodyDamperOpenStep = float(
             std::exp(-6.90775527898 / (double(openT60) * sr)));
+        // The closed T60 has only three possible values. Reuse its sample-rate
+        // coefficients across all 128 partials instead of evaluating exp per
+        // harmonic; the low-band value is already the body closed step.
+        const float closedSteps[3] = {
+            bodyDamperClosedStep,
+            float(std::exp(-6.90775527898 / (0.63 * sr))),
+            float(std::exp(-6.90775527898 / (0.46 * sr)))
+        };
         for (int h = 0; h < PianoModel::partials(); ++h) {
             const float ratio = partialRatios[h];
             const float frequency = float((h + 1) * f0 * ratio);
             const float closedT60 = damperT60(frequency);
+            const int closedBand = damperT60BandIndex(frequency);
             const float partialOpenT60 = std::clamp(
                 measured.partial[h].decayT20 * 3.0f, closedT60, 7.f);
-            partialDamperClosedStep[h] = float(
-                std::exp(-6.90775527898 / (double(closedT60) * sr)));
+            partialDamperClosedStep[h] = closedSteps[closedBand];
             partialDamperOpenStep[h] = float(
                 std::exp(-6.90775527898 / (double(partialOpenT60) * sr)));
         }
@@ -569,11 +587,8 @@ private:
     }
 
     static float damperT60(float frequency) {
-        if (frequency < 420.f)
-            return 0.80f;
-        if (frequency < 1800.f)
-            return 0.63f;
-        return 0.46f;
+        static constexpr float values[3] = {0.80f, 0.63f, 0.46f};
+        return values[damperT60BandIndex(frequency)];
     }
 
     static float partialGain(float frequency, const PianoTone& tone) {

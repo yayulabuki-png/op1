@@ -244,6 +244,31 @@ int main() {
         }
     }
 
+
+    // The three cached closed-damper coefficients must select the same
+    // exponential as the former per-harmonic calculation at every band edge.
+    constexpr double damperTestRates[] = {22050.0, 44100.0, 48000.0, 96000.0, 192000.0};
+    constexpr float damperTestFrequencies[] = {
+        0.f, 100.f, 419.999f, 420.f, 420.001f,
+        1000.f, 1799.999f, 1800.f, 1800.001f, 8000.f, 19000.f
+    };
+    for (double rate : damperTestRates) {
+        const float closedSteps[3] = {
+            float(std::exp(-6.90775527898 / (0.80 * rate))),
+            float(std::exp(-6.90775527898 / (0.63 * rate))),
+            float(std::exp(-6.90775527898 / (0.46 * rate)))
+        };
+        for (float frequency : damperTestFrequencies) {
+            const int band = PianoVoice::damperT60BandIndex(frequency);
+            const float oldT60 = frequency < 420.f ? 0.80f
+                : (frequency < 1800.f ? 0.63f : 0.46f);
+            const float expected = float(
+                std::exp(-6.90775527898 / (double(oldT60) * rate)));
+            check(closedSteps[band] == expected,
+                  "cached closed damper step matches original per-partial exponential");
+        }
+    }
+
     PianoTone tone;
     PianoVoice voice;
     voice.prepare(48000.0);

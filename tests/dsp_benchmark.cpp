@@ -202,6 +202,41 @@ double runSympatheticDecayLookupBenchmark(bool fullLookup) {
     return std::chrono::duration<double, std::milli>(stop - start).count();
 }
 
+
+double runDamperClosedStepBenchmark(bool cached) {
+    constexpr int partials = fmvst::PianoModel::partials();
+    constexpr int iterations = 12000;
+    constexpr double sampleRate = 48000.0;
+    constexpr double ln1000 = 6.90775527898;
+    float frequencies[partials];
+    for (int h = 0; h < partials; ++h)
+        frequencies[h] = 110.f * float(h + 1) *
+                         (1.f + 0.0001f * float(h % 17));
+
+    double checksum = 0.0;
+    const auto start = std::chrono::steady_clock::now();
+    for (int iteration = 0; iteration < iterations; ++iteration) {
+        float closedSteps[3];
+        if (cached) {
+            closedSteps[0] = float(std::exp(-ln1000 / (0.80 * sampleRate)));
+            closedSteps[1] = float(std::exp(-ln1000 / (0.63 * sampleRate)));
+            closedSteps[2] = float(std::exp(-ln1000 / (0.46 * sampleRate)));
+        }
+        for (int h = 0; h < partials; ++h) {
+            const float frequency = frequencies[h];
+            const float closedT60 = frequency < 420.f ? 0.80f
+                : (frequency < 1800.f ? 0.63f : 0.46f);
+            const float step = cached
+                ? closedSteps[frequency < 420.f ? 0 : (frequency < 1800.f ? 1 : 2)]
+                : float(std::exp(-ln1000 / (double(closedT60) * sampleRate)));
+            checksum += double(step) * (1.0 + 0.0001 * h);
+        }
+    }
+    const auto stop = std::chrono::steady_clock::now();
+    checksumSink += checksum;
+    return std::chrono::duration<double, std::milli>(stop - start).count();
+}
+
 double runFrequencyUpdateBenchmark(bool cached) {
     constexpr int oscillators = 256;
     constexpr int partials = 128;
@@ -543,6 +578,17 @@ int main() {
         "  speedup: %.3fx\n",
         fullSympatheticLookupMs, scalarSympatheticLookupMs, sympatheticLookupSpeedup);
 
+    const double uncachedDamperStepMs = runDamperClosedStepBenchmark(false);
+    const double cachedDamperStepMs = runDamperClosedStepBenchmark(true);
+    const double damperStepSpeedup = cachedDamperStepMs > 0.0
+        ? uncachedDamperStepMs / cachedDamperStepMs : 0.0;
+    std::printf(
+        "Closed damper coefficient microbenchmark (128 partials, 12000 note starts)\n"
+        "  per-partial exp: %.3f ms\n"
+        "  three cached exp: %.3f ms\n"
+        "  speedup: %.3fx\n",
+        uncachedDamperStepMs, cachedDamperStepMs, damperStepSpeedup);
+
     const double uncachedFrequencyMs = runFrequencyUpdateBenchmark(false);
     const double cachedFrequencyMs = runFrequencyUpdateBenchmark(true);
     const double frequencySpeedup = cachedFrequencyMs > 0.0
@@ -594,6 +640,7 @@ int main() {
            std::isfinite(scalarCompactionMs) && std::isfinite(batchedCompactionMs) &&
            std::isfinite(scalarPeakMs) && std::isfinite(cachedPeakMs) &&
            std::isfinite(fullSympatheticLookupMs) && std::isfinite(scalarSympatheticLookupMs) &&
+           std::isfinite(uncachedDamperStepMs) && std::isfinite(cachedDamperStepMs) &&
            std::isfinite(uncachedFrequencyMs) && std::isfinite(cachedFrequencyMs) &&
            std::isfinite(independentCurveMs) && std::isfinite(sharedCurveMs) &&
            std::isfinite(fullFrequencyBankMs) && std::isfinite(activeFrequencyBankMs) &&
