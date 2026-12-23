@@ -18,12 +18,14 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <chrono>
 #include <cmath>
 #include <cstdlib>
 #include <cwchar>
 #include <cstdint>
 #include <memory>
 #include <iterator>
+#include <limits>
 #include <string>
 #include <thread>
 #include <vector>
@@ -38,6 +40,8 @@ constexpr wchar_t kWindowTitle[] = L"Fmvst Piano";
 
 constexpr int kDefaultAudioRate = 48000;
 constexpr int kDefaultAudioFrames = 512;
+constexpr int kDefaultWasapiRate = 96000;
+constexpr int kDefaultWasapiFrames = 256;
 constexpr int kMaximumAudioFrames = 8192;
 constexpr int kMaximumPortAudioFrames = 65536;
 constexpr int kAudioBufferCount = 3;
@@ -409,6 +413,13 @@ struct AudioBuffer {
     WAVEHDR header {};
     std::array<short, kMaximumAudioFrames * 2> samples {};
     std::atomic<bool> ready {false};
+};
+
+struct WasapiProbeMetrics {
+    std::atomic<unsigned long> callbackCount {0};
+    std::atomic<unsigned long> outputUnderflows {0};
+    std::atomic<unsigned long> minimumFrames {std::numeric_limits<unsigned long>::max()};
+    std::atomic<unsigned long> maximumFrames {0};
 };
 
 struct Slider {
@@ -1060,19 +1071,46 @@ private:
         return &audioDevices[static_cast<size_t>(selection)];
     }
 
-    PaWasapiStreamInfo makeWasapiStreamInfo() const {
+    static PaWasapiStreamInfo makeWasapiStreamInfo(AudioDriver driver) {
         PaWasapiStreamInfo info {};
         info.size = sizeof(info);
         info.hostApiType = paWASAPI;
         info.version = 1;
-        info.flags = currentAudioDriver == AudioDriver::WasapiExclusive
-                         ? (paWinWasapiExclusive | paWinWasapiExplicitSampleFormat)
-                         : paWinWasapiAutoConvert;
-        info.threadPriority = currentAudioDriver == AudioDriver::WasapiExclusive
-                                  ? eThreadPriorityProAudio : eThreadPriorityAudio;
+        // Request MMCSS Pro Audio scheduling for both WASAPI modes. PortAudio
+        // only applies threadPriority when the corresponding flag is present.
+        info.flags = paWinWasapiThreadPriority;
+        if (driver == AudioDriver::WasapiExclusive) {
+            info.flags |= paWinWasapiExclusive | paWinWasapiExplicitSampleFormat;
+        } else {
+            // Shared mode may need Windows PCM auto-conversion when the
+            // endpoint mix format differs from the app rate (e.g. 96 kHz).
+            info.flags |= paWinWasapiAutoConvert;
+        }
+        info.threadPriority = eThreadPriorityProAudio;
         info.streamCategory = eAudioCategoryGameMedia;
         info.streamOption = eStreamOptionNone;
         return info;
+    }
+
+    PaWasapiStreamInfo makeWasapiStreamInfo() const {
+        return makeWasapiStreamInfo(currentAudioDriver);
+    }
+
+    static double wasapiSuggestedLatency(AudioDriver driver, int sampleRate,
+                                         int framesPerBuffer, double fallback) {
+        if (driver == AudioDriver::WasapiExclusive) {
+            // Exclusive event mode starts from the requested app period, then
+            // lets PortAudio clamp to the device's minimum legal period.
+            return 0.0;
+        }
+        if (driver == AudioDriver::WasapiShared && sampleRate > 0 &&
+            framesPerBuffer > 0) {
+            // PortAudio's WASAPI Shared backend builds a host buffer from
+            // userFrames + max(userFrames, suggestedLatency * sampleRate).
+            // One app block requests the smallest two-block host buffer.
+            return static_cast<double>(framesPerBuffer) / sampleRate;
+        }
+        return std::isfinite(fallback) && fallback >= 0.0 ? fallback : 0.0;
     }
 
     bool isAudioFormatSupported(int sampleRate) const {
@@ -1101,7 +1139,9 @@ private:
         output.device = device->portAudioDevice;
         output.channelCount = 2;
         output.sampleFormat = paInt16;
-        output.suggestedLatency = deviceInfo->defaultLowOutputLatency;
+        output.suggestedLatency = wasapiSuggestedLatency(
+            currentAudioDriver, sampleRate, currentAudioFrames,
+            deviceInfo->defaultLowOutputLatency);
 #if defined(PA_USE_WASAPI)
         PaWasapiStreamInfo wasapiInfo {};
         if (currentAudioDriver == AudioDriver::WasapiShared ||
@@ -1144,15 +1184,21 @@ private:
             currentAudioDriver = AudioDriver::WasapiShared;
         }
 
+        const bool wasapiDriver = currentAudioDriver == AudioDriver::WasapiShared ||
+                                  currentAudioDriver == AudioDriver::WasapiExclusive;
         const int savedRate = GetPrivateProfileIntW(
-            L"Audio", L"SampleRate", kDefaultAudioRate, settingsFilePath.c_str());
+            L"Audio", L"SampleRate", -1, settingsFilePath.c_str());
         if (savedRate >= 22050 && savedRate <= 384000)
             currentAudioRate = savedRate;
+        else
+            currentAudioRate = wasapiDriver ? kDefaultWasapiRate : kDefaultAudioRate;
 
         const int savedFrames = GetPrivateProfileIntW(
-            L"Audio", L"BlockSize", kDefaultAudioFrames, settingsFilePath.c_str());
-        if (savedFrames >= 0 && savedFrames <= kMaximumPortAudioFrames)
+            L"Audio", L"BlockSize", -1, settingsFilePath.c_str());
+        if (savedFrames >= 32 && savedFrames <= kMaximumPortAudioFrames)
             currentAudioFrames = savedFrames;
+        else
+            currentAudioFrames = wasapiDriver ? kDefaultWasapiFrames : kDefaultAudioFrames;
     }
 
     void saveAudioSettings() const {
@@ -1563,7 +1609,9 @@ private:
         output.device = selectedPortAudioDevice;
         output.channelCount = 2;
         output.sampleFormat = paInt16;
-        output.suggestedLatency = deviceInfo->defaultLowOutputLatency;
+        output.suggestedLatency = wasapiSuggestedLatency(
+            currentAudioDriver, currentAudioRate, currentAudioFrames,
+            deviceInfo->defaultLowOutputLatency);
 #if defined(PA_USE_WASAPI)
         if (currentAudioDriver == AudioDriver::WasapiShared ||
             currentAudioDriver == AudioDriver::WasapiExclusive) {
@@ -2207,6 +2255,126 @@ private:
     }
 
 public:
+    static int wasapiProbeCallback(const void*, void* outputBuffer,
+                                   unsigned long frameCount,
+                                   const PaStreamCallbackTimeInfo*,
+                                   PaStreamCallbackFlags callbackFlags,
+                                   void* userData) {
+        auto* metrics = static_cast<WasapiProbeMetrics*>(userData);
+        if (metrics == nullptr || outputBuffer == nullptr)
+            return paAbort;
+        if ((callbackFlags & paOutputUnderflow) != 0)
+            metrics->outputUnderflows.fetch_add(1, std::memory_order_relaxed);
+        ZeroMemory(outputBuffer, static_cast<SIZE_T>(frameCount) * 2u * sizeof(short));
+        metrics->callbackCount.fetch_add(1, std::memory_order_relaxed);
+
+        unsigned long minimum = metrics->minimumFrames.load(std::memory_order_relaxed);
+        while (frameCount < minimum &&
+               !metrics->minimumFrames.compare_exchange_weak(
+                   minimum, frameCount, std::memory_order_relaxed)) {}
+        unsigned long maximum = metrics->maximumFrames.load(std::memory_order_relaxed);
+        while (frameCount > maximum &&
+               !metrics->maximumFrames.compare_exchange_weak(
+                   maximum, frameCount, std::memory_order_relaxed)) {}
+        return paContinue;
+    }
+
+    static int runWasapi96k256DeviceProbe() {
+#if defined(PA_USE_WASAPI)
+        const PaHostApiIndex wasapiIndex = Pa_HostApiTypeIdToHostApiIndex(paWASAPI);
+        if (wasapiIndex < 0)
+            return 0;
+
+        const PaHostApiInfo* hostInfo = Pa_GetHostApiInfo(wasapiIndex);
+        if (hostInfo == nullptr)
+            return 0;
+
+        std::vector<PaDeviceIndex> candidates;
+        if (hostInfo->defaultOutputDevice >= 0)
+            candidates.push_back(hostInfo->defaultOutputDevice);
+        const PaDeviceIndex count = Pa_GetDeviceCount();
+        for (PaDeviceIndex i = 0; i < count; ++i) {
+            const PaDeviceInfo* info = Pa_GetDeviceInfo(i);
+            if (info == nullptr || info->hostApi != wasapiIndex ||
+                info->maxOutputChannels < 2 ||
+                std::find(candidates.begin(), candidates.end(), i) != candidates.end())
+                continue;
+            candidates.push_back(i);
+        }
+
+        for (const PaDeviceIndex device : candidates) {
+            const PaDeviceInfo* deviceInfo = Pa_GetDeviceInfo(device);
+            if (deviceInfo == nullptr || deviceInfo->maxOutputChannels < 2)
+                continue;
+
+            PaWasapiStreamInfo wasapiInfo =
+                makeWasapiStreamInfo(AudioDriver::WasapiShared);
+            PaStreamParameters output {};
+            output.device = device;
+            output.channelCount = 2;
+            output.sampleFormat = paInt16;
+            output.suggestedLatency = wasapiSuggestedLatency(
+                AudioDriver::WasapiShared, kDefaultWasapiRate,
+                kDefaultWasapiFrames, deviceInfo->defaultLowOutputLatency);
+            output.hostApiSpecificStreamInfo = &wasapiInfo;
+
+            // If no endpoint advertises 96 kHz with shared-mode conversion,
+            // the app's format selector will fall back to the device's rates.
+            if (Pa_IsFormatSupported(nullptr, &output,
+                                     static_cast<double>(kDefaultWasapiRate)) != paFormatIsSupported)
+                continue;
+
+            WasapiProbeMetrics metrics;
+            PaStream* stream = nullptr;
+            PaError result = Pa_OpenStream(
+                &stream, nullptr, &output, static_cast<double>(kDefaultWasapiRate),
+                static_cast<unsigned long>(kDefaultWasapiFrames), paNoFlag,
+                wasapiProbeCallback, &metrics);
+            if (result != paNoError || stream == nullptr)
+                return 17;
+
+            result = Pa_StartStream(stream);
+            if (result != paNoError) {
+                Pa_CloseStream(stream);
+                return 18;
+            }
+
+            // Exercise fixed 256-frame callbacks on an actual WASAPI endpoint.
+            Sleep(500);
+            const PaError active = Pa_IsStreamActive(stream);
+            const PaStreamInfo* streamInfo = Pa_GetStreamInfo(stream);
+            const double actualSampleRate =
+                streamInfo != nullptr ? streamInfo->sampleRate : 0.0;
+            unsigned int hostInputFrames = 0;
+            unsigned int hostOutputFrames = 0;
+            const PaError bufferResult = PaWasapi_GetFramesPerHostBuffer(
+                stream, &hostInputFrames, &hostOutputFrames);
+            const unsigned long callbacks =
+                metrics.callbackCount.load(std::memory_order_relaxed);
+            const unsigned long minimumFrames =
+                metrics.minimumFrames.load(std::memory_order_relaxed);
+            const unsigned long maximumFrames =
+                metrics.maximumFrames.load(std::memory_order_relaxed);
+            const unsigned long underflows =
+                metrics.outputUnderflows.load(std::memory_order_relaxed);
+
+            Pa_StopStream(stream);
+            Pa_CloseStream(stream);
+
+            if (active != 1 ||
+                std::fabs(actualSampleRate - kDefaultWasapiRate) > 1.0 ||
+                bufferResult != paNoError || hostOutputFrames < kDefaultWasapiFrames ||
+                callbacks < 50 || minimumFrames != kDefaultWasapiFrames ||
+                maximumFrames != kDefaultWasapiFrames || underflows != 0)
+                return 19;
+
+            return 0;
+        }
+#endif
+        // No suitable 96 kHz WASAPI endpoint is available in this environment.
+        return 0;
+    }
+
     static int runAudioBackendSelfTest() {
         const PaError initResult = Pa_Initialize();
         if (initResult != paNoError)
@@ -2256,7 +2424,10 @@ public:
             }
         }
 
+        const int wasapiProbeResult = hasWasapi ? runWasapi96k256DeviceProbe() : 0;
         Pa_Terminate();
+        if (wasapiProbeResult != 0)
+            return wasapiProbeResult;
         if (!hasWasapi || !hasMme)
             return 16;
 #if defined(PA_USE_ASIO)
@@ -2287,6 +2458,17 @@ public:
         if (discreteSizes != std::vector<int>({96, 256, 768}))
             return false;
         if (!legalAsioBufferSizes(64, 1024, 256, -2).empty())
+            return false;
+        const double shared96k256Latency = wasapiSuggestedLatency(
+            AudioDriver::WasapiShared, kDefaultWasapiRate,
+            kDefaultWasapiFrames, 0.010);
+        if (std::fabs(shared96k256Latency -
+                      (double(kDefaultWasapiFrames) / kDefaultWasapiRate)) > 1e-12 ||
+            wasapiSuggestedLatency(AudioDriver::WasapiExclusive,
+                                   kDefaultWasapiRate, kDefaultWasapiFrames,
+                                   0.010) != 0.0 ||
+            wasapiSuggestedLatency(AudioDriver::WinMM, kDefaultWasapiRate,
+                                   kDefaultWasapiFrames, 0.010) != 0.010)
             return false;
 
         // Overflow recovery must discard ambiguous queued note events. This
@@ -2366,6 +2548,46 @@ public:
                 rendered += frames;
             }
             if (peak <= 10 || earlyPeak <= 1 || bodyPeak <= 1 || tailPeak <= 1)
+                return false;
+        }
+
+        // Dedicated WASAPI target profile: render a sustained eight-note
+        // chord at the exact 96 kHz / 256-frame callback size. This checks the
+        // fixed-block path and verifies useful average realtime headroom.
+        {
+            CommandQueue wasapiQueue;
+            auto wasapiRenderer = std::make_unique<PianoRenderer>(wasapiQueue);
+            wasapiRenderer->prepare(kDefaultWasapiRate);
+            constexpr std::array<int, 8> wasapiChord = {
+                48, 52, 55, 60, 64, 67, 72, 76
+            };
+            for (const int note : wasapiChord)
+                wasapiQueue.push({kNoteOn, 0, note, 92, 0.0f});
+
+            constexpr int callbackCount =
+                (kDefaultWasapiRate * 2) / kDefaultWasapiFrames;
+            std::array<short, kDefaultWasapiFrames * 2> pcm {};
+            long peak = 0;
+            long releaseTailPeak = 0;
+            const auto start = std::chrono::steady_clock::now();
+            for (int callback = 0; callback < callbackCount; ++callback) {
+                if (callback == callbackCount / 2) {
+                    for (const int note : wasapiChord)
+                        wasapiQueue.push({kNoteOff, 0, note, 0, 0.0f});
+                }
+                wasapiRenderer->renderPcm16(pcm.data(), kDefaultWasapiFrames);
+                for (const short sample : pcm) {
+                    const long value = std::labs(static_cast<long>(sample));
+                    peak = std::max(peak, value);
+                    if (callback >= callbackCount / 2)
+                        releaseTailPeak = std::max(releaseTailPeak, value);
+                }
+            }
+            const double elapsedSeconds = std::chrono::duration<double>(
+                std::chrono::steady_clock::now() - start).count();
+            // Render two seconds of audio in under 1.5 seconds (25% average
+            // headroom) on the hosted Windows runner.
+            if (peak <= 10 || releaseTailPeak <= 1 || elapsedSeconds >= 1.5)
                 return false;
         }
 
