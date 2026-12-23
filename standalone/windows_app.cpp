@@ -292,7 +292,7 @@ struct Slider {
 class App {
 public:
     App() : renderer(std::make_unique<PianoRenderer>(commands)) {
-        controlBackgroundBrush = CreateSolidBrush(RGB(22, 25, 31));
+        controlBackgroundBrush = CreateSolidBrush(RGB(31, 38, 49));
         sliderData = {{
             {2001, kBrightness, L"Brightness", nullptr, nullptr, 50},
             {2002, kWarmth, L"Warmth", nullptr, nullptr, 65},
@@ -371,10 +371,12 @@ private:
                 return 1;
 
             case WM_CTLCOLORSTATIC:
-            case WM_CTLCOLORBTN: {
+            case WM_CTLCOLORBTN:
+            case WM_CTLCOLOREDIT:
+            case WM_CTLCOLORLISTBOX: {
                 HDC dc = reinterpret_cast<HDC>(wParam);
-                SetTextColor(dc, RGB(224, 230, 238));
-                SetBkColor(dc, RGB(22, 25, 31));
+                SetTextColor(dc, RGB(229, 234, 242));
+                SetBkColor(dc, RGB(31, 38, 49));
                 SetBkMode(dc, OPAQUE);
                 return reinterpret_cast<LRESULT>(controlBackgroundBrush);
             }
@@ -1065,6 +1067,27 @@ private:
         HBRUSH background = CreateSolidBrush(RGB(22, 25, 31));
         FillRect(dc, &client, background);
         DeleteObject(background);
+
+        // A single raised control surface groups MIDI and audio setup above the
+        // instrument view, matching the application's dark navy visual language.
+        RECT setupPanel {14, 12, client.right - 14, 94};
+        HBRUSH panelBrush = CreateSolidBrush(RGB(31, 38, 49));
+        HPEN panelPen = CreatePen(PS_SOLID, 1, RGB(55, 66, 82));
+        HGDIOBJ oldPanelBrush = SelectObject(dc, panelBrush);
+        HGDIOBJ oldPanelPen = SelectObject(dc, panelPen);
+        RoundRect(dc, setupPanel.left, setupPanel.top, setupPanel.right,
+                  setupPanel.bottom, 14, 14);
+        SelectObject(dc, oldPanelBrush);
+        SelectObject(dc, oldPanelPen);
+        DeleteObject(panelPen);
+        DeleteObject(panelBrush);
+
+        HPEN dividerPen = CreatePen(PS_SOLID, 1, RGB(58, 70, 86));
+        HGDIOBJ oldDividerPen = SelectObject(dc, dividerPen);
+        MoveToEx(dc, 24, 50, nullptr);
+        LineTo(dc, client.right - 24, 50);
+        SelectObject(dc, oldDividerPen);
+        DeleteObject(dividerPen);
 
         SetBkMode(dc, TRANSPARENT);
         SetTextColor(dc, RGB(238, 241, 245));
