@@ -14,7 +14,7 @@ on:
         default: false
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -185,6 +185,9 @@ jobs:
     name: Publish Windows release
     needs: [windows]
     if: github.event_name == 'workflow_dispatch'
+    permissions:
+      actions: read
+      contents: write
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -268,7 +271,11 @@ jobs:
           }
 
           gh release view $tag *> $null
-          if ($LASTEXITCODE -ne 0) {
+          $releaseViewExitCode = $LASTEXITCODE
+          if ($releaseViewExitCode -eq 0 -and -not $tagExists) {
+            throw "GitHub release $tag exists, but its Git tag is missing. Refusing to replace assets without a verified tag."
+          }
+          if ($releaseViewExitCode -ne 0) {
             if ($tagExists) {
               gh release create $tag --title "Fmvst-Piano $tag" --notes-file RELEASE.md --verify-tag
             } else {
