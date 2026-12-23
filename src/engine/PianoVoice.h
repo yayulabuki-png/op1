@@ -44,6 +44,7 @@ public:
         sustainAmount = 0.f;
         glide = glideCurrent = glideStart = glideTarget = 1.0;
         glideTime = glideAge = 0.0;
+        oscillatorFrequenciesFrozen = false;
         for (auto& z : band)
             z = {};
     }
@@ -73,6 +74,7 @@ public:
         t = 0;
         count = 0;
         activePartialCount = 0;
+        oscillatorFrequenciesFrozen = false;
         blocks = 0;
         fade = 1.f;
         rng = (uint32_t(stamp) * 2654435761u) | 1u;
@@ -254,6 +256,7 @@ public:
         glide = target;
         glideTime = duration;
         glideAge = 0.0;
+        oscillatorFrequenciesFrozen = false;
         if (duration <= 0.0) {
             glideCurrent = target;
             updateOscillatorFrequencies(float(double(t) / sr));
@@ -270,10 +273,7 @@ public:
         const float startSeconds = float(double(t) / sr);
         updateOscillatorFrequencies(startSeconds);
 
-        // Scratch buffers are written before their consumers read them.
-        // Partial envelopes only need to cover oscillator-backed harmonics.
-        // Only oscillator-backed harmonics are consumed by the oscillator bank.
-        // The active list is ordered, so its last entry defines a SIMD-aligned prefix.
+        // Partial envelopes only need to cover the SIMD-aligned active prefix.
         const int partialRenderCount = activePartialCount > 0
             ? ((activePartialIndices[activePartialCount - 1] + 8) & ~7) : 0;
         float partialEnvelope[kChunk][PianoModel::partials()];
@@ -440,6 +440,7 @@ private:
     uint32_t rng = 1;
     float fade = 1.f, fadeStep = 0.f, masterGain = 0.f, softAmt = 0.f;
     bool damping = false;
+    bool oscillatorFrequenciesFrozen = false;
     double glideCurrent = 1.0, glideStart = 1.0, glideTarget = 1.0;
 
     static void locateCurve(const float* times, int count, float seconds,
@@ -495,6 +496,11 @@ private:
     }
 
     void updateOscillatorFrequencies(float seconds) {
+        // Both measured harmonic trajectories are constant beyond their last
+        // sample. Once any glide has also completed, oscillator coefficients
+        // no longer change; later audio blocks can reuse the cached bank.
+        if (oscillatorFrequenciesFrozen)
+            return;
         const double glideRatio = std::clamp(glideCurrent, 0.25, 4.0);
         // The unique, ordered harmonic list is built at note start and refreshed
         // after compaction. Avoid scanning duplicate unison oscillator indices
@@ -517,6 +523,11 @@ private:
             gl[i] = 1.f - pan;
             gr[i] = 1.f + pan;
         }
+        const float lastCurveTime = pianodata::kPartialTimes[
+            PianoModel::partialPoints() - 1];
+        const bool glideComplete = glideTime <= 0.0 || glideAge >= glideTime;
+        if (seconds >= lastCurveTime && glideComplete)
+            oscillatorFrequenciesFrozen = true;
     }
 
     void updateGlide(int samples) {
