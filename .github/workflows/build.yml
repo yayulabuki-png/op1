@@ -182,9 +182,9 @@ jobs:
           retention-days: 7
 
   validate_release:
-    name: Validate Windows release assets
+    name: Validate and package Windows release candidate
     needs: [windows]
-    if: github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && inputs.publish_release != true)
+    if: github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch'
     permissions:
       actions: read
       contents: read
@@ -204,30 +204,31 @@ jobs:
           name: fmvst-piano-standalone-windows
           path: release-assets/standalone
 
-      - name: Validate package contents and create source checksums
+      - name: Validate package contents and build release candidate
         shell: pwsh
         run: |
-          if (!(Test-Path 'RELEASE.md')) {
-            throw 'RELEASE.md is missing.'
+          if ($env:GITHUB_EVENT_NAME -eq 'workflow_dispatch' -and $env:GITHUB_REF -ne 'refs/heads/main') {
+            throw 'Create release candidates from the main branch only.'
           }
-          $tag = (Get-Content 'RELEASE.md' -TotalCount 1).Trim() -replace '^[#\s]+', ''
-          if ([string]::IsNullOrWhiteSpace($tag)) {
+          if (!(Test-Path 'RELEASE.md')) {
+            throw 'RELEASE.md is required to package a release candidate.'
+          }
+
+          $releaseTag = (Get-Content 'RELEASE.md' -TotalCount 1).Trim() -replace '^[#\s]+', ''
+          if ([string]::IsNullOrWhiteSpace($releaseTag)) {
             throw 'RELEASE.md must start with a non-empty release tag.'
           }
 
-          $vst3 = 'release-assets/vst3/Fmvst-Piano-Windows-x64-VST3.zip'
-          $standalone = 'release-assets/standalone/Fmvst-Piano-Standalone-Windows-x64.zip'
-          foreach ($asset in @($vst3, $standalone)) {
-            if (!(Test-Path -LiteralPath $asset)) {
-              throw "Required Windows package is missing: $asset"
-            }
-            if ((Get-Item -LiteralPath $asset).Length -le 0) {
-              throw "Required Windows package is empty: $asset"
+          $vst3Source = 'release-assets/vst3/Fmvst-Piano-Windows-x64-VST3.zip'
+          $standaloneSource = 'release-assets/standalone/Fmvst-Piano-Standalone-Windows-x64.zip'
+          foreach ($asset in @($vst3Source, $standaloneSource)) {
+            if (!(Test-Path -LiteralPath $asset) -or (Get-Item -LiteralPath $asset).Length -le 0) {
+              throw "Required Windows package is missing or empty: $asset"
             }
           }
 
-          Expand-Archive -LiteralPath $vst3 -DestinationPath 'release-assets/verify-vst3' -Force
-          Expand-Archive -LiteralPath $standalone -DestinationPath 'release-assets/verify-standalone' -Force
+          Expand-Archive -LiteralPath $vst3Source -DestinationPath 'release-assets/verify-vst3' -Force
+          Expand-Archive -LiteralPath $standaloneSource -DestinationPath 'release-assets/verify-standalone' -Force
           $vst3Root = 'release-assets/verify-vst3/Fmvst Piano.vst3'
           $requiredVst3Files = @(
             "$vst3Root/Contents/x86_64-win/Fmvst Piano.vst3",
@@ -245,87 +246,6 @@ jobs:
           )) {
             if (!(Test-Path -LiteralPath $path)) {
               throw "Standalone package is missing required content: $path"
-            }
-          }
-
-          # Keep the candidate archive flat so SHA256SUMS can be checked
-          # immediately after extraction, just like the public GitHub Release.
-          $flatVst3 = 'release-assets/Fmvst-Piano-Windows-x64-VST3.zip'
-          $flatStandalone = 'release-assets/Fmvst-Piano-Standalone-Windows-x64.zip'
-          Copy-Item -LiteralPath $vst3 -Destination $flatVst3 -Force
-          Copy-Item -LiteralPath $standalone -Destination $flatStandalone -Force
-          $vst3 = $flatVst3
-          $standalone = $flatStandalone
-
-          $archive = "release-assets/Fmvst-Piano-$tag-source.zip"
-          git archive --format=zip --output=$archive HEAD
-          if ($LASTEXITCODE -ne 0 -or !(Test-Path -LiteralPath $archive)) {
-            throw 'Failed to create the source archive.'
-          }
-
-          $checksumFile = "release-assets/Fmvst-Piano-$tag-SHA256SUMS.txt"
-          $checksumLines = @()
-          foreach ($asset in @($archive, $vst3, $standalone)) {
-            $hash = (Get-FileHash -LiteralPath $asset -Algorithm SHA256).Hash.ToLowerInvariant()
-            $checksumLines += "$hash  $(Split-Path -Leaf $asset)"
-          }
-          $checksumLines | Set-Content -LiteralPath $checksumFile -Encoding ascii
-          $checksumLines | ForEach-Object { Write-Host $_ }
-
-      - name: Upload validated release candidate
-        uses: actions/upload-artifact@v4
-        with:
-          name: fmvst-piano-windows-release-candidate
-          path: |
-            release-assets/Fmvst-Piano-*-source.zip
-            release-assets/Fmvst-Piano-*-SHA256SUMS.txt
-            release-assets/Fmvst-Piano-Windows-x64-VST3.zip
-            release-assets/Fmvst-Piano-Standalone-Windows-x64.zip
-          retention-days: 14
-
-  release_candidate:
-    name: Package Windows release candidate
-    needs: [windows]
-    if: github.event_name == 'workflow_dispatch'
-    permissions:
-      actions: read
-      contents: read
-    runs-on: windows-latest
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Download VST3 package
-        uses: actions/download-artifact@v4
-        with:
-          name: fmvst-piano-windows-vst3
-          path: release-assets/vst3
-
-      - name: Download standalone package
-        uses: actions/download-artifact@v4
-        with:
-          name: fmvst-piano-standalone-windows
-          path: release-assets/standalone
-
-      - name: Build release candidate and checksums
-        shell: pwsh
-        run: |
-          if ($env:GITHUB_REF -ne 'refs/heads/main') {
-            throw 'Create release candidates from the main branch only.'
-          }
-          if (!(Test-Path 'RELEASE.md')) {
-            throw 'RELEASE.md is required to package a release candidate.'
-          }
-
-          $releaseTag = (Get-Content 'RELEASE.md' -TotalCount 1).Trim() -replace '^[#\s]+', ''
-          if ([string]::IsNullOrWhiteSpace($releaseTag)) {
-            throw 'RELEASE.md must start with a non-empty release tag.'
-          }
-
-          $vst3Source = 'release-assets/vst3/Fmvst-Piano-Windows-x64-VST3.zip'
-          $standaloneSource = 'release-assets/standalone/Fmvst-Piano-Standalone-Windows-x64.zip'
-          foreach ($asset in @($vst3Source, $standaloneSource)) {
-            if (!(Test-Path -LiteralPath $asset)) {
-              throw "Required Windows package is missing: $asset"
             }
           }
 
@@ -361,8 +281,9 @@ jobs:
           Copy-Item -LiteralPath $vst3Source -Destination (Join-Path $candidateRoot $vst3Name)
           Copy-Item -LiteralPath $standaloneSource -Destination (Join-Path $candidateRoot $standaloneName)
 
-          git archive --format=zip --output=(Join-Path $candidateRoot $sourceName) HEAD
-          if ($LASTEXITCODE -ne 0 -or !(Test-Path (Join-Path $candidateRoot $sourceName))) {
+          $sourcePath = Join-Path $candidateRoot $sourceName
+          git archive --format=zip "--output=$sourcePath" HEAD
+          if ($LASTEXITCODE -ne 0 -or !(Test-Path -LiteralPath $sourcePath)) {
             throw 'Failed to create the exact-commit source archive.'
           }
 
@@ -376,11 +297,12 @@ jobs:
           $checksumLines | Set-Content -LiteralPath (Join-Path $candidateRoot $checksumName) -Encoding ascii
 
           $buildInfoName = "Fmvst-Piano-$releaseTag-BUILD-INFO.txt"
+          $buildBranch = if ($env:GITHUB_HEAD_REF) { $env:GITHUB_HEAD_REF } else { $env:GITHUB_REF_NAME }
           $buildInfo = @(
             'Fmvst-Piano Windows x64 release candidate'
             '=========================================='
             "Repository: $env:GITHUB_REPOSITORY"
-            "Branch: main"
+            "Branch: $buildBranch"
             "Commit: $env:GITHUB_SHA"
             "Workflow run: $env:GITHUB_RUN_ID"
             "Workflow URL: $env:GITHUB_SERVER_URL/$env:GITHUB_REPOSITORY/actions/runs/$env:GITHUB_RUN_ID"
@@ -406,7 +328,7 @@ jobs:
 
   publish_release:
     name: Publish public Windows release
-    needs: [windows, release_candidate]
+    needs: [windows, validate_release]
     if: github.event_name == 'workflow_dispatch' && inputs.publish_release == true
     permissions:
       actions: read
@@ -424,7 +346,7 @@ jobs:
       - name: Verify candidate, license, versions, and publish
         shell: pwsh
         env:
-          GH_TOKEN: \${{ github.token }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           if ($env:GITHUB_REF -ne 'refs/heads/main') {
             throw 'Public releases must be published from the main branch.'
