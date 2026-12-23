@@ -3,6 +3,7 @@
 #include <windowsx.h>
 #include <mmsystem.h>
 #include <commctrl.h>
+#include <avrt.h>
 #include <portaudio.h>
 #if defined(PA_USE_WASAPI)
 #include <pa_win_wasapi.h>
@@ -1688,7 +1689,17 @@ private:
     }
 
     void audioWorkerLoop() {
-        SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
+        // Register the render worker with Windows MMCSS so audio work receives
+        // deadline-aware scheduling without raising the whole process priority.
+        // Fall back to a modest thread priority if the Pro Audio task is unavailable.
+        DWORD taskIndex = 0;
+        HANDLE mmcssHandle = AvSetMmThreadCharacteristicsW(L"Pro Audio", &taskIndex);
+        if (mmcssHandle != nullptr) {
+            AvSetMmThreadPriority(mmcssHandle, AVRT_PRIORITY_HIGH);
+        } else {
+            SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);
+        }
+
         while (audioRunning.load()) {
             const DWORD waitResult = WaitForSingleObject(audioBufferEvent, INFINITE);
             if (waitResult != WAIT_OBJECT_0) {
@@ -1707,6 +1718,9 @@ private:
                     submitBuffer(buffer);
             }
         }
+
+        if (mmcssHandle != nullptr)
+            AvRevertMmThreadCharacteristics(mmcssHandle);
     }
 
     void submitBuffer(AudioBuffer& buffer) {

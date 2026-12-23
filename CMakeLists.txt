@@ -129,7 +129,7 @@ if(WIN32 AND FMVST_BUILD_STANDALONE)
     UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN
   )
   target_link_libraries(fmvst_standalone PRIVATE
-    winmm comctl32 user32 gdi32
+    winmm comctl32 user32 gdi32 avrt
     ${FMVST_STANDALONE_SIMD_TARGET}
     portaudio
   )
