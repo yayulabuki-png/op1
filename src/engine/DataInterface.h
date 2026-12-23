@@ -221,10 +221,7 @@ struct PianoModel {
             float secondaryPhaseCos = 0.f;
             for (int i = 0; i < 4; ++i) {
                 const auto& source = src[i]->partial[h];
-                float curveEnergy = 0.f;
-                for (int point = 0; point < partialPoints(); ++point)
-                    curveEnergy += source.amplitude[point] * source.amplitude[point];
-                if (curveEnergy <= 1e-10f)
+                if (!source.hasAmplitude)
                     continue;
                 validWeight += w[i];
                 dst.beatCents += w[i] * source.beatCents;

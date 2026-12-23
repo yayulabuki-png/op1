@@ -52,6 +52,24 @@ int main() {
             check(hasPartial, "every measured key/velocity pair has audible partial data");
         }
     }
+    // Generated source activity flags must match the legacy energy test for
+    // every measured key, velocity layer, and partial curve.
+    for (int key = 0; key < PianoModel::keys(); ++key) {
+        for (int layer = 0; layer < PianoModel::layers(); ++layer) {
+            const auto& sourceNote = pianodata::kNotes[key][layer];
+            for (int h = 0; h < PianoModel::partials(); ++h) {
+                float legacyCurveEnergy = 0.f;
+                for (int point = 0; point < PianoModel::partialPoints(); ++point) {
+                    const float amplitude = sourceNote.partial[h].amplitude[point];
+                    legacyCurveEnergy += amplitude * amplitude;
+                }
+                check(sourceNote.partial[h].hasAmplitude ==
+                          (legacyCurveEnergy > 1e-10f),
+                      "generated partial activity flag matches legacy energy threshold");
+            }
+        }
+    }
+
     const auto dynamicNote = PianoModel::lookup(60, 96);
     // The batched partial lookup must match the scalar curve helper at the
     // endpoints, every knot, and the midpoint of every segment.

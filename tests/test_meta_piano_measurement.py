@@ -12,6 +12,21 @@ assert SPEC is not None and SPEC.loader is not None
 SPEC.loader.exec_module(MEASUREMENT)
 
 
+class PartialCurveActivityTests(unittest.TestCase):
+    def test_zero_and_subthreshold_curves_are_inactive(self):
+        self.assertFalse(MEASUREMENT.partial_curve_has_energy(
+            np.zeros(len(MEASUREMENT.PARTIAL_TIMES), dtype=np.float64)))
+        self.assertFalse(MEASUREMENT.partial_curve_has_energy(
+            np.full(len(MEASUREMENT.PARTIAL_TIMES), 2e-6, dtype=np.float64)))
+
+    def test_curve_above_energy_threshold_is_active(self):
+        self.assertTrue(MEASUREMENT.partial_curve_has_energy(
+            np.full(len(MEASUREMENT.PARTIAL_TIMES), 3e-6, dtype=np.float64)))
+        one_peak = np.zeros(len(MEASUREMENT.PARTIAL_TIMES), dtype=np.float64)
+        one_peak[0] = 1.1e-5
+        self.assertTrue(MEASUREMENT.partial_curve_has_energy(one_peak))
+
+
 class AdaptiveFftWindowTests(unittest.TestCase):
     def test_bass_uses_longer_amplitude_window_than_treble(self):
         bass_amplitude, bass_frequency = MEASUREMENT.partial_analysis_windows(27.5)

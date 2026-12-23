@@ -554,6 +554,16 @@ def fmt(value: float) -> str:
     return text + "f"
 
 
+def partial_curve_has_energy(values) -> bool:
+    """Match the generated float curve's runtime energy threshold."""
+    energy = np.float32(0.0)
+    for value in values:
+        # Round through the exact literal emitted in the C++ header first.
+        serialized = np.float32(float(fmt(value)[:-1]))
+        energy = np.float32(energy + np.float32(serialized * serialized))
+    return bool(energy > np.float32(1e-10))
+
+
 def percentile(values, q):
     clean = [float(v) for v in values if v is not None and math.isfinite(float(v))]
     return round(float(np.percentile(clean, q)), 5) if clean else None
@@ -640,7 +650,7 @@ def create_header(measurements, output: Path, archive_name: str):
             ", ".join(fmt(v) for v in body_freqs) + " };",
         "inline constexpr float kBodyTau[kBodyModes] = { " +
             ", ".join(fmt(v) for v in body_tau) + " };",
-        "struct Partial { float phase, secondaryPhase, beatCents, unisonLevel, decayT20; float amplitude[kPartialPoints]; float ratio[kPartialPoints]; float stereo[kPartialPoints]; };",
+        "struct Partial { float phase, secondaryPhase, beatCents, unisonLevel, decayT20; float amplitude[kPartialPoints]; float ratio[kPartialPoints]; float stereo[kPartialPoints]; bool hasAmplitude; };",
         "struct Note { float cents, inharmonicity, attack, decayT20, rms, sustainGain, stereoCorr, stereoWidthDb; "
         "float envelope[kEnvelopePoints]; float noise[kNoiseBands][kPartialPoints]; "
         "float noisePan[kNoiseBands][kPartialPoints]; "
@@ -702,17 +712,19 @@ def create_header(measurements, output: Path, archive_name: str):
                 if partial is None:
                     lines.append(
                         "        { 0.0f, 0.0f, 0.0f, 0.0f, 2.5f, { 0.0f }, { " +
-                        ", ".join("1.0f" for _ in PARTIAL_TIMES) + " }, { 0.0f } },"
+                        ", ".join("1.0f" for _ in PARTIAL_TIMES) + " }, { 0.0f }, false },"
                     )
                 else:
                     amps = [min(4.0, max(0.0, v)) for v in partial["amplitude"]]
                     ratios = [min(1.04, max(0.96, v)) for v in partial["ratio"]]
                     stereos = partial["stereo"]
+                    has_amplitude = partial_curve_has_energy(amps)
                     lines.append(
                         "        { " + fmt(partial["phase"]) + ", " + fmt(partial["secondary_phase"]) + ", " + fmt(partial["beat"]) + ", " + fmt(partial["unison_level"]) + ", " + fmt(partial["decay_t20"]) +
                         ", { " + ", ".join(fmt(v) for v in amps) + " }, { " +
                         ", ".join(fmt(v) for v in ratios) + " }, { " +
-                        ", ".join(fmt(v) for v in stereos) + " } },"
+                        ", ".join(fmt(v) for v in stereos) + " }, " +
+                        ("true" if has_amplitude else "false") + " },"
                     )
             lines.append("      }")
             lines.append("    },")
