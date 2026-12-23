@@ -367,7 +367,7 @@ struct PianoModel {
     static void partialRatioAndStereoBank(
         const Interp& data, float seconds,
         const int* partialIndices, int oscillatorCount,
-        float* ratios, float* stereo) {
+        float* ratios, float* stereo, int* cachedSegment = nullptr) {
         if (partialIndices == nullptr || ratios == nullptr || stereo == nullptr ||
             oscillatorCount <= 0)
             return;
@@ -380,14 +380,33 @@ struct PianoModel {
         const bool after = seconds >= times[count - 1];
         int segment = 0;
         float fraction = 0.f;
-        if (!before && !after) {
-            const float* upper = std::upper_bound(times, times + count, seconds);
-            const int hi = std::clamp(int(upper - times), 1, count - 1);
-            segment = hi - 1;
-            const float span = std::max(1e-6f, times[hi] - times[segment]);
+        if (before) {
+            segment = 0;
+        } else if (after) {
+            segment = count - 2;
+            fraction = 1.f;
+        } else {
+            if (cachedSegment != nullptr) {
+                // Voice time is monotonic. Reuse the previous segment and
+                // advance only across curve points crossed since the last
+                // block instead of binary-searching the full timeline.
+                segment = std::clamp(*cachedSegment, 0, count - 2);
+                while (segment > 0 && seconds < times[segment])
+                    --segment;
+                while (segment < count - 2 && seconds > times[segment + 1])
+                    ++segment;
+            } else {
+                const float* upper = std::upper_bound(times, times + count, seconds);
+                const int hi = std::clamp(int(upper - times), 1, count - 1);
+                segment = hi - 1;
+            }
+            const float span = std::max(
+                1e-6f, times[segment + 1] - times[segment]);
             fraction = std::clamp(
                 (seconds - times[segment]) / span, 0.f, 1.f);
         }
+        if (cachedSegment != nullptr)
+            *cachedSegment = segment;
         for (int i = 0; i < oscillatorCount; ++i) {
             const int h = partialIndices[i];
             if (h < 0 || h >= partials() || h == previousPartial)
