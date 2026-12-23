@@ -31,15 +31,15 @@ The instrument is a pure synthesis engine. It does not load or play WAV/PCM samp
 The standalone provides a single driver selector and a device selector. The available driver choices depend on the Windows audio host APIs built into the app and the drivers installed on the computer:
 
 - **WinMM** is the compatibility path. It enumerates Windows Multimedia (waveOut) outputs, queries accepted stereo 16-bit PCM rates, and queues three app render blocks.
-- **WASAPI Shared** uses the Windows audio engine and allows shared-mode format conversion. It is the recommended general-purpose Windows option.
+- **WASAPI Shared** uses the Windows audio engine and allows shared-mode format conversion. It is the recommended general-purpose Windows option and the first-launch default when the host API is available.
 - **WASAPI Exclusive** opens the selected endpoint in exclusive mode with an explicit PCM format. The Windows endpoint must accept the selected sample rate and format; other applications may be unable to use the endpoint while the stream is open.
-- **ASIO** appears only in builds configured with -DFMVST_ENABLE_ASIO=ON and when a working ASIO driver is installed. The rate selector tests the selected driver/device, and the buffer selector queries the driver's legal minimum, maximum, preferred size, and granularity. ASIO is intentionally disabled in the default build.
+- **ASIO** appears only in builds configured with -DFMVST_ENABLE_ASIO=ON and when a working ASIO driver is installed. The rate selector tests the selected driver/device, and the buffer selector queries and validates the driver's legal minimum, maximum, preferred size, and granularity. If the driver cannot report legal choices, the app uses the driver's default buffer instead of guessing sizes. ASIO is intentionally disabled in the default build.
 
 Use **REFRESH** after connecting or disconnecting an output device or changing the installed driver set. Format lists are rebuilt for the selected driver/device pair; unsupported rates are not offered.
 
 The **BUFFER** value is the application callback/render block, not necessarily the hardware buffer. For ASIO, the application offers legal sizes reported by the driver. For WASAPI, the app uses the selected callback block and also displays the host buffer size when the host API reports it. The status display includes PortAudio's reported output latency when available; it is not a measured round-trip latency and does not replace a loopback measurement.
 
-Changing the driver, output, rate, or block safely stops and reopens the stream. The selected driver, device name, sample rate, and application block size are saved to %APPDATA%\\Fmvst Piano\\settings.ini and restored on the next launch. If a saved driver or device is unavailable, the app falls back to an available compatible driver/device.
+Changing the driver, output, rate, or block safely stops and reopens the stream. The app detects a PortAudio stream that stops after an endpoint/driver failure and asks the user to refresh or select another output. Output underflow events are counted and shown in the status line for diagnosis. The bounded MIDI/UI command queue never blocks the audio callback; if the queue overflows, the renderer releases all active voices and drops the ambiguous backlog to prevent stuck notes. The selected driver, device name, sample rate, and application block size are saved to %APPDATA%\\Fmvst Piano\\settings.ini and restored on the next launch. If a saved driver or device is unavailable, the app falls back to an available compatible driver/device.
 
 ### Building with ASIO
 
