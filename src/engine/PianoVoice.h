@@ -75,6 +75,12 @@ public:
         measured = PianoModel::lookup(n, effectiveVelocity);
         f0 = 440.0 * std::pow(
             2.0, (n - 69) / 12.0 + measured.cents / 1200.0);
+        // The partial ratio and stereo trajectories share one time axis.
+        // Resolve their segment once and reuse the bank for oscillators and dampers.
+        float partialStartRatios[PianoModel::partials()];
+        float partialStartStereo[PianoModel::partials()];
+        PianoModel::partialRatioAndStereo(
+            measured, 0.16f, partialStartRatios, partialStartStereo);
         // Restore the measured absolute note RMS to the normalized synthesis
         // partials, noise bands and resonant-body model.
         masterGain = measured.rms * measured.sustainGain * (1.f - 0.18f * softAmt);
@@ -114,7 +120,7 @@ public:
         }
         partialDamperState.fill(1.f);
         bodyDamperState = 1.f;
-        prepareDamperSteps();
+        prepareDamperSteps(partialStartRatios);
         updateDamperSteps(0.f);
 
         for (int h = 0; h < PianoModel::partials(); ++h) {
@@ -125,7 +131,7 @@ public:
             if (maxAmplitude < 1e-5f)
                 continue;
 
-            const float ratio = PianoModel::partialRatio(measured, h, 0.16f);
+            const float ratio = partialStartRatios[h];
             const float frequency = float((h + 1) * f0 * ratio);
             if (frequency >= std::min(19000.0, sr * 0.46))
                 continue;
@@ -143,11 +149,13 @@ public:
             const float unisonLevel = std::clamp(naturalUnison + 0.16f * softAmt, 0.f, 0.95f);
             const float normalizer = 1.f / std::sqrt(1.f + unisonLevel * unisonLevel);
             const float timbreGain = partialGain(frequency, tone);
-            add(frequency, normalizer * timbreGain, h, 0.f, 1.0f, p.phase);
+            add(frequency, normalizer * timbreGain, h, 0.f, 1.0f,
+                p.phase, partialStartStereo[h]);
             const double companionHz = frequency * std::exp2(double(splitCents) / 1200.0);
             if (unisonLevel > 0.015f && companionHz < std::min(19000.0, sr * 0.46)) {
                 add(float(companionHz), unisonLevel * normalizer * timbreGain,
-                    h, splitCents, -0.65f, p.secondaryPhase);
+                    h, splitCents, -0.65f, p.secondaryPhase,
+                    partialStartStereo[h]);
             }
         }
 
@@ -445,7 +453,8 @@ private:
         partialIndex[i] = -1;
     }
 
-    void add(float hz, float gain, int harmonic, float split, float panMultiplier, float phase) {
+    void add(float hz, float gain, int harmonic, float split, float panMultiplier,
+             float phase, float measuredStereo) {
         if (count >= kOsc || !std::isfinite(hz) || hz <= 0.f || gain <= 0.f)
             return;
         const int i = count++;
@@ -462,7 +471,7 @@ private:
         partialIndex[i] = harmonic;
         panScale[i] = std::clamp(panMultiplier, -1.f, 1.f);
         const float balance = std::clamp(
-            PianoModel::partialStereo(measured, harmonic, 0.16f) * panScale[i], -0.8f, 0.8f);
+            measuredStereo * panScale[i], -0.8f, 0.8f);
         gl[i] = 1.f - balance;
         gr[i] = 1.f + balance;
     }
@@ -507,14 +516,14 @@ private:
         updateDamperSteps(sustainAmount);
     }
 
-    void prepareDamperSteps() {
+    void prepareDamperSteps(const float* partialRatios) {
         const float openT60 = std::clamp(
             PianoModel::sympatheticT60(note), 0.80f, 7.f);
         bodyDamperClosedStep = float(std::exp(-6.90775527898 / (0.80 * sr)));
         bodyDamperOpenStep = float(
             std::exp(-6.90775527898 / (double(openT60) * sr)));
         for (int h = 0; h < PianoModel::partials(); ++h) {
-            const float ratio = PianoModel::partialRatio(measured, h, 0.16f);
+            const float ratio = partialRatios[h];
             const float frequency = float((h + 1) * f0 * ratio);
             const float closedT60 = damperT60(frequency);
             const float partialOpenT60 = std::clamp(
