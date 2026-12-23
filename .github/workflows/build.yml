@@ -391,66 +391,7 @@ jobs:
           }
           $verifiedAssets = @()
           foreach ($line in Get-Content $checksumFiles[0].FullName) {
-            $manifestMatch = [regex]::Match($line, '^([0-9a-fA-F]{64})\s+(.+)            $assetPath = Join-Path $candidateRoot $assetName
-            if (!(Test-Path -LiteralPath $assetPath)) {
-              throw "Candidate asset is missing: $assetName"
-            }
-            $actualHash = (Get-FileHash -LiteralPath $assetPath -Algorithm SHA256).Hash.ToLowerInvariant()
-            if ($actualHash -ne $expectedHash) {
-              throw "SHA-256 mismatch for $assetName."
-            }
-            $verifiedAssets += $assetPath
-          }
-          if ($verifiedAssets.Count -ne 3) {
-            throw "Expected 3 checksum-verified release assets; got $($verifiedAssets.Count)."
-          }
-
-          $sourceArchive = Get-ChildItem -Path $candidateRoot -Filter '*-source.zip' -File
-          $vst3Package = Join-Path $candidateRoot 'Fmvst-Piano-Windows-x64-VST3.zip'
-          $standalonePackage = Join-Path $candidateRoot 'Fmvst-Piano-Standalone-Windows-x64.zip'
-          if ($sourceArchive.Count -ne 1 -or !(Test-Path $vst3Package) -or !(Test-Path $standalonePackage)) {
-            throw 'Candidate must contain one source archive and both Windows binary packages.'
-          }
-          $checksumPath = $checksumFiles[0].FullName
-          $buildInfo = Get-ChildItem -Path $candidateRoot -Filter '*-BUILD-INFO.txt' -File
-          if ($buildInfo.Count -ne 1) {
-            throw 'Candidate build information file is missing or ambiguous.'
-          }
-
-          git fetch --tags --force origin
-          if ($LASTEXITCODE -ne 0) {
-            throw 'Failed to fetch repository tags for release validation.'
-          }
-          $headCommit = (git rev-parse HEAD).Trim()
-          $tagCommitOutput = git rev-list -n 1 $releaseTag 2>$null
-          $tagLookupExitCode = $LASTEXITCODE
-          $tagExists = $tagLookupExitCode -eq 0 -and
-            -not [string]::IsNullOrWhiteSpace(($tagCommitOutput -join '').Trim())
-          if ($tagExists -and ($tagCommitOutput -join '').Trim() -ne $headCommit) {
-            throw "Release tag $releaseTag already points to a different commit. Bump RELEASE.md instead of replacing assets."
-          }
-
-          gh release view $releaseTag *> $null
-          $releaseViewExitCode = $LASTEXITCODE
-          if ($releaseViewExitCode -eq 0 -and -not $tagExists) {
-            throw "GitHub release $releaseTag exists, but its Git tag is missing. Refusing to replace assets."
-          }
-          if ($releaseViewExitCode -ne 0) {
-            if ($tagExists) {
-              gh release create $releaseTag --title "Fmvst-Piano $releaseTag" --notes-file RELEASE.md --verify-tag
-            } else {
-              gh release create $releaseTag --title "Fmvst-Piano $releaseTag" --notes-file RELEASE.md --target $headCommit
-            }
-            if ($LASTEXITCODE -ne 0) {
-              throw 'Failed to create GitHub release.'
-            }
-          }
-
-          gh release upload $releaseTag $sourceArchive.FullName $vst3Package $standalonePackage $checksumPath $buildInfo.FullName --clobber
-          if ($LASTEXITCODE -ne 0) {
-            throw 'Failed to upload source, binaries, checksums, and build information.'
-          }
-)
+            $manifestMatch = [regex]::Match($line, '^([0-9a-fA-F]{64})\s+(.+)$')
             if (!$manifestMatch.Success) {
               throw "Invalid SHA-256 manifest line: $line"
             }
@@ -470,15 +411,15 @@ jobs:
             throw "Expected 3 checksum-verified release assets; got $($verifiedAssets.Count)."
           }
 
-          $sourceArchive = Get-ChildItem -Path $candidateRoot -Filter '*-source.zip' -File
+          $sourceArchives = @(Get-ChildItem -Path $candidateRoot -Filter '*-source.zip' -File)
           $vst3Package = Join-Path $candidateRoot 'Fmvst-Piano-Windows-x64-VST3.zip'
           $standalonePackage = Join-Path $candidateRoot 'Fmvst-Piano-Standalone-Windows-x64.zip'
-          if ($sourceArchive.Count -ne 1 -or !(Test-Path $vst3Package) -or !(Test-Path $standalonePackage)) {
+          if ($sourceArchives.Count -ne 1 -or !(Test-Path $vst3Package) -or !(Test-Path $standalonePackage)) {
             throw 'Candidate must contain one source archive and both Windows binary packages.'
           }
           $checksumPath = $checksumFiles[0].FullName
-          $buildInfo = Get-ChildItem -Path $candidateRoot -Filter '*-BUILD-INFO.txt' -File
-          if ($buildInfo.Count -ne 1) {
+          $buildInfoFiles = @(Get-ChildItem -Path $candidateRoot -Filter '*-BUILD-INFO.txt' -File)
+          if ($buildInfoFiles.Count -ne 1) {
             throw 'Candidate build information file is missing or ambiguous.'
           }
 
@@ -511,7 +452,7 @@ jobs:
             }
           }
 
-          gh release upload $releaseTag $sourceArchive.FullName $vst3Package $standalonePackage $checksumPath $buildInfo.FullName --clobber
+          gh release upload $releaseTag $sourceArchives[0].FullName $vst3Package $standalonePackage $checksumPath $buildInfoFiles[0].FullName --clobber
           if ($LASTEXITCODE -ne 0) {
             throw 'Failed to upload source, binaries, checksums, and build information.'
           }
