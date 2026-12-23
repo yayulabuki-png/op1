@@ -182,9 +182,9 @@ jobs:
           retention-days: 7
 
   validate_release:
-    name: Validate Windows release assets
+    name: Validate and package Windows release candidate
     needs: [windows]
-    if: github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && inputs.publish_release != true)
+    if: github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch'
     permissions:
       actions: read
       contents: read
@@ -204,30 +204,31 @@ jobs:
           name: fmvst-piano-standalone-windows
           path: release-assets/standalone
 
-      - name: Validate package contents and create source checksums
+      - name: Validate package contents and build release candidate
         shell: pwsh
         run: |
-          if (!(Test-Path 'RELEASE.md')) {
-            throw 'RELEASE.md is missing.'
+          if ($env:GITHUB_EVENT_NAME -eq 'workflow_dispatch' -and $env:GITHUB_REF -ne 'refs/heads/main') {
+            throw 'Create release candidates from the main branch only.'
           }
-          $tag = (Get-Content 'RELEASE.md' -TotalCount 1).Trim() -replace '^[#\s]+', ''
-          if ([string]::IsNullOrWhiteSpace($tag)) {
+          if (!(Test-Path 'RELEASE.md')) {
+            throw 'RELEASE.md is required to package a release candidate.'
+          }
+
+          $releaseTag = (Get-Content 'RELEASE.md' -TotalCount 1).Trim() -replace '^[#\s]+', ''
+          if ([string]::IsNullOrWhiteSpace($releaseTag)) {
             throw 'RELEASE.md must start with a non-empty release tag.'
           }
 
-          $vst3 = 'release-assets/vst3/Fmvst-Piano-Windows-x64-VST3.zip'
-          $standalone = 'release-assets/standalone/Fmvst-Piano-Standalone-Windows-x64.zip'
-          foreach ($asset in @($vst3, $standalone)) {
-            if (!(Test-Path -LiteralPath $asset)) {
-              throw "Required Windows package is missing: $asset"
-            }
-            if ((Get-Item -LiteralPath $asset).Length -le 0) {
-              throw "Required Windows package is empty: $asset"
+          $vst3Source = 'release-assets/vst3/Fmvst-Piano-Windows-x64-VST3.zip'
+          $standaloneSource = 'release-assets/standalone/Fmvst-Piano-Standalone-Windows-x64.zip'
+          foreach ($asset in @($vst3Source, $standaloneSource)) {
+            if (!(Test-Path -LiteralPath $asset) -or (Get-Item -LiteralPath $asset).Length -le 0) {
+              throw "Required Windows package is missing or empty: $asset"
             }
           }
 
-          Expand-Archive -LiteralPath $vst3 -DestinationPath 'release-assets/verify-vst3' -Force
-          Expand-Archive -LiteralPath $standalone -DestinationPath 'release-assets/verify-standalone' -Force
+          Expand-Archive -LiteralPath $vst3Source -DestinationPath 'release-assets/verify-vst3' -Force
+          Expand-Archive -LiteralPath $standaloneSource -DestinationPath 'release-assets/verify-standalone' -Force
           $vst3Root = 'release-assets/verify-vst3/Fmvst Piano.vst3'
           $requiredVst3Files = @(
             "$vst3Root/Contents/x86_64-win/Fmvst Piano.vst3",
@@ -248,44 +249,86 @@ jobs:
             }
           }
 
-          # Keep the candidate archive flat so SHA256SUMS can be checked
-          # immediately after extraction, just like the public GitHub Release.
-          $flatVst3 = 'release-assets/Fmvst-Piano-Windows-x64-VST3.zip'
-          $flatStandalone = 'release-assets/Fmvst-Piano-Standalone-Windows-x64.zip'
-          Copy-Item -LiteralPath $vst3 -Destination $flatVst3 -Force
-          Copy-Item -LiteralPath $standalone -Destination $flatStandalone -Force
-          $vst3 = $flatVst3
-          $standalone = $flatStandalone
-
-          $archive = "release-assets/Fmvst-Piano-$tag-source.zip"
-          git archive --format=zip --output=$archive HEAD
-          if ($LASTEXITCODE -ne 0 -or !(Test-Path -LiteralPath $archive)) {
-            throw 'Failed to create the source archive.'
+          $projectVersionMatch = [regex]::Match(
+            (Get-Content 'CMakeLists.txt' -Raw),
+            'project\(\s*FmvstPiano\s+VERSION\s+([0-9]+\.[0-9]+\.[0-9]+)')
+          $vstVersionMatch = [regex]::Match(
+            (Get-Content 'vst3/op1_piano.cpp' -Raw),
+            'Instrument\|Synth",\s*"([0-9]+\.[0-9]+\.[0-9]+)"\s*,\s*kVstVersionString')
+          if (!$projectVersionMatch.Success -or !$vstVersionMatch.Success) {
+            throw 'Could not read the CMake or VST3 plug-in version.'
+          }
+          $projectVersion = $projectVersionMatch.Groups[1].Value
+          $vstVersion = $vstVersionMatch.Groups[1].Value
+          $releaseVersion = $releaseTag -replace '^v', ''
+          $versionMatches = ($projectVersion -eq $vstVersion) -and
+                            ($projectVersion -eq $releaseVersion)
+          if ($versionMatches) {
+            $versionStatus = "Consistent: CMake=$projectVersion, VST3=$vstVersion, release=$releaseTag"
+          } else {
+            $versionStatus = "MISMATCH: CMake=$projectVersion, VST3=$vstVersion, release=$releaseTag. Public publishing is blocked until issue #37 is resolved."
           }
 
-          $checksumFile = "release-assets/Fmvst-Piano-$tag-SHA256SUMS.txt"
+          $candidateRoot = 'release-assets/candidate-root'
+          if (Test-Path $candidateRoot) {
+            Remove-Item $candidateRoot -Recurse -Force
+          }
+          New-Item -ItemType Directory -Path $candidateRoot | Out-Null
+
+          $vst3Name = 'Fmvst-Piano-Windows-x64-VST3.zip'
+          $standaloneName = 'Fmvst-Piano-Standalone-Windows-x64.zip'
+          $sourceName = "Fmvst-Piano-$releaseTag-source.zip"
+          Copy-Item -LiteralPath $vst3Source -Destination (Join-Path $candidateRoot $vst3Name)
+          Copy-Item -LiteralPath $standaloneSource -Destination (Join-Path $candidateRoot $standaloneName)
+
+          $sourcePath = Join-Path $candidateRoot $sourceName
+          git archive --format=zip "--output=$sourcePath" HEAD
+          if ($LASTEXITCODE -ne 0 -or !(Test-Path -LiteralPath $sourcePath)) {
+            throw 'Failed to create the exact-commit source archive.'
+          }
+
+          $checksumName = "Fmvst-Piano-$releaseTag-SHA256SUMS.txt"
           $checksumLines = @()
-          foreach ($asset in @($archive, $vst3, $standalone)) {
-            $hash = (Get-FileHash -LiteralPath $asset -Algorithm SHA256).Hash.ToLowerInvariant()
-            $checksumLines += "$hash  $(Split-Path -Leaf $asset)"
+          foreach ($assetName in @($sourceName, $vst3Name, $standaloneName)) {
+            $assetPath = Join-Path $candidateRoot $assetName
+            $hash = (Get-FileHash -LiteralPath $assetPath -Algorithm SHA256).Hash.ToLowerInvariant()
+            $checksumLines += "$hash  $assetName"
           }
-          $checksumLines | Set-Content -LiteralPath $checksumFile -Encoding ascii
-          $checksumLines | ForEach-Object { Write-Host $_ }
+          $checksumLines | Set-Content -LiteralPath (Join-Path $candidateRoot $checksumName) -Encoding ascii
 
-      - name: Upload validated release candidate
+          $buildInfoName = "Fmvst-Piano-$releaseTag-BUILD-INFO.txt"
+          $buildBranch = if ($env:GITHUB_HEAD_REF) { $env:GITHUB_HEAD_REF } else { $env:GITHUB_REF_NAME }
+          $buildInfo = @(
+            'Fmvst-Piano Windows x64 release candidate'
+            '=========================================='
+            "Repository: $env:GITHUB_REPOSITORY"
+            "Branch: $buildBranch"
+            "Commit: $env:GITHUB_SHA"
+            "Workflow run: $env:GITHUB_RUN_ID"
+            "Workflow URL: $env:GITHUB_SERVER_URL/$env:GITHUB_REPOSITORY/actions/runs/$env:GITHUB_RUN_ID"
+            'Configuration: Release, Windows x64, MSVC, --parallel 2'
+            'Windows build, CTest, benchmark, standalone self-test, VST3 Validator, and installer checks succeeded before this job.'
+            "Version status: $versionStatus"
+            'Signature status: unsigned'
+            'Publication status: candidate only; no public GitHub Release was created.'
+          )
+          $buildInfo | Set-Content -LiteralPath (Join-Path $candidateRoot $buildInfoName) -Encoding utf8
+
+          $candidateName = "Fmvst-Piano-$releaseTag-Windows-x64-Release-Candidate.zip"
+          Compress-Archive -Path "$candidateRoot/*" -DestinationPath (Join-Path 'release-assets' $candidateName) -Force
+          Write-Host "Release candidate packaged: $candidateName"
+          Write-Host $versionStatus
+
+      - name: Upload Windows release candidate
         uses: actions/upload-artifact@v4
         with:
           name: fmvst-piano-windows-release-candidate
-          path: |
-            release-assets/Fmvst-Piano-*-source.zip
-            release-assets/Fmvst-Piano-*-SHA256SUMS.txt
-            release-assets/Fmvst-Piano-Windows-x64-VST3.zip
-            release-assets/Fmvst-Piano-Standalone-Windows-x64.zip
-          retention-days: 14
+          path: release-assets/Fmvst-Piano-*-Windows-x64-Release-Candidate.zip
+          retention-days: 30
 
-  release:
-    name: Publish Windows release
-    needs: [windows]
+  publish_release:
+    name: Publish public Windows release
+    needs: [windows, validate_release]
     if: github.event_name == 'workflow_dispatch' && inputs.publish_release == true
     permissions:
       actions: read
@@ -294,35 +337,90 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Download VST3 package
+      - name: Download Windows release candidate
         uses: actions/download-artifact@v4
         with:
-          name: fmvst-piano-windows-vst3
-          path: release-assets/vst3
+          name: fmvst-piano-windows-release-candidate
+          path: release-assets/candidate
 
-      - name: Download standalone package
-        uses: actions/download-artifact@v4
-        with:
-          name: fmvst-piano-standalone-windows
-          path: release-assets/standalone
-
-      - name: Create or update GitHub release
+      - name: Verify candidate, license, versions, and publish
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
-          PUBLISH_RELEASE: ${{ inputs.publish_release }}
         run: |
-          if (!(Test-Path 'RELEASE.md')) {
-            Write-Host 'No RELEASE.md - skipping release.'
-            exit 0
-          }
           if ($env:GITHUB_REF -ne 'refs/heads/main') {
-            throw 'Run the official release workflow from the main branch only.'
+            throw 'Public releases must be published from the main branch.'
+          }
+          if (!(Test-Path 'LICENSE') -and !(Test-Path 'LICENSE.md')) {
+            throw 'Public release blocked: confirm redistribution rights and add LICENSE or LICENSE.md first.'
+          }
+          if (!(Test-Path 'THIRD_PARTY_NOTICES.md')) {
+            throw 'Public release blocked: add verified third-party notices before publishing.'
           }
 
-          $tag = (Get-Content 'RELEASE.md' -TotalCount 1).Trim() -replace '^[#\s]+', ''
-          if ([string]::IsNullOrWhiteSpace($tag)) {
-            throw 'RELEASE.md must start with a non-empty release tag.'
+          $releaseTag = (Get-Content 'RELEASE.md' -TotalCount 1).Trim() -replace '^[#\s]+', ''
+          $projectVersionMatch = [regex]::Match(
+            (Get-Content 'CMakeLists.txt' -Raw),
+            'project\(\s*FmvstPiano\s+VERSION\s+([0-9]+\.[0-9]+\.[0-9]+)')
+          $vstVersionMatch = [regex]::Match(
+            (Get-Content 'vst3/op1_piano.cpp' -Raw),
+            'Instrument\|Synth",\s*"([0-9]+\.[0-9]+\.[0-9]+)"\s*,\s*kVstVersionString')
+          if (!$projectVersionMatch.Success -or !$vstVersionMatch.Success) {
+            throw 'Could not read the CMake or VST3 plug-in version.'
+          }
+          $projectVersion = $projectVersionMatch.Groups[1].Value
+          $vstVersion = $vstVersionMatch.Groups[1].Value
+          $releaseVersion = $releaseTag -replace '^v', ''
+          if ($projectVersion -ne $vstVersion -or $projectVersion -ne $releaseVersion) {
+            throw "Public release blocked by version mismatch: CMake=$projectVersion, VST3=$vstVersion, release=$releaseTag. Resolve issue #37 without silently changing version metadata."
+          }
+
+          $candidateFiles = @(Get-ChildItem -Path 'release-assets/candidate' -Filter '*-Windows-x64-Release-Candidate.zip' -File)
+          if ($candidateFiles.Count -ne 1) {
+            throw "Expected one Windows release candidate ZIP, found $($candidateFiles.Count)."
+          }
+          $candidateRoot = 'release-assets/verified-candidate'
+          if (Test-Path $candidateRoot) {
+            Remove-Item $candidateRoot -Recurse -Force
+          }
+          Expand-Archive -LiteralPath $candidateFiles[0].FullName -DestinationPath $candidateRoot -Force
+
+          $checksumFiles = @(Get-ChildItem -Path $candidateRoot -Filter '*-SHA256SUMS.txt' -File)
+          if ($checksumFiles.Count -ne 1) {
+            throw 'Candidate SHA-256 manifest is missing or ambiguous.'
+          }
+          $verifiedAssets = @()
+          foreach ($line in Get-Content $checksumFiles[0].FullName) {
+            $manifestMatch = [regex]::Match($line, '^([0-9a-fA-F]{64})\s+(.+)$')
+            if (!$manifestMatch.Success) {
+              throw "Invalid SHA-256 manifest line: $line"
+            }
+            $expectedHash = $manifestMatch.Groups[1].Value.ToLowerInvariant()
+            $assetName = $manifestMatch.Groups[2].Value.Trim()
+            $assetPath = Join-Path $candidateRoot $assetName
+            if (!(Test-Path -LiteralPath $assetPath)) {
+              throw "Candidate asset is missing: $assetName"
+            }
+            $actualHash = (Get-FileHash -LiteralPath $assetPath -Algorithm SHA256).Hash.ToLowerInvariant()
+            if ($actualHash -ne $expectedHash) {
+              throw "SHA-256 mismatch for $assetName."
+            }
+            $verifiedAssets += $assetPath
+          }
+          if ($verifiedAssets.Count -ne 3) {
+            throw "Expected 3 checksum-verified release assets; got $($verifiedAssets.Count)."
+          }
+
+          $sourceArchives = @(Get-ChildItem -Path $candidateRoot -Filter '*-source.zip' -File)
+          $vst3Package = Join-Path $candidateRoot 'Fmvst-Piano-Windows-x64-VST3.zip'
+          $standalonePackage = Join-Path $candidateRoot 'Fmvst-Piano-Standalone-Windows-x64.zip'
+          if ($sourceArchives.Count -ne 1 -or !(Test-Path $vst3Package) -or !(Test-Path $standalonePackage)) {
+            throw 'Candidate must contain one source archive and both Windows binary packages.'
+          }
+          $checksumPath = $checksumFiles[0].FullName
+          $buildInfoFiles = @(Get-ChildItem -Path $candidateRoot -Filter '*-BUILD-INFO.txt' -File)
+          if ($buildInfoFiles.Count -ne 1) {
+            throw 'Candidate build information file is missing or ambiguous.'
           }
 
           git fetch --tags --force origin
@@ -330,65 +428,31 @@ jobs:
             throw 'Failed to fetch repository tags for release validation.'
           }
           $headCommit = (git rev-parse HEAD).Trim()
-          $tagCommitOutput = git rev-list -n 1 $tag 2>$null
+          $tagCommitOutput = git rev-list -n 1 $releaseTag 2>$null
           $tagLookupExitCode = $LASTEXITCODE
           $tagExists = $tagLookupExitCode -eq 0 -and
             -not [string]::IsNullOrWhiteSpace(($tagCommitOutput -join '').Trim())
           if ($tagExists -and ($tagCommitOutput -join '').Trim() -ne $headCommit) {
-            throw "Release tag $tag already points to a different commit. Bump RELEASE.md instead of replacing assets for a different source revision."
+            throw "Release tag $releaseTag already points to a different commit. Bump RELEASE.md instead of replacing assets."
           }
 
-          $archive = "Fmvst-Piano-$tag-source.zip"
-          $vst3 = 'release-assets/vst3/Fmvst-Piano-Windows-x64-VST3.zip'
-          $standalone = 'release-assets/standalone/Fmvst-Piano-Standalone-Windows-x64.zip'
-          foreach ($asset in @($archive, $vst3, $standalone)) {
-            if ($asset -eq $archive) {
-              continue
-            }
-            if (!(Test-Path -LiteralPath $asset)) {
-              throw "Required release asset is missing: $asset"
-            }
-          }
-
-          git archive --format=zip --output=$archive HEAD
-          if ($LASTEXITCODE -ne 0) {
-            throw 'Failed to create source archive.'
-          }
-
-          $checksumFile = "Fmvst-Piano-$tag-SHA256SUMS.txt"
-          $checksumLines = @()
-          foreach ($asset in @($archive, $vst3, $standalone)) {
-            $hash = (Get-FileHash -LiteralPath $asset -Algorithm SHA256).Hash.ToLowerInvariant()
-            $checksumLines += "$hash  $(Split-Path -Leaf $asset)"
-          }
-          $checksumLines | Set-Content -LiteralPath $checksumFile -Encoding ascii
-
-          if ($env:PUBLISH_RELEASE -ne 'true') {
-            Write-Host "Release dry run passed for $tag. Set publish_release=true only after the project license and redistribution rights are verified."
-            exit 0
-          }
-
-          if (!(Test-Path 'LICENSE') -and !(Test-Path 'LICENSE.md')) {
-            throw 'Public release blocked: confirm redistribution rights and add LICENSE or LICENSE.md first.'
-          }
-
-          gh release view $tag *> $null
+          gh release view $releaseTag *> $null
           $releaseViewExitCode = $LASTEXITCODE
           if ($releaseViewExitCode -eq 0 -and -not $tagExists) {
-            throw "GitHub release $tag exists, but its Git tag is missing. Refusing to replace assets without a verified tag."
+            throw "GitHub release $releaseTag exists, but its Git tag is missing. Refusing to replace assets."
           }
           if ($releaseViewExitCode -ne 0) {
             if ($tagExists) {
-              gh release create $tag --title "Fmvst-Piano $tag" --notes-file RELEASE.md --verify-tag
+              gh release create $releaseTag --title "Fmvst-Piano $releaseTag" --notes-file RELEASE.md --verify-tag
             } else {
-              gh release create $tag --title "Fmvst-Piano $tag" --notes-file RELEASE.md --target $headCommit
+              gh release create $releaseTag --title "Fmvst-Piano $releaseTag" --notes-file RELEASE.md --target $headCommit
             }
             if ($LASTEXITCODE -ne 0) {
               throw 'Failed to create GitHub release.'
             }
           }
 
-          gh release upload $tag $archive $vst3 $standalone $checksumFile --clobber
+          gh release upload $releaseTag $sourceArchives[0].FullName $vst3Package $standalonePackage $checksumPath $buildInfoFiles[0].FullName --clobber
           if ($LASTEXITCODE -ne 0) {
-            throw 'Failed to upload source and Windows binary release assets.'
+            throw 'Failed to upload source, binaries, checksums, and build information.'
           }
