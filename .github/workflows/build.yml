@@ -248,6 +248,15 @@ jobs:
             }
           }
 
+          # Keep the candidate archive flat so SHA256SUMS can be checked
+          # immediately after extraction, just like the public GitHub Release.
+          $flatVst3 = 'release-assets/Fmvst-Piano-Windows-x64-VST3.zip'
+          $flatStandalone = 'release-assets/Fmvst-Piano-Standalone-Windows-x64.zip'
+          Copy-Item -LiteralPath $vst3 -Destination $flatVst3 -Force
+          Copy-Item -LiteralPath $standalone -Destination $flatStandalone -Force
+          $vst3 = $flatVst3
+          $standalone = $flatStandalone
+
           $archive = "release-assets/Fmvst-Piano-$tag-source.zip"
           git archive --format=zip --output=$archive HEAD
           if ($LASTEXITCODE -ne 0 -or !(Test-Path -LiteralPath $archive)) {
@@ -270,8 +279,8 @@ jobs:
           path: |
             release-assets/Fmvst-Piano-*-source.zip
             release-assets/Fmvst-Piano-*-SHA256SUMS.txt
-            release-assets/vst3/Fmvst-Piano-Windows-x64-VST3.zip
-            release-assets/standalone/Fmvst-Piano-Standalone-Windows-x64.zip
+            release-assets/Fmvst-Piano-Windows-x64-VST3.zip
+            release-assets/Fmvst-Piano-Standalone-Windows-x64.zip
           retention-days: 14
 
   release:
