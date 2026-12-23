@@ -80,6 +80,49 @@ double runEnvelopeKernel(
 }
 
 
+
+double runCompactionCurveLookupBenchmark(bool sharedSegment) {
+    constexpr int oscillators = 256;
+    constexpr int partials = fmvst::PianoModel::partials();
+    constexpr int blocks = 12000;
+    constexpr float masterGain = 0.82f;
+    const auto note = fmvst::PianoModel::lookup(60, 96);
+    int partialIndices[oscillators];
+    float baseGain[oscillators];
+    float amplitudes[oscillators];
+    for (int i = 0; i < oscillators; ++i) {
+        partialIndices[i] = (i / 2) % partials;
+        baseGain[i] = 0.35f + 0.001f * float(i % 31);
+    }
+
+    double checksum = 0.0;
+    const float first = fmvst::pianodata::kPartialTimes[0];
+    const float last = fmvst::pianodata::kPartialTimes[
+        fmvst::PianoModel::partialPoints() - 1];
+    const auto start = std::chrono::steady_clock::now();
+    for (int block = 0; block < blocks; ++block) {
+        const float phase = float(block % 4096) / 4095.f;
+        const float seconds = first + (last - first) * phase;
+        const float common = fmvst::PianoModel::envelope(note, seconds);
+        if (sharedSegment) {
+            fmvst::PianoModel::partialAmplitudeBank(
+                note, seconds, partialIndices, oscillators, amplitudes);
+        }
+        for (int i = 0; i < oscillators; ++i) {
+            const float partialAmplitude = sharedSegment
+                ? amplitudes[i]
+                : fmvst::PianoModel::partialAmplitude(
+                    note, partialIndices[i], seconds);
+            const float value = partialAmplitude * common *
+                                masterGain * baseGain[i];
+            checksum += double(value) * (1.0 + 0.0001 * i);
+        }
+    }
+    const auto stop = std::chrono::steady_clock::now();
+    checksumSink += checksum;
+    return std::chrono::duration<double, std::milli>(stop - start).count();
+}
+
 double runFrequencyUpdateBenchmark(bool cached) {
     constexpr int oscillators = 256;
     constexpr int partials = 128;
@@ -317,6 +360,17 @@ int main() {
         "  speedup: %.3fx\n",
         scalarEnvelopeMs, selectedEnvelopeMs, envelopeSpeedup);
 
+    const double scalarCompactionMs = runCompactionCurveLookupBenchmark(false);
+    const double batchedCompactionMs = runCompactionCurveLookupBenchmark(true);
+    const double compactionSpeedup = batchedCompactionMs > 0.0
+        ? scalarCompactionMs / batchedCompactionMs : 0.0;
+    std::printf(
+        "Voice-compaction amplitude lookup microbenchmark (256 oscillators, 12000 blocks)\n"
+        "  scalar lookups: %.3f ms\n"
+        "  shared segment: %.3f ms\n"
+        "  speedup: %.3fx\n",
+        scalarCompactionMs, batchedCompactionMs, compactionSpeedup);
+
     const double uncachedFrequencyMs = runFrequencyUpdateBenchmark(false);
     const double cachedFrequencyMs = runFrequencyUpdateBenchmark(true);
     const double frequencySpeedup = cachedFrequencyMs > 0.0
@@ -353,6 +407,7 @@ int main() {
 
     return std::isfinite(scalarMs) && std::isfinite(selectedMs) &&
            std::isfinite(scalarEnvelopeMs) && std::isfinite(selectedEnvelopeMs) &&
+           std::isfinite(scalarCompactionMs) && std::isfinite(batchedCompactionMs) &&
            std::isfinite(uncachedFrequencyMs) && std::isfinite(cachedFrequencyMs) &&
            std::isfinite(independentCurveMs) && std::isfinite(sharedCurveMs) &&
            std::isfinite(independentNoteStartMs) && std::isfinite(sharedNoteStartMs) ? 0 : 1;

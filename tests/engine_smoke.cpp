@@ -310,6 +310,40 @@ int main() {
     voice.render(oversizedLeft, oversizedRight, kChunk + 1);
     check(oversizedLeft[kChunk] == 123.f, "oversized voice blocks are rejected safely");
 
+
+    // The compaction amplitude bank must match scalar interpolation for
+    // duplicate unison indices, all partials, and invalid/sentinel indices.
+    constexpr int kCompactionOscillators = 258;
+    int compactionIndices[kCompactionOscillators];
+    float compactionAmplitudes[kCompactionOscillators] {};
+    for (int i = 0; i < kCompactionOscillators; ++i) {
+        compactionIndices[i] = i == 0 ? -1 : (i == 1 ? PianoModel::partials()
+            : ((i - 2) / 2) % PianoModel::partials());
+    }
+    const auto checkCompactionAmplitudeBank = [&](float seconds) {
+        PianoModel::partialAmplitudeBank(
+            dynamicNote, seconds, compactionIndices,
+            kCompactionOscillators, compactionAmplitudes);
+        for (int i = 0; i < kCompactionOscillators; ++i) {
+            const int partial = compactionIndices[i];
+            const float expected = (partial >= 0 && partial < PianoModel::partials())
+                ? PianoModel::partialAmplitude(dynamicNote, partial, seconds) : 0.f;
+            check(std::fabs(compactionAmplitudes[i] - expected) <= 1e-7f,
+                  "batched compaction amplitude matches scalar interpolation");
+        }
+    };
+    checkCompactionAmplitudeBank(pianodata::kPartialTimes[0] - 1.f);
+    for (int point = 0; point < PianoModel::partialPoints(); ++point) {
+        checkCompactionAmplitudeBank(pianodata::kPartialTimes[point]);
+        if (point + 1 < PianoModel::partialPoints()) {
+            const float midpoint = 0.5f *
+                (pianodata::kPartialTimes[point] + pianodata::kPartialTimes[point + 1]);
+            checkCompactionAmplitudeBank(midpoint);
+        }
+    }
+    checkCompactionAmplitudeBank(
+        pianodata::kPartialTimes[PianoModel::partialPoints() - 1] + 1.f);
+
     check(Sympathetic::kStrings == 88 && Sympathetic::kLowest == 21,
           "sympathetic resonator bank covers all 88 piano keys");
     Sympathetic sympathetic;
