@@ -515,6 +515,7 @@ private:
             default:
                 return DefWindowProcW(hwnd, message, wParam, lParam);
         }
+        return DefWindowProcW(hwnd, message, wParam, lParam);
     }
 
     void initializeUi() {
