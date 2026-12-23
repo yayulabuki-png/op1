@@ -36,6 +36,7 @@ public:
         age = 0;
         level = 0.f;
         t = 0;
+        envelopeCurveSegment = partialCurveSegment = 0;
         count = used = blocks = 0;
         fade = 1.f;
         fadeStep = 0.f;
@@ -72,6 +73,7 @@ public:
         sustained = dying = damping = false;
         sustainAmount = 0.f;
         t = 0;
+        envelopeCurveSegment = partialCurveSegment = 0;
         count = 0;
         activePartialCount = 0;
         oscillatorFrequenciesFrozen = false;
@@ -285,16 +287,14 @@ public:
         float partialCommonEnvelope[kChunk];
         float partialKillGain[kChunk];
         int partialSegmentAtFrame[kChunk];
-        int envelopeSegment = 0;
-        int partialSegment = 0;
         for (int k = 0; k < n; ++k) {
             const float seconds = float(double(t + k) / sr);
             float envelopeFraction = 0.f;
             float fraction = 0.f;
             locateCurve(pianodata::kEnvelopeTimes, PianoModel::envelopePoints(),
-                        seconds, envelopeSegment, envelopeFraction);
+                        seconds, envelopeCurveSegment, envelopeFraction);
             locateCurve(pianodata::kPartialTimes, PianoModel::partialPoints(),
-                        seconds, partialSegment, fraction);
+                        seconds, partialCurveSegment, fraction);
             const float commonEnvelope = interpolateCurve(
                 measured.envelope, envelopeSegment, envelopeFraction);
             const float killGain = dying ? std::max(0.f, fade - fadeStep * k) : 1.f;
@@ -437,6 +437,7 @@ private:
     double f0 = 440.0;
     long t = 0;
     int count = 0, used = 0, blocks = 0;
+    int envelopeCurveSegment = 0, partialCurveSegment = 0;
     uint32_t rng = 1;
     float fade = 1.f, fadeStep = 0.f, masterGain = 0.f, softAmt = 0.f;
     bool damping = false;
@@ -509,7 +510,7 @@ private:
         float measuredStereo[PianoModel::partials()];
         PianoModel::partialRatioAndStereoBank(
             measured, seconds, activePartialIndices.data(), activePartialCount,
-            measuredRatio, measuredStereo);
+            measuredRatio, measuredStereo, &partialCurveSegment);
         for (int i = 0; i < count; ++i) {
             const int harmonic = partialIndex[i];
             if (harmonic < 0 || harmonic >= PianoModel::partials())
