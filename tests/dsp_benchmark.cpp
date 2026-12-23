@@ -732,6 +732,65 @@ double runPartialCurveLookupBenchmark(bool sharedSegment) {
 }
 
 
+void locateCurveSegmentForBenchmark(
+    const float* times, int count, float seconds,
+    int& segment, float& fraction, std::uint64_t& segmentAdvances) {
+    if (count <= 1 || seconds <= times[0]) {
+        segment = 0;
+        fraction = 0.f;
+        return;
+    }
+    while (segment < count - 2 && seconds > times[segment + 1]) {
+        ++segment;
+        ++segmentAdvances;
+    }
+    if (seconds >= times[count - 1]) {
+        segment = count - 2;
+        fraction = 1.f;
+        return;
+    }
+    const float span = std::max(1e-6f, times[segment + 1] - times[segment]);
+    fraction = std::clamp((seconds - times[segment]) / span, 0.f, 1.f);
+}
+
+double runCurveSegmentCacheBenchmark(
+    bool persistent, std::uint64_t& segmentAdvances, double& checksum) {
+    constexpr int blocks = 20000;
+    constexpr double sampleRate = 48000.0;
+    int partialSegment = 0;
+    int envelopeSegment = 0;
+    double sum = 0.0;
+    const auto start = std::chrono::steady_clock::now();
+    for (int block = 0; block < blocks; ++block) {
+        int blockPartialSegment = persistent ? partialSegment : 0;
+        int blockEnvelopeSegment = persistent ? envelopeSegment : 0;
+        for (int frame = 0; frame < fmvst::kChunk; ++frame) {
+            const float seconds = float(
+                double(block * fmvst::kChunk + frame) / sampleRate);
+            float partialFraction = 0.f;
+            float envelopeFraction = 0.f;
+            locateCurveSegmentForBenchmark(
+                fmvst::pianodata::kPartialTimes,
+                fmvst::PianoModel::partialPoints(),
+                seconds, blockPartialSegment, partialFraction, segmentAdvances);
+            locateCurveSegmentForBenchmark(
+                fmvst::pianodata::kEnvelopeTimes,
+                fmvst::PianoModel::envelopePoints(),
+                seconds, blockEnvelopeSegment, envelopeFraction, segmentAdvances);
+            sum += (double(blockPartialSegment) + partialFraction) * 0.75 +
+                   (double(blockEnvelopeSegment) + envelopeFraction) * 0.25;
+        }
+        if (persistent) {
+            partialSegment = blockPartialSegment;
+            envelopeSegment = blockEnvelopeSegment;
+        }
+    }
+    const auto stop = std::chrono::steady_clock::now();
+    checksum = sum;
+    checksumSink += sum;
+    return std::chrono::duration<double, std::milli>(stop - start).count();
+}
+
 double runActivePartialCurveBankBenchmark(bool activeOnly) {
     constexpr int partials = fmvst::PianoModel::partials();
     constexpr int blocks = 12000;
@@ -1097,6 +1156,32 @@ int main() {
         "  speedup: %.3fx\n",
         uncachedFrequencyMs, cachedFrequencyMs, frequencySpeedup);
 
+    std::uint64_t resetCurveSegmentAdvances = 0;
+    std::uint64_t persistentCurveSegmentAdvances = 0;
+    double resetCurveSegmentChecksum = 0.0;
+    double persistentCurveSegmentChecksum = 0.0;
+    const double resetCurveSegmentMs = runCurveSegmentCacheBenchmark(
+        false, resetCurveSegmentAdvances, resetCurveSegmentChecksum);
+    const double persistentCurveSegmentMs = runCurveSegmentCacheBenchmark(
+        true, persistentCurveSegmentAdvances, persistentCurveSegmentChecksum);
+    if (resetCurveSegmentMs <= 0.0 || persistentCurveSegmentMs <= 0.0 ||
+        std::fabs(resetCurveSegmentChecksum - persistentCurveSegmentChecksum) > 1e-5) {
+        std::fprintf(stderr, "Persistent curve segment parity check failed.\n");
+        return 1;
+    }
+    const double persistentCurveSegmentSpeedup =
+        resetCurveSegmentMs / persistentCurveSegmentMs;
+    std::printf(
+        "Persistent per-voice curve segment microbenchmark (2 timelines, 32 frames/block, 20000 blocks)\n"
+        "  reset every block: %.3f ms\n"
+        "  persistent cursor: %.3f ms\n"
+        "  segment advances:  %llu -> %llu\n"
+        "  speedup: %.3fx\n",
+        resetCurveSegmentMs, persistentCurveSegmentMs,
+        static_cast<unsigned long long>(resetCurveSegmentAdvances),
+        static_cast<unsigned long long>(persistentCurveSegmentAdvances),
+        persistentCurveSegmentSpeedup);
+
     const double fullFrequencyBankMs = runActivePartialCurveBankBenchmark(false);
     const double activeFrequencyBankMs = runActivePartialCurveBankBenchmark(true);
     const double activeFrequencySpeedup = activeFrequencyBankMs > 0.0
@@ -1149,5 +1234,6 @@ int main() {
            std::isfinite(independentCurveMs) && std::isfinite(sharedCurveMs) &&
            std::isfinite(fullFrequencyBankMs) && std::isfinite(activeFrequencyBankMs) &&
            std::isfinite(independentNoteStartMs) && std::isfinite(sharedNoteStartMs) &&
+           resetCurveSegmentMs > 0.0 && persistentCurveSegmentMs > 0.0 &&
            fullPartialEnvelopeMs > 0.0 && activePartialEnvelopeMs > 0.0 ? 0 : 1;
 }

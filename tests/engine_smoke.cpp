@@ -241,6 +241,51 @@ int main() {
     checkActiveFrequencyBank(
         pianodata::kPartialTimes[PianoModel::partialPoints() - 1] + 1.f);
 
+    // The voice keeps this segment cursor across audio blocks. Check that its
+    // forward-only path matches the independent binary-search implementation.
+    int allPartialIndices[PianoModel::partials()];
+    for (int h = 0; h < PianoModel::partials(); ++h)
+        allPartialIndices[h] = h;
+    float referenceRatios[PianoModel::partials()];
+    float referenceStereo[PianoModel::partials()];
+    float cachedRatios[PianoModel::partials()];
+    float cachedStereo[PianoModel::partials()];
+    int cachedPartialSegment = 0;
+    constexpr int kCurveCacheFrames = 633600; // 13.2 seconds at 48 kHz.
+    constexpr int kCurveCacheBlocks =
+        (kCurveCacheFrames + kChunk - 1) / kChunk;
+    bool cachedPartialCurvesMatch = true;
+    for (int block = 0; block < kCurveCacheBlocks; ++block) {
+        const float seconds = float(block * kChunk) / 48000.f;
+        PianoModel::partialRatioAndStereoBank(
+            dynamicNote, seconds, allPartialIndices, PianoModel::partials(),
+            referenceRatios, referenceStereo);
+        PianoModel::partialRatioAndStereoBank(
+            dynamicNote, seconds, allPartialIndices, PianoModel::partials(),
+            cachedRatios, cachedStereo, &cachedPartialSegment);
+        for (int h = 0; h < PianoModel::partials(); ++h) {
+            cachedPartialCurvesMatch = cachedPartialCurvesMatch &&
+                std::fabs(referenceRatios[h] - cachedRatios[h]) <= 1e-7f &&
+                std::fabs(referenceStereo[h] - cachedStereo[h]) <= 1e-7f;
+        }
+    }
+    check(cachedPartialCurvesMatch,
+          "persistent partial curve segment matches binary-search interpolation across blocks");
+    PianoModel::partialRatioAndStereoBank(
+        dynamicNote, 0.10f, allPartialIndices, PianoModel::partials(),
+        referenceRatios, referenceStereo);
+    PianoModel::partialRatioAndStereoBank(
+        dynamicNote, 0.10f, allPartialIndices, PianoModel::partials(),
+        cachedRatios, cachedStereo, &cachedPartialSegment);
+    bool cachedSegmentCanRewind = true;
+    for (int h = 0; h < PianoModel::partials(); ++h) {
+        cachedSegmentCanRewind = cachedSegmentCanRewind &&
+            std::fabs(referenceRatios[h] - cachedRatios[h]) <= 1e-7f &&
+            std::fabs(referenceStereo[h] - cachedStereo[h]) <= 1e-7f;
+    }
+    check(cachedSegmentCanRewind,
+          "persistent curve segment can safely rewind when the requested time moves backward");
+
     float previousEnvelope = -1.f;
     bool envelopeChanges = false;
     for (int point = 0; point < PianoModel::envelopePoints(); ++point) {
