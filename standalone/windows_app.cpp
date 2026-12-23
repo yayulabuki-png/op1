@@ -88,10 +88,17 @@ public:
             // and discards the ambiguous backlog on its next render block.
             overflowPending.store(true, std::memory_order_release);
             readIndex = (readIndex + 1) % commands.size();
+            pendingCount.fetch_sub(1, std::memory_order_relaxed);
         }
         commands[writeIndex] = command;
         writeIndex = next;
+        pendingCount.fetch_add(1, std::memory_order_release);
         LeaveCriticalSection(&lock);
+    }
+
+    bool hasPending() const {
+        return pendingCount.load(std::memory_order_acquire) != 0 ||
+               overflowPending.load(std::memory_order_acquire);
     }
 
     bool consumeOverflow() {
@@ -102,6 +109,7 @@ public:
             return true;
         }
         readIndex = writeIndex;
+        pendingCount.store(0, std::memory_order_release);
         LeaveCriticalSection(&lock);
         return true;
     }
@@ -115,6 +123,8 @@ public:
             destination[count++] = commands[readIndex];
             readIndex = (readIndex + 1) % commands.size();
         }
+        if (count > 0)
+            pendingCount.fetch_sub(count, std::memory_order_release);
         LeaveCriticalSection(&lock);
         return count;
     }
@@ -130,6 +140,7 @@ public:
         }
         command = commands[readIndex];
         readIndex = (readIndex + 1) % commands.size();
+        pendingCount.fetch_sub(1, std::memory_order_release);
         LeaveCriticalSection(&lock);
         return true;
     }
@@ -137,6 +148,7 @@ public:
 private:
     CRITICAL_SECTION lock {};
     std::array<Command, 512> commands {};
+    std::atomic<size_t> pendingCount {0};
     std::atomic<bool> overflowPending {false};
     size_t readIndex = 0;
     size_t writeIndex = 0;
@@ -212,6 +224,10 @@ public:
 
 private:
     void applyQueuedCommands() {
+        // Most render chunks have no MIDI/UI traffic. A cheap atomic check
+        // avoids taking even a non-blocking critical-section lock in that case.
+        if (!commandQueue.hasPending())
+            return;
         if (commandQueue.consumeOverflow()) {
             // The bounded queue overflowed, so an arbitrary note-on/off
             // sequence may have been lost. Release every voice and clear
@@ -2276,17 +2292,42 @@ public:
         // Overflow recovery must discard ambiguous queued note events. This
         // specifically guards against a lost Note Off leaving voices held.
         CommandQueue overflowQueue;
+        if (overflowQueue.hasPending())
+            return false;
         for (int i = 0; i < 2048; ++i)
             overflowQueue.push({kNoteOn, 0, 60, 100, 0.0f});
-        if (!overflowQueue.consumeOverflow())
+        if (!overflowQueue.hasPending() || !overflowQueue.consumeOverflow() ||
+            overflowQueue.hasPending())
             return false;
         Command overflowCommand;
         if (overflowQueue.pop(overflowCommand))
             return false;
         overflowQueue.push({kNoteOn, 0, 60, 100, 0.0f});
+        if (!overflowQueue.hasPending())
+            return false;
         std::array<Command, 4> batch {};
         if (overflowQueue.popBatch(batch.data(), batch.size()) != 1 ||
-            batch[0].type != kNoteOn || batch[0].data1 != 60)
+            batch[0].type != kNoteOn || batch[0].data1 != 60 ||
+            overflowQueue.hasPending())
+            return false;
+
+        // Multiple MIDI/UI producers share the bounded queue. A deliberately
+        // overflowing burst must leave a visible recovery signal and reset
+        // the pending counter together with the consumer read position.
+        CommandQueue multiProducerQueue;
+        std::thread producerA([&] {
+            for (int i = 0; i < 1024; ++i)
+                multiProducerQueue.push({kNoteOn, 0, 48 + (i % 24), 90, 0.0f});
+        });
+        std::thread producerB([&] {
+            for (int i = 0; i < 1024; ++i)
+                multiProducerQueue.push({kNoteOff, 0, 48 + (i % 24), 0, 0.0f});
+        });
+        producerA.join();
+        producerB.join();
+        if (!multiProducerQueue.hasPending() ||
+            !multiProducerQueue.consumeOverflow() ||
+            multiProducerQueue.hasPending())
             return false;
 
         const std::array<int, 3> sampleRates = {44100, 48000, 96000};
