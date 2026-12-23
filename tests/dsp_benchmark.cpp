@@ -1,5 +1,6 @@
 #include "src/dsp/SimdKernels.h"
 #include "src/engine/DataInterface.h"
+#include "src/engine/Sympathetic.h"
 
 #include <algorithm>
 #include <chrono>
@@ -230,6 +231,46 @@ double runDamperClosedStepBenchmark(bool cached) {
                 ? closedSteps[frequency < 420.f ? 0 : (frequency < 1800.f ? 1 : 2)]
                 : float(std::exp(-ln1000 / (double(closedT60) * sampleRate)));
             checksum += double(step) * (1.0 + 0.0001 * h);
+        }
+    }
+    const auto stop = std::chrono::steady_clock::now();
+    checksumSink += checksum;
+    return std::chrono::duration<double, std::milli>(stop - start).count();
+}
+
+
+double runSympatheticPrepareLookupBenchmark(bool sharedLookup) {
+    constexpr int firstNote = fmvst::Sympathetic::kLowest;
+    constexpr int noteCount = fmvst::Sympathetic::kStrings;
+    constexpr int iterations = 12;
+    double checksum = 0.0;
+    const auto start = std::chrono::steady_clock::now();
+    for (int iteration = 0; iteration < iterations; ++iteration) {
+        for (int note = firstNote; note < firstNote + noteCount; ++note) {
+            float cents = 0.f;
+            float inharmonicity = 0.f;
+            float decayT60 = 0.f;
+            float fundamentalExcitation = 0.f;
+            if (sharedLookup) {
+                const auto measured = fmvst::PianoModel::lookup(note, 80);
+                cents = measured.cents;
+                inharmonicity = measured.inharmonicity;
+                decayT60 = std::clamp(measured.decayT20 * 3.f, 0.45f, 7.f);
+                fundamentalExcitation =
+                    fmvst::PianoModel::partialAmplitude(measured, 0, 0.40f);
+            } else {
+                cents = fmvst::PianoModel::pitchCents(note);
+                inharmonicity = fmvst::PianoModel::inharmonicity(note);
+                const auto measured = fmvst::PianoModel::lookup(note, 80);
+                fundamentalExcitation =
+                    fmvst::PianoModel::partialAmplitude(measured, 0, 0.40f);
+                decayT60 = fmvst::PianoModel::sympatheticT60(note);
+            }
+            const double baseFrequency = 440.0 * std::exp2(
+                (note - 69) / 12.0 + double(cents) / 1200.0);
+            checksum += baseFrequency * (1.0 + double(inharmonicity)) +
+                        double(decayT60) * 0.2 +
+                        double(fundamentalExcitation) * 0.1;
         }
     }
     const auto stop = std::chrono::steady_clock::now();
@@ -589,6 +630,18 @@ int main() {
         "  speedup: %.3fx\n",
         uncachedDamperStepMs, cachedDamperStepMs, damperStepSpeedup);
 
+    const double repeatedSympatheticLookupMs = runSympatheticPrepareLookupBenchmark(false);
+    const double sharedSympatheticLookupMs = runSympatheticPrepareLookupBenchmark(true);
+    const double sharedSympatheticSpeedup = sharedSympatheticLookupMs > 0.0
+        ? repeatedSympatheticLookupMs / sharedSympatheticLookupMs : 0.0;
+    std::printf(
+        "Sympathetic 88-string setup lookup microbenchmark (12 passes)\n"
+        "  repeated full model lookups: %.3f ms\n"
+        "  one shared measured lookup: %.3f ms\n"
+        "  speedup: %.3fx\n",
+        repeatedSympatheticLookupMs, sharedSympatheticLookupMs,
+        sharedSympatheticSpeedup);
+
     const double uncachedFrequencyMs = runFrequencyUpdateBenchmark(false);
     const double cachedFrequencyMs = runFrequencyUpdateBenchmark(true);
     const double frequencySpeedup = cachedFrequencyMs > 0.0
@@ -641,6 +694,8 @@ int main() {
            std::isfinite(scalarPeakMs) && std::isfinite(cachedPeakMs) &&
            std::isfinite(fullSympatheticLookupMs) && std::isfinite(scalarSympatheticLookupMs) &&
            std::isfinite(uncachedDamperStepMs) && std::isfinite(cachedDamperStepMs) &&
+           std::isfinite(repeatedSympatheticLookupMs) &&
+           std::isfinite(sharedSympatheticLookupMs) &&
            std::isfinite(uncachedFrequencyMs) && std::isfinite(cachedFrequencyMs) &&
            std::isfinite(independentCurveMs) && std::isfinite(sharedCurveMs) &&
            std::isfinite(fullFrequencyBankMs) && std::isfinite(activeFrequencyBankMs) &&

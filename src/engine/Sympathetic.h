@@ -23,20 +23,26 @@ public:
             ? std::clamp(sustainScale, 0.1, 5.0) : 1.0;
         for (int i = 0; i < kStrings; ++i) {
             const int note = kLowest + i;
-            const double cents = PianoModel::pitchCents(note);
-            const double b = PianoModel::inharmonicity(note);
+            // These note-level values all come from the same velocity-80
+            // measured model. Build it once instead of repeating the full
+            // 128-partial/noise/body interpolation for each scalar field.
+            const auto measuredNote = PianoModel::lookup(note, 80);
+            const double cents = measuredNote.cents;
+            const double b = measuredNote.inharmonicity;
             const double base = 440.0 * std::pow(
                 2.0, (note - 69) / 12.0 + cents / 1200.0);
             // Keep the measured fundamental tuning and add a small stiffness
             // correction to the resonator's effective centre frequency.
             const double f = base * std::sqrt((1.0 + b) / (1.0 + 0.35 * b));
             om[i] = 6.283185307179586 * f / sr;
-            const auto measuredNote = PianoModel::lookup(note, 80);
-            const float fundamentalExcitation = PianoModel::partialAmplitude(measuredNote, 0, 0.40f);
+            const float fundamentalExcitation =
+                PianoModel::partialAmplitude(measuredNote, 0, 0.40f);
             coupling[i] = std::clamp(0.20f + 0.80f * fundamentalExcitation, 0.12f, 0.95f);
             const double closedRadius = std::exp(-6.90775527898 / (0.075 * sr));
+            const float measuredT60 = std::clamp(
+                measuredNote.decayT20 * 3.0f, 0.45f, 7.0f);
             const double openT60 = std::clamp(
-                PianoModel::sympatheticT60(note) * scale, 0.45, 7.0);
+                double(measuredT60) * scale, 0.45, 7.0);
             const double openRadius = std::exp(-6.90775527898 / (openT60 * sr));
             closedCr[i] = float(closedRadius * std::cos(om[i]));
             closedCi[i] = float(closedRadius * std::sin(om[i]));
