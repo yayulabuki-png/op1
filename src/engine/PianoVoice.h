@@ -53,6 +53,10 @@ public:
 
     // Diagnostic fingerprint used by engine regression tests to confirm that
     // a frozen oscillator bank stays stable and a new glide refreshes it.
+    bool oscillatorFrequencyBankFrozen() const {
+        return oscillatorFrequenciesFrozen;
+    }
+
     double oscillatorBankCoefficientChecksum() const {
         double checksum = 0.0;
         for (int i = 0; i < count; ++i) {
