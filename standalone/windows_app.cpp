@@ -291,6 +291,7 @@ struct Slider {
 class App {
 public:
     App() : renderer(std::make_unique<PianoRenderer>(commands)) {
+        controlBackgroundBrush = CreateSolidBrush(RGB(22, 25, 31));
         sliderData = {{
             {2001, kBrightness, L"Brightness", nullptr, nullptr, 50},
             {2002, kWarmth, L"Warmth", nullptr, nullptr, 65},
@@ -303,6 +304,8 @@ public:
     ~App() {
         stopMidi();
         stopAudio();
+        if (controlBackgroundBrush != nullptr)
+            DeleteObject(controlBackgroundBrush);
     }
 
     int run(HINSTANCE instance, int showCommand) {
@@ -364,6 +367,15 @@ private:
 
             case WM_ERASEBKGND:
                 return 1;
+
+            case WM_CTLCOLORSTATIC:
+            case WM_CTLCOLORBTN: {
+                HDC dc = reinterpret_cast<HDC>(wParam);
+                SetTextColor(dc, RGB(224, 230, 238));
+                SetBkColor(dc, RGB(22, 25, 31));
+                SetBkMode(dc, OPAQUE);
+                return reinterpret_cast<LRESULT>(controlBackgroundBrush);
+            }
 
             case WM_PAINT:
                 paint();
@@ -1186,6 +1198,7 @@ public:
 private:
     CommandQueue commands;
     std::unique_ptr<PianoRenderer> renderer;
+    HBRUSH controlBackgroundBrush = nullptr;
     HWND hwnd = nullptr;
     HWND midiCombo = nullptr;
     HWND statusLabel = nullptr;
