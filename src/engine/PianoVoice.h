@@ -469,10 +469,8 @@ private:
         const double glideRatio = std::clamp(glideCurrent, 0.25, 4.0);
         float measuredRatio[PianoModel::partials()] {};
         float measuredStereo[PianoModel::partials()] {};
-        for (int h = 0; h < PianoModel::partials(); ++h) {
-            measuredRatio[h] = PianoModel::partialRatio(measured, h, seconds);
-            measuredStereo[h] = PianoModel::partialStereo(measured, h, seconds);
-        }
+        PianoModel::partialRatioAndStereo(
+            measured, seconds, measuredRatio, measuredStereo);
         for (int i = 0; i < count; ++i) {
             const int harmonic = partialIndex[i];
             const double hz = frequencyBase[i] * measuredRatio[harmonic] * glideRatio;
