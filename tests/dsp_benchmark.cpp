@@ -56,6 +56,42 @@ void initializeEnvelope(
     }
 }
 
+double runPartialActivityLookupBenchmark(bool cached) {
+    constexpr int iterations = 12000;
+    constexpr int partials = fmvst::PianoModel::partials();
+    constexpr int points = fmvst::PianoModel::partialPoints();
+    const fmvst::pianodata::Note* sources[4] = {
+        &fmvst::pianodata::kNotes[39][1],
+        &fmvst::pianodata::kNotes[40][1],
+        &fmvst::pianodata::kNotes[39][2],
+        &fmvst::pianodata::kNotes[40][2]
+    };
+    double checksum = 0.0;
+    const auto start = std::chrono::steady_clock::now();
+    for (int iteration = 0; iteration < iterations; ++iteration) {
+        for (int source = 0; source < 4; ++source) {
+            for (int h = 0; h < partials; ++h) {
+                bool active = false;
+                if (cached) {
+                    active = sources[source]->partial[h].hasAmplitude;
+                } else {
+                    float energy = 0.f;
+                    for (int point = 0; point < points; ++point) {
+                        const float amplitude =
+                            sources[source]->partial[h].amplitude[point];
+                        energy += amplitude * amplitude;
+                    }
+                    active = energy > 1e-10f;
+                }
+                checksum += active ? double(h + 1) * 0.001 : 0.0001;
+            }
+        }
+    }
+    const auto stop = std::chrono::steady_clock::now();
+    checksumSink += checksum;
+    return std::chrono::duration<double, std::milli>(stop - start).count();
+}
+
 double runEnvelopeKernel(
     void (*kernel)(int, int, const float*, const float*, const float*,
                    const float*, const float*, float, bool, float*,
@@ -365,6 +401,17 @@ int main() {
         common[frame] = 0.92f - 0.006f * float(frame);
         kill[frame] = 1.f - 0.003f * float(frame);
     }
+    const double scannedActivityMs = runPartialActivityLookupBenchmark(false);
+    const double cachedActivityMs = runPartialActivityLookupBenchmark(true);
+    const double activitySpeedup = cachedActivityMs > 0.0
+        ? scannedActivityMs / cachedActivityMs : 0.0;
+    std::printf(
+        "Note-start partial-activity lookup microbenchmark (4 source notes, 128 partials, 22 points, 12000 iterations)\n"
+        "  energy scan: %.3f ms\n"
+        "  cached flag: %.3f ms\n"
+        "  speedup: %.3fx\n",
+        scannedActivityMs, cachedActivityMs, activitySpeedup);
+
     const double scalarEnvelopeMs = runEnvelopeKernel(
         fmvst::dsp::renderPartialEnvelopeBankScalar, scalarDamper,
         amplitudeBase, amplitudeDelta, fraction, common, kill,
@@ -398,7 +445,7 @@ int main() {
     const double cachedPeakMs = runPartialPeakLookupBenchmark(true);
     const double peakSpeedup = cachedPeakMs > 0.0 ? scalarPeakMs / cachedPeakMs : 0.0;
     std::printf(
-        "Note-start partial peak lookup microbenchmark (128 partials, 22 points, 300000 iterations)\n"
+        "Note-start partial peak lookup microbenchmark (128 partials, 22 points, 12000 iterations)\n"
         "  curve scan: %.3f ms\n"
         "  cached peak: %.3f ms\n"
         "  speedup: %.3fx\n",
@@ -439,6 +486,7 @@ int main() {
         independentNoteStartMs, sharedNoteStartMs, noteStartSpeedup);
 
     return std::isfinite(scalarMs) && std::isfinite(selectedMs) &&
+           std::isfinite(scannedActivityMs) && std::isfinite(cachedActivityMs) &&
            std::isfinite(scalarEnvelopeMs) && std::isfinite(selectedEnvelopeMs) &&
            std::isfinite(scalarCompactionMs) && std::isfinite(batchedCompactionMs) &&
            std::isfinite(scalarPeakMs) && std::isfinite(cachedPeakMs) &&
