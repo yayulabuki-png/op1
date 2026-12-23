@@ -56,3 +56,7 @@ CMake downloads the Steinberg ASIO SDK for the build when it is not already inst
 The VST3 audio device and buffer are controlled by the host application; these selectors apply only to the standalone app.
 
 The standalone currently supports Windows x64. It shares the measured piano voice engine and DSP with the VST3 build.
+## Interface layout
+
+The standalone opens in a fixed **800 × 600 client area**. The compact interface keeps MIDI selection and output status in the header, all audio routing and buffer options in one panel, six performance/tone controls in a two-column grid, and the complete 88-key playing surface along the bottom edge. Audio device, rate, and buffer selections remain independently configurable and are saved between launches.
+

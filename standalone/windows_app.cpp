@@ -401,25 +401,36 @@ struct Slider {
     HWND track = nullptr;
     HWND valueLabel = nullptr;
     int defaultValue = 50;
+    HWND titleLabel = nullptr;
 };
 
 class App {
 public:
     App() : renderer(std::make_unique<PianoRenderer>(commands)) {
-        backgroundBrush = CreateSolidBrush(RGB(22, 25, 31));
-        controlBackgroundBrush = CreateSolidBrush(RGB(31, 38, 49));
-        bodyFont = CreateFontW(-15, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
+        backgroundBrush = CreateSolidBrush(RGB(12, 17, 25));
+        controlBackgroundBrush = CreateSolidBrush(RGB(22, 30, 41));
+        panelBrush = CreateSolidBrush(RGB(24, 33, 45));
+        accentBrush = CreateSolidBrush(RGB(76, 202, 177));
+        whiteKeyBrush = CreateSolidBrush(RGB(239, 243, 246));
+        blackKeyBrush = CreateSolidBrush(RGB(27, 36, 47));
+        activeKeyBrush = CreateSolidBrush(RGB(76, 202, 177));
+        panelBorderPen = CreatePen(PS_SOLID, 1, RGB(48, 66, 82));
+        keyBorderPen = CreatePen(PS_SOLID, 1, RGB(78, 94, 110));
+        bodyFont = CreateFontW(-14, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
                                DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
                                CLEARTYPE_QUALITY, DEFAULT_PITCH, L"Segoe UI");
         sectionFont = CreateFontW(-12, 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE,
                                   DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
                                   CLEARTYPE_QUALITY, DEFAULT_PITCH, L"Segoe UI");
-        valueFont = CreateFontW(-13, 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE,
+        valueFont = CreateFontW(-12, 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE,
                                 DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
                                 CLEARTYPE_QUALITY, DEFAULT_PITCH, L"Segoe UI");
-        titleFont = CreateFontW(-20, 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE,
+        titleFont = CreateFontW(-23, 0, 0, 0, FW_BOLD, FALSE, FALSE, FALSE,
                                 DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
                                 CLEARTYPE_QUALITY, DEFAULT_PITCH, L"Segoe UI");
+        heroFont = CreateFontW(-24, 0, 0, 0, FW_BOLD, FALSE, FALSE, FALSE,
+                               DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
+                               CLEARTYPE_QUALITY, DEFAULT_PITCH, L"Segoe UI");
         audioBufferEvent = CreateEventW(nullptr, FALSE, FALSE, nullptr);
         sliderData = {{
             {2001, kBrightness, L"Brightness", nullptr, nullptr, 50},
@@ -443,16 +454,22 @@ public:
         }
         if (backgroundBrush != nullptr)
             DeleteObject(backgroundBrush);
-        if (controlBackgroundBrush != nullptr)
-            DeleteObject(controlBackgroundBrush);
-        if (bodyFont != nullptr)
-            DeleteObject(bodyFont);
-        if (sectionFont != nullptr)
-            DeleteObject(sectionFont);
-        if (valueFont != nullptr)
-            DeleteObject(valueFont);
-        if (titleFont != nullptr)
-            DeleteObject(titleFont);
+        for (HGDIOBJ object : {reinterpret_cast<HGDIOBJ>(controlBackgroundBrush),
+                               reinterpret_cast<HGDIOBJ>(panelBrush),
+                               reinterpret_cast<HGDIOBJ>(accentBrush),
+                               reinterpret_cast<HGDIOBJ>(whiteKeyBrush),
+                               reinterpret_cast<HGDIOBJ>(blackKeyBrush),
+                               reinterpret_cast<HGDIOBJ>(activeKeyBrush),
+                               reinterpret_cast<HGDIOBJ>(panelBorderPen),
+                               reinterpret_cast<HGDIOBJ>(keyBorderPen),
+                               reinterpret_cast<HGDIOBJ>(bodyFont),
+                               reinterpret_cast<HGDIOBJ>(sectionFont),
+                               reinterpret_cast<HGDIOBJ>(valueFont),
+                               reinterpret_cast<HGDIOBJ>(titleFont),
+                               reinterpret_cast<HGDIOBJ>(heroFont)}) {
+            if (object != nullptr)
+                DeleteObject(object);
+        }
     }
 
     int run(HINSTANCE instance, int showCommand) {
@@ -468,9 +485,19 @@ public:
         if (!RegisterClassExW(&wc) && GetLastError() != ERROR_CLASS_ALREADY_EXISTS)
             return 1;
 
+        // The design canvas is exactly 800x600 client pixels. Keep the
+        // native frame fixed so the custom controls and 88-key surface never
+        // drift into overlapping positions.
+        constexpr DWORD windowStyle = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU |
+                                      WS_MINIMIZEBOX | WS_CLIPCHILDREN;
+        RECT windowRect {0, 0, 800, 600};
+        if (!AdjustWindowRectEx(&windowRect, windowStyle, FALSE, 0))
+            return 2;
         hwnd = CreateWindowExW(
-            0, kWindowClass, kWindowTitle, WS_OVERLAPPEDWINDOW,
-            CW_USEDEFAULT, CW_USEDEFAULT, 1160, 800,
+            0, kWindowClass, kWindowTitle, windowStyle,
+            CW_USEDEFAULT, CW_USEDEFAULT,
+            windowRect.right - windowRect.left,
+            windowRect.bottom - windowRect.top,
             nullptr, nullptr, instance, this);
         if (hwnd == nullptr)
             return 2;
@@ -513,6 +540,11 @@ private:
                 startAudio();
                 refreshMidiDevices();
                 SetTimer(hwnd, 1, 250, nullptr);
+                return 0;
+
+            case WM_SIZE:
+                layoutUi();
+                InvalidateRect(hwnd, nullptr, FALSE);
                 return 0;
 
             case WM_ERASEBKGND:
@@ -606,13 +638,6 @@ private:
                 }
                 return 0;
 
-            case WM_GETMINMAXINFO: {
-                auto* info = reinterpret_cast<MINMAXINFO*>(lParam);
-                info->ptMinTrackSize.x = 1160;
-                info->ptMinTrackSize.y = 800;
-                return 0;
-            }
-
             case WM_DESTROY:
                 KillTimer(hwnd, 1);
                 releaseAllNotes();
@@ -636,9 +661,9 @@ private:
 
         auto makeChild = [&](DWORD exStyle, const wchar_t* className,
                              const wchar_t* text, DWORD style,
-                             int x, int y, int width, int height, int id) {
+                             int id) {
             HWND child = CreateWindowExW(exStyle, className, text,
-                WS_CHILD | WS_VISIBLE | style, x, y, width, height,
+                WS_CHILD | WS_VISIBLE | style, 0, 0, 1, 1,
                 hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(id)),
                 reinterpret_cast<HINSTANCE>(GetWindowLongPtrW(hwnd, GWLP_HINSTANCE)),
                 nullptr);
@@ -646,65 +671,54 @@ private:
                 SendMessageW(child, WM_SETFONT, reinterpret_cast<WPARAM>(bodyFont), TRUE);
             return child;
         };
-        auto makeLabel = [&](const wchar_t* text, int x, int y, int width, int height, int id) {
-            HWND label = makeChild(0, L"STATIC", text, SS_LEFT | SS_CENTERIMAGE,
-                                   x, y, width, height, id);
-            if (label != nullptr && sectionFont != nullptr)
-                SendMessageW(label, WM_SETFONT, reinterpret_cast<WPARAM>(sectionFont), TRUE);
+        auto makeLabel = [&](const wchar_t* text, int id, HFONT font = nullptr) {
+            HWND label = makeChild(0, L"STATIC", text, SS_LEFT | SS_CENTERIMAGE, id);
+            if (label != nullptr && font != nullptr)
+                SendMessageW(label, WM_SETFONT, reinterpret_cast<WPARAM>(font), TRUE);
             return label;
         };
         const DWORD comboStyle = CBS_DROPDOWNLIST | CBS_HASSTRINGS |
                                  CBS_OWNERDRAWFIXED | WS_VSCROLL | WS_TABSTOP;
 
-        makeLabel(L"MIDI INPUT", 24, 22, 94, 30, 2100);
-        midiCombo = makeChild(0, WC_COMBOBOXW, L"",
-            comboStyle, 124, 20, 320, 220, 2101);
-        statusLabel = makeChild(0, L"STATIC", L"Starting audio output...",
-            SS_LEFT | SS_CENTERIMAGE, 470, 20, 630, 32, 2102);
+        midiTitleLabel = makeLabel(L"MIDI", 2100, sectionFont);
+        midiCombo = makeChild(0, WC_COMBOBOXW, L"", comboStyle, 2101);
+        statusLabel = makeChild(0, L"STATIC", L"Starting audio engine...",
+            SS_RIGHT | SS_CENTERIMAGE | SS_PATHELLIPSIS, 2102);
 
-        makeLabel(L"DRIVER", 24, 62, 52, 30, 2113);
-        audioApiCombo = makeChild(0, WC_COMBOBOXW, L"",
-            comboStyle, 80, 60, 170, 220, kAudioApiComboId);
-        makeLabel(L"OUTPUT", 260, 62, 84, 30, 2106);
-        audioDeviceCombo = makeChild(0, WC_COMBOBOXW, L"",
-            comboStyle, 348, 60, 202, 220, kAudioDeviceComboId);
-        refreshAudioButton = makeChild(0, L"BUTTON", L"REFRESH",
-            BS_OWNERDRAW | WS_TABSTOP, 554, 60, 70, 32, kRefreshAudioButtonId);
-        makeLabel(L"SAMPLE RATE", 630, 62, 76, 30, 2107);
-        sampleRateCombo = makeChild(0, WC_COMBOBOXW, L"",
-            comboStyle, 708, 60, 92, 180, kSampleRateComboId);
-        makeLabel(L"BUFFER", 806, 62, 54, 30, 2108);
-        bufferSizeCombo = makeChild(0, WC_COMBOBOXW, L"",
-            comboStyle, 862, 60, 98, 180, kBufferSizeComboId);
+        audioFieldLabels[0] = makeLabel(L"DRIVER", 2113, sectionFont);
+        audioApiCombo = makeChild(0, WC_COMBOBOXW, L"", comboStyle, kAudioApiComboId);
+        audioFieldLabels[1] = makeLabel(L"OUTPUT DEVICE", 2106, sectionFont);
+        audioDeviceCombo = makeChild(0, WC_COMBOBOXW, L"", comboStyle, kAudioDeviceComboId);
+        refreshAudioButton = makeChild(0, L"BUTTON", L"↻",
+            BS_OWNERDRAW | WS_TABSTOP, kRefreshAudioButtonId);
+        audioFieldLabels[2] = makeLabel(L"SAMPLE RATE", 2107, sectionFont);
+        sampleRateCombo = makeChild(0, WC_COMBOBOXW, L"", comboStyle, kSampleRateComboId);
+        audioFieldLabels[3] = makeLabel(L"BUFFER", 2108, sectionFont);
+        bufferSizeCombo = makeChild(0, WC_COMBOBOXW, L"", comboStyle, kBufferSizeComboId);
         audioInfoLabel = makeChild(0, L"STATIC", L"",
-            SS_LEFT | SS_CENTERIMAGE, 968, 60, 168, 32, 2109);
+            SS_LEFT | SS_CENTERIMAGE | SS_PATHELLIPSIS, 2109);
         if (audioInfoLabel != nullptr && sectionFont != nullptr)
             SendMessageW(audioInfoLabel, WM_SETFONT,
                          reinterpret_cast<WPARAM>(sectionFont), TRUE);
 
-        for (HWND combo : {midiCombo, audioApiCombo, audioDeviceCombo, sampleRateCombo, bufferSizeCombo}) {
+        for (HWND combo : {midiCombo, audioApiCombo, audioDeviceCombo,
+                           sampleRateCombo, bufferSizeCombo}) {
             if (combo != nullptr) {
-                SendMessageW(combo, CB_SETITEMHEIGHT, static_cast<WPARAM>(-1), 30);
-                SendMessageW(combo, CB_SETITEMHEIGHT, 0, 30);
+                SendMessageW(combo, CB_SETITEMHEIGHT, static_cast<WPARAM>(-1), 28);
+                SendMessageW(combo, CB_SETITEMHEIGHT, 0, 28);
             }
         }
 
         for (size_t i = 0; i < sliderData.size(); ++i) {
             Slider& slider = sliderData[i];
-            const int y = 248 + static_cast<int>(i) * 53;
+            slider.titleLabel = makeLabel(slider.title, slider.controlId + 200, sectionFont);
             slider.valueLabel = makeChild(0, L"STATIC", L"",
-                SS_RIGHT | SS_CENTERIMAGE, 1000, y, 70, 22, slider.controlId + 100);
+                SS_RIGHT | SS_CENTERIMAGE, slider.controlId + 100);
             if (slider.valueLabel != nullptr && valueFont != nullptr)
                 SendMessageW(slider.valueLabel, WM_SETFONT,
                              reinterpret_cast<WPARAM>(valueFont), TRUE);
-            HWND sliderTitle = makeChild(0, L"STATIC", slider.title, SS_LEFT | SS_CENTERIMAGE,
-                                         690, y, 285, 22, slider.controlId + 200);
-            if (sliderTitle != nullptr && sectionFont != nullptr)
-                SendMessageW(sliderTitle, WM_SETFONT,
-                             reinterpret_cast<WPARAM>(sectionFont), TRUE);
             slider.track = makeChild(0, TRACKBAR_CLASSW, L"",
-                TBS_HORZ | TBS_NOTICKS | WS_TABSTOP,
-                690, y + 22, 380, 29, slider.controlId);
+                TBS_HORZ | TBS_NOTICKS | WS_TABSTOP, slider.controlId);
             SendMessageW(slider.track, TBM_SETRANGE, TRUE, MAKELONG(0, 100));
             SendMessageW(slider.track, TBM_SETPOS, TRUE, slider.defaultValue);
             SendMessageW(slider.track, TBM_SETLINESIZE, 0, 1);
@@ -714,23 +728,66 @@ private:
                            slider.defaultValue / 100.0f});
         }
 
-        makeLabel(L"SUSTAIN DEPTH", 690, 520, 150, 22, 2204);
+        sustainTitleLabel = makeLabel(L"SUSTAIN DEPTH", 2204, sectionFont);
         sustainValueLabel = makeChild(0, L"STATIC", L"0%",
-            SS_RIGHT | SS_CENTERIMAGE, 890, 520, 50, 22, 2205);
+            SS_RIGHT | SS_CENTERIMAGE, 2205);
         if (sustainValueLabel != nullptr && valueFont != nullptr)
             SendMessageW(sustainValueLabel, WM_SETFONT,
                          reinterpret_cast<WPARAM>(valueFont), TRUE);
         sustainTrack = makeChild(0, TRACKBAR_CLASSW, L"",
-            TBS_HORZ | TBS_NOTICKS | WS_TABSTOP,
-            690, 541, 195, 28, 2201);
+            TBS_HORZ | TBS_NOTICKS | WS_TABSTOP, 2201);
         SendMessageW(sustainTrack, TBM_SETRANGE, TRUE, MAKELONG(0, 100));
         SendMessageW(sustainTrack, TBM_SETPOS, TRUE, 0);
         SendMessageW(sustainTrack, TBM_SETLINESIZE, 0, 1);
         SendMessageW(sustainTrack, TBM_SETPAGESIZE, 0, 10);
         softCheck = makeChild(0, L"BUTTON", L"Soft pedal",
-            BS_OWNERDRAW | WS_TABSTOP, 955, 523, 130, 28, 2202);
+            BS_OWNERDRAW | WS_TABSTOP, 2202);
 
+        layoutUi();
         SetFocus(hwnd);
+    }
+
+    void layoutUi() {
+        if (hwnd == nullptr)
+            return;
+        RECT client {};
+        GetClientRect(hwnd, &client);
+        const int width = client.right;
+        const auto place = [](HWND control, int x, int y, int w, int h) {
+            if (control != nullptr)
+                MoveWindow(control, x, y, w, h, TRUE);
+        };
+
+        place(midiTitleLabel, 330, 32, 38, 28);
+        place(midiCombo, 372, 31, 205, 30);
+        place(statusLabel, width - 205, 31, 181, 30);
+
+        place(audioFieldLabels[0], 24, 83, 142, 18);
+        place(audioApiCombo, 24, 103, 142, 30);
+        place(audioFieldLabels[1], 182, 83, 273, 18);
+        place(audioDeviceCombo, 182, 103, 273, 30);
+        place(refreshAudioButton, 460, 103, 31, 30);
+        place(audioFieldLabels[2], 506, 83, 128, 18);
+        place(sampleRateCombo, 506, 103, 128, 30);
+        place(audioFieldLabels[3], 646, 83, 130, 18);
+        place(bufferSizeCombo, 646, 103, 130, 30);
+        place(audioInfoLabel, 24, 141, width - 48, 22);
+
+        constexpr std::array<int, 5> columns = {24, 410, 24, 410, 24};
+        constexpr std::array<int, 5> rows = {216, 216, 278, 278, 340};
+        for (size_t i = 0; i < sliderData.size(); ++i) {
+            Slider& slider = sliderData[i];
+            const int x = columns[i];
+            const int y = rows[i];
+            place(slider.titleLabel, x, y, 290, 18);
+            place(slider.valueLabel, x + 300, y, 66, 18);
+            place(slider.track, x, y + 20, 366, 28);
+        }
+
+        place(sustainTitleLabel, 410, 340, 128, 18);
+        place(sustainValueLabel, 540, 340, 62, 18);
+        place(sustainTrack, 410, 361, 205, 27);
+        place(softCheck, 628, 337, 148, 27);
     }
 
     void setStatus(const wchar_t* text) {
@@ -1698,6 +1755,15 @@ private:
 
     void drawPanel(HDC dc, const RECT& rect, COLORREF fillColor,
                    COLORREF borderColor, int radius) {
+        if (fillColor == RGB(24, 33, 45) && borderColor == RGB(48, 66, 82) &&
+            panelBrush != nullptr && panelBorderPen != nullptr) {
+            HGDIOBJ oldBrush = SelectObject(dc, panelBrush);
+            HGDIOBJ oldPen = SelectObject(dc, panelBorderPen);
+            RoundRect(dc, rect.left, rect.top, rect.right, rect.bottom, radius, radius);
+            SelectObject(dc, oldBrush);
+            SelectObject(dc, oldPen);
+            return;
+        }
         HBRUSH brush = CreateSolidBrush(fillColor);
         HPEN pen = CreatePen(PS_SOLID, 1, borderColor);
         HGDIOBJ oldBrush = SelectObject(dc, brush);
@@ -1861,71 +1927,44 @@ private:
         FillRect(dc, &client, backgroundBrush != nullptr
             ? backgroundBrush : reinterpret_cast<HBRUSH>(GetStockObject(BLACK_BRUSH)));
 
-        // A single raised control surface groups MIDI and audio setup above the
-        // instrument view, matching the application's dark navy visual language.
-        RECT setupPanel {14, 12, client.right - 14, 104};
-        HBRUSH panelBrush = CreateSolidBrush(RGB(31, 38, 49));
-        HPEN panelPen = CreatePen(PS_SOLID, 1, RGB(55, 66, 82));
-        HGDIOBJ oldPanelBrush = SelectObject(dc, panelBrush);
-        HGDIOBJ oldPanelPen = SelectObject(dc, panelPen);
-        RoundRect(dc, setupPanel.left, setupPanel.top, setupPanel.right,
-                  setupPanel.bottom, 14, 14);
-        SelectObject(dc, oldPanelBrush);
-        SelectObject(dc, oldPanelPen);
-        DeleteObject(panelPen);
-        DeleteObject(panelBrush);
+        const RECT headerPanel {14, 10, client.right - 14, 68};
+        const RECT audioPanel {14, 76, client.right - 14, 174};
+        const RECT tonePanel {14, 182, client.right - 14, 414};
+        const RECT keyboardPanel {14, 423, client.right - 14, client.bottom - 12};
+        drawPanel(dc, headerPanel, RGB(24, 33, 45), RGB(48, 66, 82), 12);
+        drawPanel(dc, audioPanel, RGB(24, 33, 45), RGB(48, 66, 82), 12);
+        drawPanel(dc, tonePanel, RGB(24, 33, 45), RGB(48, 66, 82), 12);
+        drawPanel(dc, keyboardPanel, RGB(24, 33, 45), RGB(48, 66, 82), 12);
 
-        HPEN dividerPen = CreatePen(PS_SOLID, 1, RGB(58, 70, 86));
-        HGDIOBJ oldDividerPen = SelectObject(dc, dividerPen);
-        MoveToEx(dc, 24, 52, nullptr);
-        LineTo(dc, client.right - 24, 52);
-        SelectObject(dc, oldDividerPen);
-        DeleteObject(dividerPen);
+        RECT accent {24, 21, 28, 55};
+        if (accentBrush != nullptr)
+            FillRect(dc, &accent, accentBrush);
+        drawText(dc, L"Fmvst Piano", RECT{40, 15, 290, 44},
+                 RGB(241, 246, 250), heroFont, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+        drawText(dc, L"MEASURED PIANO ENGINE  /  STEREO",
+                 RECT{41, 43, 290, 61}, RGB(132, 154, 172),
+                 sectionFont, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
 
-        SetBkMode(dc, TRANSPARENT);
-        SetTextColor(dc, RGB(238, 241, 245));
+        drawText(dc, L"AUDIO ROUTING", RECT{24, 79, 210, 100},
+                 RGB(100, 214, 188), sectionFont, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+        drawText(dc, L"DEVICE-SPECIFIC FORMATS  ·  LOW-LATENCY OPTIONS",
+                 RECT{510, 79, client.right - 24, 100}, RGB(126, 145, 163),
+                 sectionFont, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
 
-        RECT heading {24, 116, 640, 154};
-        HFONT large = CreateFontW(30, 0, 0, 0, FW_BOLD, FALSE, FALSE, FALSE,
-                                  DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
-                                  CLEARTYPE_QUALITY, DEFAULT_PITCH, L"Segoe UI");
-        HGDIOBJ oldFont = SelectObject(dc, large);
-        DrawTextW(dc, L"Fmvst Piano", -1, &heading, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
-        SelectObject(dc, oldFont);
-        DeleteObject(large);
+        drawText(dc, L"SOUND DESIGN", RECT{24, 187, 220, 208},
+                 RGB(100, 214, 188), sectionFont, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+        drawText(dc, L"Adjust the instrument response in real time",
+                 RECT{430, 187, client.right - 24, 208}, RGB(126, 145, 163),
+                 bodyFont, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
 
-        SetTextColor(dc, RGB(165, 176, 190));
-        RECT tagline {24, 154, 635, 184};
-        wchar_t taglineText[128] {};
-        swprintf_s(taglineText, L"Measured piano engine  |  88-key range  |  %d Hz stereo",
-                   currentAudioRate);
-        DrawTextW(dc, taglineText, -1, &tagline, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
-        RECT instructions {24, 184, 640, 210};
-        DrawTextW(dc, L"Click keys or use MIDI / computer keyboard. Space = full sustain.",
-                  -1, &instructions, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+        drawText(dc, L"88-KEY PLAYING SURFACE",
+                 RECT{24, 426, 340, 449}, RGB(100, 214, 188),
+                 sectionFont, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+        drawText(dc, L"MOUSE  ·  COMPUTER KEYS  ·  MIDI",
+                 RECT{client.right - 340, 426, client.right - 24, 449},
+                 RGB(126, 145, 163), sectionFont,
+                 DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
 
-        RECT tonePanel {670, 214, client.right - 18, 578};
-        drawPanel(dc, tonePanel, RGB(31, 38, 49), RGB(55, 66, 82), 14);
-        drawText(dc, L"TONE SHAPING", RECT{690, 220, 900, 244},
-                 RGB(128, 174, 218), sectionFont, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
-        drawText(dc, L"Shape your piano tone.", RECT{900, 220, 1080, 244},
-                 RGB(146, 159, 176), bodyFont, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
-
-        RECT playPanel {24, 232, 640, 520};
-        drawPanel(dc, playPanel, RGB(27, 32, 41), RGB(47, 57, 71), 14);
-        drawText(dc, L"PLAYING SURFACE", RECT{46, 252, 360, 278},
-                 RGB(128, 174, 218), sectionFont, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
-        drawText(dc, L"Play naturally, your way.", RECT{46, 286, 570, 322},
-                 RGB(238, 241, 245), titleFont, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
-        drawText(dc, L"Choose a playing method. All inputs control the same 88-key instrument.",
-                 RECT{46, 328, 600, 354}, RGB(165, 176, 190), bodyFont,
-                 DT_LEFT | DT_VCENTER | DT_SINGLELINE);
-        drawFeature(dc, RECT{46, 382, 224, 486}, L"MOUSE",
-                    L"Click a piano key\nto play a note.");
-        drawFeature(dc, RECT{242, 382, 420, 486}, L"COMPUTER KEYBOARD",
-                    L"Z–M and Q–P rows\nplay chromatic notes.");
-        drawFeature(dc, RECT{438, 382, 616, 486}, L"MIDI",
-                    L"Connect a controller\nand select it above.");
         drawPianoKeyboard(dc, client);
         EndPaint(hwnd, &ps);
     }
@@ -1937,37 +1976,37 @@ private:
                pitchClass == 11;
     }
 
-    int whiteKeyCount() const {
-        int count = 0;
-        for (int note = 21; note <= 108; ++note)
-            if (isWhiteKey(note))
-                ++count;
-        return count;
+    static const std::array<int, 89>& whiteKeyPrefix() {
+        static const std::array<int, 89> prefix = [] {
+            std::array<int, 89> counts {};
+            for (size_t i = 0; i < 88; ++i)
+                counts[i + 1] = counts[i] + (isWhiteKey(21 + static_cast<int>(i)) ? 1 : 0);
+            return counts;
+        }();
+        return prefix;
     }
 
-    RECT keyboardArea(const RECT& client) const {
-        // Reserve a dedicated row below the keys for the A0/C4/C8 labels.
-        // Keep this inside the client area even at the minimum window height.
-        const LONG bottom = client.bottom - 40;
-        return RECT{24, bottom - 140, client.right - 24, bottom};
+    int whiteKeyCount() const {
+        return whiteKeyPrefix()[88];
+    }
+
+    static RECT keyboardArea(const RECT& client) {
+        // A compact 100-pixel key bed leaves a dedicated octave-label rail.
+        const LONG bottom = client.bottom - 37;
+        return RECT{24, bottom - 100, client.right - 24, bottom};
     }
 
     RECT noteRect(int note, const RECT& keyboard) const {
-        const int totalWhite = whiteKeyCount();
-        const double whiteWidth = static_cast<double>(keyboard.right - keyboard.left) / totalWhite;
-        int whiteBefore = 0;
+        const int keyIndex = std::clamp(note - 21, 0, 87);
+        const int whiteBefore = whiteKeyPrefix()[static_cast<size_t>(keyIndex)];
+        const double whiteWidth = static_cast<double>(keyboard.right - keyboard.left) /
+                                  static_cast<double>(whiteKeyCount());
         if (isWhiteKey(note)) {
-            for (int n = 21; n < note; ++n)
-                if (isWhiteKey(n))
-                    ++whiteBefore;
             const LONG left = keyboard.left + static_cast<LONG>(whiteBefore * whiteWidth);
             const LONG right = keyboard.left + static_cast<LONG>((whiteBefore + 1) * whiteWidth);
             return RECT{left, keyboard.top, right, keyboard.bottom};
         }
 
-        for (int n = 21; n < note; ++n)
-            if (isWhiteKey(n))
-                ++whiteBefore;
         const double center = keyboard.left + (whiteBefore - 0.02) * whiteWidth;
         const LONG width = static_cast<LONG>(whiteWidth * 0.62);
         const LONG left = static_cast<LONG>(center - width * 0.5);
@@ -1978,34 +2017,29 @@ private:
 
     void drawPianoKeyboard(HDC dc, const RECT& client) {
         const RECT keyboard = keyboardArea(client);
-        HBRUSH whiteBrush = CreateSolidBrush(RGB(242, 243, 245));
-        HBRUSH blackBrush = CreateSolidBrush(RGB(30, 33, 39));
-        HBRUSH activeBrush = CreateSolidBrush(RGB(120, 176, 225));
-        HPEN borderPen = CreatePen(PS_SOLID, 1, RGB(110, 119, 130));
-        HGDIOBJ oldPen = SelectObject(dc, borderPen);
+        HGDIOBJ oldPen = SelectObject(dc, keyBorderPen != nullptr
+            ? keyBorderPen : GetStockObject(BLACK_PEN));
 
         for (int note = 21; note <= 108; ++note) {
             if (!isWhiteKey(note))
                 continue;
             const RECT rect = noteRect(note, keyboard);
-            FillRect(dc, &rect, computerHeldNotes[static_cast<size_t>(note)] ||
-                mouseHeldNote == note ? activeBrush : whiteBrush);
+            const bool active = computerHeldNotes[static_cast<size_t>(note)] ||
+                                mouseHeldNote == note;
+            FillRect(dc, &rect, active ? activeKeyBrush : whiteKeyBrush);
             Rectangle(dc, rect.left, rect.top, rect.right, rect.bottom);
         }
         for (int note = 21; note <= 108; ++note) {
             if (isWhiteKey(note))
                 continue;
             const RECT rect = noteRect(note, keyboard);
-            FillRect(dc, &rect, computerHeldNotes[static_cast<size_t>(note)] ||
-                mouseHeldNote == note ? activeBrush : blackBrush);
+            const bool active = computerHeldNotes[static_cast<size_t>(note)] ||
+                                mouseHeldNote == note;
+            FillRect(dc, &rect, active ? activeKeyBrush : blackKeyBrush);
             Rectangle(dc, rect.left, rect.top, rect.right, rect.bottom);
         }
 
         SelectObject(dc, oldPen);
-        DeleteObject(borderPen);
-        DeleteObject(whiteBrush);
-        DeleteObject(blackBrush);
-        DeleteObject(activeBrush);
 
         SetTextColor(dc, RGB(167, 178, 192));
         const auto drawKeyLabel = [&](int note, const wchar_t* text) {
@@ -2192,6 +2226,13 @@ public:
     }
 
     static bool runSelfTest() {
+        const RECT designClient {0, 0, 800, 600};
+        const RECT designKeyboard = keyboardArea(designClient);
+        if (designKeyboard.left != 24 || designKeyboard.right != 776 ||
+            designKeyboard.top != 463 || designKeyboard.bottom != 563 ||
+            whiteKeyPrefix()[88] != 52)
+            return false;
+
         const auto powerOfTwoSizes = legalAsioBufferSizes(64, 1024, 256, -1);
         if (powerOfTwoSizes != std::vector<int>({64, 128, 256, 512, 1024}))
             return false;
@@ -2307,12 +2348,23 @@ private:
     std::unique_ptr<PianoRenderer> renderer;
     HBRUSH backgroundBrush = nullptr;
     HBRUSH controlBackgroundBrush = nullptr;
+    HBRUSH panelBrush = nullptr;
+    HBRUSH accentBrush = nullptr;
+    HBRUSH whiteKeyBrush = nullptr;
+    HBRUSH blackKeyBrush = nullptr;
+    HBRUSH activeKeyBrush = nullptr;
+    HPEN panelBorderPen = nullptr;
+    HPEN keyBorderPen = nullptr;
     HFONT bodyFont = nullptr;
     HFONT sectionFont = nullptr;
     HFONT valueFont = nullptr;
     HFONT titleFont = nullptr;
+    HFONT heroFont = nullptr;
     bool softPedalEnabled = false;
     HWND hwnd = nullptr;
+    HWND midiTitleLabel = nullptr;
+    std::array<HWND, 4> audioFieldLabels {};
+    HWND sustainTitleLabel = nullptr;
     HWND midiCombo = nullptr;
     HWND statusLabel = nullptr;
     HWND audioApiCombo = nullptr;
