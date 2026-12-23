@@ -249,16 +249,18 @@ public:
         const float startSeconds = float(double(t) / sr);
         updateOscillatorFrequencies(startSeconds);
 
-        float partialEnvelope[kChunk][PianoModel::partials()] {};
-        float noiseEnvelope[kChunk][PianoModel::noiseBands()] {};
-        float noisePanEnvelope[kChunk][PianoModel::noiseBands()] {};
-        float noteEnvelope[kChunk] {};
+        // Scratch buffers below are fully written across the active block or
+        // partial bank before any consumer reads them; skip redundant zeroing.
+        float partialEnvelope[kChunk][PianoModel::partials()];
+        float noiseEnvelope[kChunk][PianoModel::noiseBands()];
+        float noisePanEnvelope[kChunk][PianoModel::noiseBands()];
+        float noteEnvelope[kChunk];
         std::array<float, PianoModel::partials()> partialDamper = partialDamperState;
         float bodyDamper = bodyDamperState;
-        float partialFraction[kChunk] {};
-        float partialCommonEnvelope[kChunk] {};
-        float partialKillGain[kChunk] {};
-        int partialSegmentAtFrame[kChunk] {};
+        float partialFraction[kChunk];
+        float partialCommonEnvelope[kChunk];
+        float partialKillGain[kChunk];
+        int partialSegmentAtFrame[kChunk];
         int envelopeSegment = 0;
         int partialSegment = 0;
         for (int k = 0; k < n; ++k) {
@@ -293,8 +295,8 @@ public:
 
         // Partial curves are piecewise linear. Pack the current segment into
         // SoA arrays once, then interpolate all 128 harmonics eight at a time.
-        float amplitudeBase[PianoModel::partials()] {};
-        float amplitudeDelta[PianoModel::partials()] {};
+        float amplitudeBase[PianoModel::partials()];
+        float amplitudeDelta[PianoModel::partials()];
         int envelopeFrame = 0;
         while (envelopeFrame < n) {
             const int segment = partialSegmentAtFrame[envelopeFrame];
@@ -339,8 +341,8 @@ public:
             bodyLeft.data(), bodyRight.data(), noteEnvelope,
             &accum[0][0][0], &accum[1][0][0], dsp::kKernelWidth);
 
-        float noiseLeft[kChunk] {};
-        float noiseRight[kChunk] {};
+        float noiseLeft[kChunk];
+        float noiseRight[kChunk];
         dsp::processNoiseBands(
             band.data(), PianoModel::noiseBands(), n,
             &noiseEnvelope[0][0], &noisePanEnvelope[0][0],
