@@ -129,8 +129,8 @@ double runPartialCurveLookupBenchmark(bool sharedSegment) {
     float ratios[partials] {};
     float stereo[partials] {};
     double checksum = 0.0;
-    const float first = pianodata::kPartialTimes[0];
-    const float last = pianodata::kPartialTimes[points - 1];
+    const float first = fmvst::pianodata::kPartialTimes[0];
+    const float last = fmvst::pianodata::kPartialTimes[points - 1];
     const auto start = std::chrono::steady_clock::now();
     for (int block = 0; block < blocks; ++block) {
         const float phase = float(block % 4096) / 4095.f;
