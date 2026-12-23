@@ -67,7 +67,8 @@ public:
         if (n <= 0 || n > kChunk || left == nullptr || right == nullptr)
             return;
         const float mix = std::isfinite(amount) ? std::clamp(amount, 0.f, 8.f) : 0.f;
-        float input[kChunk] {};
+        // Only the active frame range is consumed by processSympatheticBank.
+        float input[kChunk];
         float acc[2][kChunk][dsp::kResonatorAccumWidth] = {};
         for (int k = 0; k < n; ++k)
             input[k] = 0.5f * (left[k] + right[k]);
