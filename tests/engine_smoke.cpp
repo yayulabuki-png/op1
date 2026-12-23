@@ -52,6 +52,74 @@ int main() {
             check(hasPartial, "every measured key/velocity pair has audible partial data");
         }
     }
+
+    // Exact integer-note/velocity-layer lookups have one nonzero source weight.
+    // Compare every interpolated field and curve to the selected generated source
+    // data; this guards that skipping zero-weight sources preserves full lookup.
+    constexpr int exactLayerVelocities[] = {16, 48, 80, 112};
+    for (int key = 0; key < PianoModel::keys(); ++key) {
+        const int note = PianoModel::midi(key);
+        for (int layer = 0; layer < PianoModel::layers(); ++layer) {
+            const auto& source = pianodata::kNotes[key][layer];
+            const auto actual = PianoModel::lookup(note, exactLayerVelocities[layer]);
+            const auto near = [](float a, float b) {
+                return std::fabs(a - b) <= 2e-5f * std::max(1.f, std::fabs(b));
+            };
+            check(near(actual.cents, source.cents) &&
+                  near(actual.inharmonicity, std::clamp(source.inharmonicity, 1e-7f, 0.03f)) &&
+                  near(actual.attack, source.attack) &&
+                  near(actual.decayT20, source.decayT20) &&
+                  near(actual.rms, source.rms) &&
+                  near(actual.sustainGain, source.sustainGain) &&
+                  near(actual.stereoCorr, source.stereoCorr) &&
+                  near(actual.stereoWidthDb, source.stereoWidthDb),
+                  "single-source note scalars match generated measurement data");
+            for (int point = 0; point < PianoModel::envelopePoints(); ++point)
+                check(near(actual.envelope[point], source.envelope[point]),
+                      "single-source envelope matches generated measurement data");
+            for (int band = 0; band < PianoModel::noiseBands(); ++band) {
+                for (int point = 0; point < PianoModel::partialPoints(); ++point) {
+                    check(near(actual.noise[band][point], source.noise[band][point]),
+                          "single-source noise amplitude matches generated data");
+                    check(near(actual.noisePan[band][point], source.noisePan[band][point]),
+                          "single-source noise pan matches generated data");
+                }
+            }
+            for (int mode = 0; mode < PianoModel::bodyModes(); ++mode) {
+                check(near(actual.bodyAmp[mode], source.bodyAmp[mode]),
+                      "single-source body-mode amplitude matches generated data");
+                check(near(actual.bodyPan[mode], source.bodyPan[mode]),
+                      "single-source body-mode pan matches generated data");
+            }
+            for (int h = 0; h < PianoModel::partials(); ++h) {
+                const auto& got = actual.partial[h];
+                const auto& expected = source.partial[h];
+                const float phaseDifference = std::remainder(
+                    got.phase - expected.phase, 6.283185307179586f);
+                const float secondaryPhaseDifference = std::remainder(
+                    got.secondaryPhase - expected.secondaryPhase, 6.283185307179586f);
+                check(std::fabs(phaseDifference) <= 2e-5f &&
+                      std::fabs(secondaryPhaseDifference) <= 2e-5f &&
+                      near(got.beatCents, expected.beatCents) &&
+                      near(got.unisonLevel, expected.unisonLevel) &&
+                      near(got.decayT20, expected.decayT20),
+                      "single-source partial metadata matches generated data");
+                float expectedPeak = 0.f;
+                for (int point = 0; point < PianoModel::partialPoints(); ++point) {
+                    check(near(got.amplitude[point], expected.amplitude[point]),
+                          "single-source partial amplitude matches generated data");
+                    check(near(got.ratio[point], expected.ratio[point]),
+                          "single-source partial ratio matches generated data");
+                    check(near(got.stereo[point], expected.stereo[point]),
+                          "single-source partial stereo matches generated data");
+                    expectedPeak = std::max(expectedPeak, expected.amplitude[point]);
+                }
+                check(near(got.peakAmplitude, expectedPeak),
+                      "single-source cached peak matches generated partial curve");
+            }
+        }
+    }
+
     // Generated source activity flags must match the legacy energy test for
     // every measured key, velocity layer, and partial curve.
     for (int key = 0; key < PianoModel::keys(); ++key) {

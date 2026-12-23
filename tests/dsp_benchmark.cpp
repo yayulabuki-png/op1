@@ -57,6 +57,121 @@ void initializeEnvelope(
     }
 }
 
+
+double runZeroWeightLookupSourceBenchmark(bool skipZeroWeights) {
+    constexpr int partials = fmvst::PianoModel::partials();
+    constexpr int points = fmvst::PianoModel::partialPoints();
+    constexpr int iterations = 600;
+    constexpr int notes[] = {36, 60, 84, 96};
+    constexpr int velocities[] = {80, 96};
+    struct LookupCase {
+        const fmvst::pianodata::Note* source[4];
+        float weight[4];
+        int activeSources[4];
+        int activeCount = 0;
+    };
+    LookupCase cases[sizeof(notes) / sizeof(notes[0]) *
+                     sizeof(velocities) / sizeof(velocities[0])];
+
+    int caseIndex = 0;
+    for (int note : notes) {
+        int key0 = 0;
+        while (key0 < fmvst::PianoModel::keys() - 2 &&
+               note >= fmvst::PianoModel::midi(key0 + 1))
+            ++key0;
+        const int key1 = key0 + 1;
+        const float keyFraction = std::clamp(
+            (note - fmvst::PianoModel::midi(key0)) /
+                float(fmvst::PianoModel::midi(key1) -
+                      fmvst::PianoModel::midi(key0)),
+            0.f, 1.f);
+        for (int velocity : velocities) {
+            int v0 = 0, v1 = 0;
+            float blend = 0.f;
+            if (velocity < 88) {
+                v0 = v1 = 2;
+            } else {
+                v0 = 2; v1 = 3; blend = (velocity - 88) / 16.f;
+            }
+            const float lower = std::cos(blend * 1.57079632679f);
+            const float upper = std::sin(blend * 1.57079632679f);
+            auto& item = cases[caseIndex++];
+            item.source[0] = &fmvst::pianodata::kNotes[key0][v0];
+            item.source[1] = &fmvst::pianodata::kNotes[key1][v0];
+            item.source[2] = &fmvst::pianodata::kNotes[key0][v1];
+            item.source[3] = &fmvst::pianodata::kNotes[key1][v1];
+            item.weight[0] = (1.f - keyFraction) * lower;
+            item.weight[1] = keyFraction * lower;
+            item.weight[2] = (1.f - keyFraction) * upper;
+            item.weight[3] = keyFraction * upper;
+            for (int source = 0; source < 4; ++source) {
+                if (item.weight[source] > 0.f)
+                    item.activeSources[item.activeCount++] = source;
+            }
+        }
+    }
+
+    double checksum = 0.0;
+    const auto start = std::chrono::steady_clock::now();
+    for (int iteration = 0; iteration < iterations; ++iteration) {
+        for (const auto& item : cases) {
+            for (int h = 0; h < partials; ++h) {
+                float validWeight = 0.f;
+                float phaseSin = 0.f, phaseCos = 0.f;
+                float secondarySin = 0.f, secondaryCos = 0.f;
+                float beat = 0.f, unison = 0.f, decay = 0.f;
+                float amplitudeEnergy[points] {};
+                float ratio[points] {};
+                float stereo[points] {};
+                const int sourceCount = skipZeroWeights ? item.activeCount : 4;
+                for (int sourceSlot = 0; sourceSlot < sourceCount; ++sourceSlot) {
+                    const int sourceIndex = skipZeroWeights
+                        ? item.activeSources[sourceSlot] : sourceSlot;
+                    const float weight = item.weight[sourceIndex];
+                    const auto& source = item.source[sourceIndex]->partial[h];
+                    if (!source.hasAmplitude)
+                        continue;
+                    validWeight += weight;
+                    beat += weight * source.beatCents;
+                    unison += weight * source.unisonLevel;
+                    decay += weight * source.decayT20;
+                    phaseSin += weight * std::sin(source.phase);
+                    phaseCos += weight * std::cos(source.phase);
+                    secondarySin += weight * std::sin(source.secondaryPhase);
+                    secondaryCos += weight * std::cos(source.secondaryPhase);
+                    for (int point = 0; point < points; ++point) {
+                        amplitudeEnergy[point] += weight * weight *
+                            source.amplitude[point] * source.amplitude[point];
+                        ratio[point] += weight * source.ratio[point];
+                        stereo[point] += weight * source.stereo[point];
+                    }
+                }
+                if (validWeight > 1e-5f) {
+                    const float inv = 1.f / validWeight;
+                    beat *= inv;
+                    unison = std::clamp(unison * inv, 0.f, 0.9f);
+                    decay = std::clamp(decay * inv, 0.15f, 18.f);
+                    const float phase = std::atan2(phaseSin, phaseCos);
+                    const float secondaryPhase = std::atan2(secondarySin, secondaryCos);
+                    checksum += double(beat + unison + decay + phase + secondaryPhase) * 1e-4;
+                    for (int point = 0; point < points; ++point) {
+                        const float amplitude = std::sqrt(
+                            std::max(0.f, amplitudeEnergy[point]));
+                        checksum += double(amplitude +
+                            std::clamp(ratio[point] * inv, 0.90f, 1.10f) +
+                            std::clamp(stereo[point] * inv, -0.85f, 0.85f)) * 1e-5;
+                    }
+                } else {
+                    checksum += 0.00001;
+                }
+            }
+        }
+    }
+    const auto stop = std::chrono::steady_clock::now();
+    checksumSink += checksum;
+    return std::chrono::duration<double, std::milli>(stop - start).count();
+}
+
 double runPartialActivityLookupBenchmark(bool cached) {
     constexpr int iterations = 12000;
     constexpr int partials = fmvst::PianoModel::partials();
@@ -558,6 +673,18 @@ int main() {
         common[frame] = 0.92f - 0.006f * float(frame);
         kill[frame] = 1.f - 0.003f * float(frame);
     }
+    const double fourSourceAggregationMs = runZeroWeightLookupSourceBenchmark(false);
+    const double activeSourceAggregationMs = runZeroWeightLookupSourceBenchmark(true);
+    const double activeSourceAggregationSpeedup = activeSourceAggregationMs > 0.0
+        ? fourSourceAggregationMs / activeSourceAggregationMs : 0.0;
+    std::printf(
+        "Zero-weight source aggregation microbenchmark (4 registers, 2 velocity regions, 600 iterations)\n"
+        "  four-source loop: %.3f ms\n"
+        "  active-source loop: %.3f ms\n"
+        "  speedup: %.3fx\n",
+        fourSourceAggregationMs, activeSourceAggregationMs,
+        activeSourceAggregationSpeedup);
+
     const double scannedActivityMs = runPartialActivityLookupBenchmark(false);
     const double cachedActivityMs = runPartialActivityLookupBenchmark(true);
     const double activitySpeedup = cachedActivityMs > 0.0
@@ -688,6 +815,8 @@ int main() {
         independentNoteStartMs, sharedNoteStartMs, noteStartSpeedup);
 
     return std::isfinite(scalarMs) && std::isfinite(selectedMs) &&
+           std::isfinite(fourSourceAggregationMs) &&
+           std::isfinite(activeSourceAggregationMs) &&
            std::isfinite(scannedActivityMs) && std::isfinite(cachedActivityMs) &&
            std::isfinite(scalarEnvelopeMs) && std::isfinite(selectedEnvelopeMs) &&
            std::isfinite(scalarCompactionMs) && std::isfinite(batchedCompactionMs) &&

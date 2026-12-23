@@ -153,6 +153,15 @@ struct PianoModel {
             &pianodata::kNotes[k0][v1],
             &pianodata::kNotes[k1][v1]
         };
+        // Integer MIDI notes and velocity layers usually leave half or more
+        // source weights exactly zero. Build an ordered active-source list
+        // once so the large curve/partial loops do not visit zero-weight data.
+        int activeSources[4];
+        int activeSourceCount = 0;
+        for (int i = 0; i < 4; ++i) {
+            if (w[i] > 0.f)
+                activeSources[activeSourceCount++] = i;
+        }
 
         float weightSum = 0.f;
         float weightPowerSum = 0.f;
@@ -164,7 +173,8 @@ struct PianoModel {
         const float invWeightPower = 1.f / std::max(weightPowerSum, 1e-6f);
         float logB = 0.f;
         float rmsPower = 0.f;
-        for (int i = 0; i < 4; ++i) {
+        for (int sourceIndex = 0; sourceIndex < activeSourceCount; ++sourceIndex) {
+            const int i = activeSources[sourceIndex];
             const float wn = w[i] * invWeightSum;
             out.cents += wn * src[i]->cents;
             logB += wn * std::log(std::max(src[i]->inharmonicity, 1e-7f));
@@ -181,7 +191,8 @@ struct PianoModel {
 
         for (int point = 0; point < envelopePoints(); ++point) {
             float energy = 0.f;
-            for (int i = 0; i < 4; ++i) {
+            for (int sourceIndex = 0; sourceIndex < activeSourceCount; ++sourceIndex) {
+                const int i = activeSources[sourceIndex];
                 const float value = src[i]->envelope[point];
                 energy += w[i] * w[i] * value * value;
             }
@@ -191,7 +202,8 @@ struct PianoModel {
             for (int point = 0; point < partialPoints(); ++point) {
                 float energy = 0.f;
                 float pan = 0.f;
-                for (int i = 0; i < 4; ++i) {
+                for (int sourceIndex = 0; sourceIndex < activeSourceCount; ++sourceIndex) {
+                    const int i = activeSources[sourceIndex];
                     const float value = src[i]->noise[band][point];
                     energy += w[i] * w[i] * value * value;
                     pan += w[i] * invWeightSum * src[i]->noisePan[band][point];
@@ -203,7 +215,8 @@ struct PianoModel {
         for (int mode = 0; mode < bodyModes(); ++mode) {
             float energy = 0.f;
             float pan = 0.f;
-            for (int i = 0; i < 4; ++i) {
+            for (int sourceIndex = 0; sourceIndex < activeSourceCount; ++sourceIndex) {
+                const int i = activeSources[sourceIndex];
                 const float value = src[i]->bodyAmp[mode];
                 energy += w[i] * w[i] * value * value;
                 pan += w[i] * invWeightSum * src[i]->bodyPan[mode];
@@ -219,7 +232,8 @@ struct PianoModel {
             float phaseCos = 0.f;
             float secondaryPhaseSin = 0.f;
             float secondaryPhaseCos = 0.f;
-            for (int i = 0; i < 4; ++i) {
+            for (int sourceIndex = 0; sourceIndex < activeSourceCount; ++sourceIndex) {
+                const int i = activeSources[sourceIndex];
                 const auto& source = src[i]->partial[h];
                 if (!source.hasAmplitude)
                     continue;
