@@ -671,7 +671,7 @@ private:
                 SendMessageW(child, WM_SETFONT, reinterpret_cast<WPARAM>(bodyFont), TRUE);
             return child;
         };
-        auto makeLabel = [&](const wchar_t* text, int id, HFONT font = nullptr) {
+        auto makeLabel = [&](const wchar_t* text, int id, HFONT font) {
             HWND label = makeChild(0, L"STATIC", text, SS_LEFT | SS_CENTERIMAGE, id);
             if (label != nullptr && font != nullptr)
                 SendMessageW(label, WM_SETFONT, reinterpret_cast<WPARAM>(font), TRUE);
@@ -689,7 +689,7 @@ private:
         audioApiCombo = makeChild(0, WC_COMBOBOXW, L"", comboStyle, kAudioApiComboId);
         audioFieldLabels[1] = makeLabel(L"OUTPUT DEVICE", 2106, sectionFont);
         audioDeviceCombo = makeChild(0, WC_COMBOBOXW, L"", comboStyle, kAudioDeviceComboId);
-        refreshAudioButton = makeChild(0, L"BUTTON", L"↻",
+        refreshAudioButton = makeChild(0, L"BUTTON", L"",
             BS_OWNERDRAW | WS_TABSTOP, kRefreshAudioButtonId);
         audioFieldLabels[2] = makeLabel(L"SAMPLE RATE", 2107, sectionFont);
         sampleRateCombo = makeChild(0, WC_COMBOBOXW, L"", comboStyle, kSampleRateComboId);
@@ -759,18 +759,18 @@ private:
         };
 
         place(midiTitleLabel, 330, 32, 38, 28);
-        place(midiCombo, 372, 31, 205, 30);
+        place(midiCombo, 372, 31, 205, 220);
         place(statusLabel, width - 205, 31, 181, 30);
 
         place(audioFieldLabels[0], 24, 83, 142, 18);
-        place(audioApiCombo, 24, 103, 142, 30);
+        place(audioApiCombo, 24, 103, 142, 220);
         place(audioFieldLabels[1], 182, 83, 273, 18);
-        place(audioDeviceCombo, 182, 103, 273, 30);
+        place(audioDeviceCombo, 182, 103, 273, 220);
         place(refreshAudioButton, 460, 103, 31, 30);
         place(audioFieldLabels[2], 506, 83, 128, 18);
-        place(sampleRateCombo, 506, 103, 128, 30);
+        place(sampleRateCombo, 506, 103, 128, 220);
         place(audioFieldLabels[3], 646, 83, 130, 18);
-        place(bufferSizeCombo, 646, 103, 130, 30);
+        place(bufferSizeCombo, 646, 103, 130, 220);
         place(audioInfoLabel, 24, 141, width - 48, 22);
 
         constexpr std::array<int, 5> columns = {24, 410, 24, 410, 24};
