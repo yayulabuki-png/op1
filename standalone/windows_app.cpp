@@ -25,6 +25,8 @@
 #include <cstdint>
 #include <memory>
 #include <iterator>
+#include <fstream>
+#include <sstream>
 #include <limits>
 #include <string>
 #include <thread>
@@ -2289,15 +2291,29 @@ public:
         return paContinue;
     }
 
-    static int runWasapi96k256DeviceProbe() {
+    static void writeWasapiProbeReport(const std::string& report) {
+        // The CI launches this GUI-subsystem executable headlessly. Persist a
+        // compact text report so the workflow can distinguish a real endpoint
+        // test from a clean skip when no 96 kHz WASAPI endpoint is available.
+        std::ofstream output("wasapi-96k-256-probe.txt",
+                             std::ios::out | std::ios::binary | std::ios::trunc);
+        if (output)
+            output << report << "\n";
+    }
+
+    static int runWasapi96k256DeviceProbe(std::string& report) {
 #if defined(PA_USE_WASAPI)
         const PaHostApiIndex wasapiIndex = Pa_HostApiTypeIdToHostApiIndex(paWASAPI);
-        if (wasapiIndex < 0)
+        if (wasapiIndex < 0) {
+            report = "SKIPPED: WASAPI host API is unavailable in this build.";
             return 0;
+        }
 
         const PaHostApiInfo* hostInfo = Pa_GetHostApiInfo(wasapiIndex);
-        if (hostInfo == nullptr)
+        if (hostInfo == nullptr) {
+            report = "SKIPPED: WASAPI host API information is unavailable.";
             return 0;
+        }
 
         std::vector<PaDeviceIndex> candidates;
         if (hostInfo->defaultOutputDevice >= 0)
@@ -2311,7 +2327,12 @@ public:
                 continue;
             candidates.push_back(i);
         }
+        if (candidates.empty()) {
+            report = "SKIPPED: no WASAPI stereo output endpoint was enumerated.";
+            return 0;
+        }
 
+        int supportedFormatCount = 0;
         for (const PaDeviceIndex device : candidates) {
             const PaDeviceInfo* deviceInfo = Pa_GetDeviceInfo(device);
             if (deviceInfo == nullptr || deviceInfo->maxOutputChannels < 2)
@@ -2333,6 +2354,7 @@ public:
             if (Pa_IsFormatSupported(nullptr, &output,
                                      static_cast<double>(kDefaultWasapiRate)) != paFormatIsSupported)
                 continue;
+            ++supportedFormatCount;
 
             // Exercise the real synth callback on the endpoint, not a silent
             // padding callback. Eight simultaneous notes provide repeatable
@@ -2353,11 +2375,22 @@ public:
                 &stream, nullptr, &output, static_cast<double>(kDefaultWasapiRate),
                 static_cast<unsigned long>(kDefaultWasapiFrames), paNoFlag,
                 wasapiProbeCallback, &metrics);
-            if (result != paNoError || stream == nullptr)
+            if (result != paNoError || stream == nullptr) {
+                std::ostringstream detail;
+                detail << "FAIL: WASAPI device " << device
+                       << " advertised 96 kHz but Pa_OpenStream failed: "
+                       << Pa_GetErrorText(result) << ".";
+                report = detail.str();
                 return 17;
+            }
 
             result = Pa_StartStream(stream);
             if (result != paNoError) {
+                std::ostringstream detail;
+                detail << "FAIL: WASAPI device " << device
+                       << " opened 96 kHz / 256 but Pa_StartStream failed: "
+                       << Pa_GetErrorText(result) << ".";
+                report = detail.str();
                 Pa_CloseStream(stream);
                 return 18;
             }
@@ -2384,17 +2417,33 @@ public:
             Pa_StopStream(stream);
             Pa_CloseStream(stream);
 
-            if (active != 1 ||
-                std::fabs(actualSampleRate - kDefaultWasapiRate) > 1.0 ||
-                bufferResult != paNoError || hostOutputFrames < kDefaultWasapiFrames ||
-                callbacks < 50 || minimumFrames != kDefaultWasapiFrames ||
-                maximumFrames != kDefaultWasapiFrames || underflows != 0)
-                return 19;
-
-            return 0;
+            const bool passed = active == 1 &&
+                std::fabs(actualSampleRate - kDefaultWasapiRate) <= 1.0 &&
+                bufferResult == paNoError &&
+                hostOutputFrames >= kDefaultWasapiFrames &&
+                callbacks >= 50 &&
+                minimumFrames == kDefaultWasapiFrames &&
+                maximumFrames == kDefaultWasapiFrames && underflows == 0;
+            std::ostringstream detail;
+            detail << (passed ? "PASS" : "FAIL")
+                   << ": WASAPI Shared device_index=" << device
+                   << ", client_rate=" << actualSampleRate
+                   << ", app_callback_frames=" << minimumFrames << "-"
+                   << maximumFrames << ", host_output_frames=" << hostOutputFrames
+                   << ", callbacks=" << callbacks
+                   << ", output_underflows=" << underflows
+                   << ", stream_active=" << active
+                   << ", host_buffer_query=" << bufferResult << ".";
+            report = detail.str();
+            return passed ? 0 : 19;
         }
 #endif
-        // No suitable 96 kHz WASAPI endpoint is available in this environment.
+        // No endpoint advertised the requested client sample rate; the app
+        // still keeps its explicit device-supported format fallback.
+        if (supportedFormatCount == 0)
+            report = "SKIPPED: no WASAPI stereo endpoint accepted the 96 kHz shared-mode client format.";
+        else
+            report = "SKIPPED: no WASAPI endpoint could be probed.";
         return 0;
     }
 
@@ -2447,8 +2496,13 @@ public:
             }
         }
 
-        const int wasapiProbeResult = hasWasapi ? runWasapi96k256DeviceProbe() : 0;
+        std::string wasapiProbeReport;
+        const int wasapiProbeResult = hasWasapi
+            ? runWasapi96k256DeviceProbe(wasapiProbeReport) : 0;
+        if (!hasWasapi)
+            wasapiProbeReport = "SKIPPED: this build does not enumerate a WASAPI host API.";
         Pa_Terminate();
+        writeWasapiProbeReport(wasapiProbeReport);
         if (wasapiProbeResult != 0)
             return wasapiProbeResult;
         if (!hasWasapi || !hasMme)

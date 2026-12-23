@@ -85,10 +85,19 @@ jobs:
       - name: Run Windows audio backend self-test
         shell: pwsh
         run: |
+          $report = 'wasapi-96k-256-probe.txt'
+          if (Test-Path -LiteralPath $report) {
+            Remove-Item -LiteralPath $report -Force
+          }
           $testProcess = Start-Process -FilePath 'build/Release/fmvst_standalone.exe' -ArgumentList '--audio-backend-self-test' -Wait -PassThru -NoNewWindow
           if ($testProcess.ExitCode -ne 0) {
             throw "Windows audio backend self-test failed with exit code $($testProcess.ExitCode)."
           }
+          if (!(Test-Path -LiteralPath $report)) {
+            throw 'WASAPI 96 kHz / 256-frame probe did not write its result report.'
+          }
+          Write-Host 'WASAPI 96 kHz / 256-frame live probe result:'
+          Get-Content -LiteralPath $report
 
       - name: Package standalone Windows app
         shell: pwsh
