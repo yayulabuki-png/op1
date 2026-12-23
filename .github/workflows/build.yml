@@ -204,6 +204,9 @@ jobs:
             Write-Host 'No RELEASE.md - skipping release.'
             exit 0
           }
+          if (!(Test-Path 'LICENSE') -and !(Test-Path 'LICENSE.md')) {
+            throw 'Public release blocked: confirm redistribution rights and add LICENSE or LICENSE.md first.'
+          }
 
           $tag = (Get-Content 'RELEASE.md' -TotalCount 1).Trim() -replace '^[#\s]+', ''
           if ([string]::IsNullOrWhiteSpace($tag)) {
