@@ -332,11 +332,12 @@ public:
             PianoModel::partials(), used, n, &accum[0][0][0], &accum[1][0][0],
             dsp::kKernelWidth);
 
-        float bodyAccum[2][kChunk][dsp::kKernelWidth] = {};
+        // Body modes are additive, so share the oscillator bank's lane
+        // accumulators instead of zeroing and reducing a second buffer.
         dsp::renderBodyModes(
             kBody, n, bre.data(), bim.data(), bcr.data(), bci.data(),
             bodyLeft.data(), bodyRight.data(), noteEnvelope,
-            &bodyAccum[0][0][0], &bodyAccum[1][0][0], dsp::kKernelWidth);
+            &accum[0][0][0], &accum[1][0][0], dsp::kKernelWidth);
 
         float noiseLeft[kChunk] {};
         float noiseRight[kChunk] {};
@@ -352,8 +353,6 @@ public:
             for (int lane = 0; lane < dsp::kKernelWidth; ++lane) {
                 l += accum[0][k][lane];
                 r += accum[1][k][lane];
-                l += bodyAccum[0][k][lane];
-                r += bodyAccum[1][k][lane];
             }
 
             l += noiseLeft[k];
