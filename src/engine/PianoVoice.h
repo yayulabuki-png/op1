@@ -52,6 +52,31 @@ public:
 
     int oscillators() const { return used; }
 
+#if defined(FMVST_ENABLE_TEST_HOOKS)
+    // Diagnostic fingerprint used by engine regression tests to confirm that
+    // a frozen oscillator bank stays stable and a new glide refreshes it.
+    bool oscillatorFrequencyBankFrozen() const {
+        return oscillatorFrequenciesFrozen;
+    }
+
+    void setOscillatorBankTimeForTesting(float seconds) {
+        if (!std::isfinite(seconds) || seconds < 0.f)
+            return;
+        t = static_cast<long>(double(seconds) * sr);
+        updateOscillatorFrequencies(seconds);
+    }
+
+    double oscillatorBankCoefficientChecksum() const {
+        double checksum = 0.0;
+        for (int i = 0; i < count; ++i) {
+            const double weight = 1.0 + 0.001 * double(i);
+            checksum += weight * (double(cr[i]) + 1.37 * double(ci[i]));
+        }
+        return checksum;
+    }
+
+#endif
+
     // Damper closure uses three fixed frequency bands. Expose the bucket
     // mapping so its exact boundaries can be parity-tested independently.
     static int damperT60BandIndex(float frequency) {

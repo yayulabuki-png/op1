@@ -566,6 +566,50 @@ int main() {
     check(finiteBuffer(lowRateLeft, kChunk) && finiteBuffer(lowRateRight, kChunk),
           "low sample rates do not create invalid noise filters");
 
+    // Harmonic frequency/stereo trajectories stop changing after their
+    // final measured point. Move the diagnostic voice clock beyond that point
+    // without rendering away its quiet oscillator lanes, then request a glide.
+    PianoVoice frozenVoice, glidedVoice;
+    frozenVoice.prepare(48000.0);
+    glidedVoice.prepare(48000.0);
+    frozenVoice.start(0, 60, 127, tone, 91);
+    glidedVoice.start(0, 60, 127, tone, 91);
+    const float finalCurveSeconds =
+        pianodata::kPartialTimes[PianoModel::partialPoints() - 1] + 0.1f;
+    frozenVoice.setOscillatorBankTimeForTesting(finalCurveSeconds);
+    glidedVoice.setOscillatorBankTimeForTesting(finalCurveSeconds);
+    check(frozenVoice.active && glidedVoice.active,
+          "voices remain active after the final measured harmonic curve");
+    check(frozenVoice.oscillators() > 0 && glidedVoice.oscillators() > 0,
+          "voices retain oscillator lanes for frozen-bank diagnostics");
+    check(frozenVoice.oscillatorFrequencyBankFrozen() &&
+          glidedVoice.oscillatorFrequencyBankFrozen(),
+          "oscillator frequency banks freeze after the final measured curve");
+    const double frozenBankChecksum =
+        frozenVoice.oscillatorBankCoefficientChecksum();
+    const double glidedBankChecksumBefore =
+        glidedVoice.oscillatorBankCoefficientChecksum();
+    check(std::fabs(frozenBankChecksum - glidedBankChecksumBefore) < 1e-10,
+          "matching voices have identical frozen oscillator banks");
+    float frozenTailL[kChunk] = {}, frozenTailR[kChunk] = {};
+    frozenVoice.render(frozenTailL, frozenTailR, kChunk);
+    check(std::fabs(frozenBankChecksum -
+                    frozenVoice.oscillatorBankCoefficientChecksum()) < 1e-10,
+          "frozen oscillator bank coefficients remain unchanged on later blocks");
+    glidedVoice.setGlide(1.35, 0.0);
+    const double glidedBankChecksumAfter =
+        glidedVoice.oscillatorBankCoefficientChecksum();
+    check(glidedVoice.oscillatorFrequencyBankFrozen(),
+          "completed glide can refreeze the final-curve oscillator bank");
+    check(finiteBuffer(frozenTailL, kChunk),
+          "frozen voice remains finite after the final measured harmonic curve");
+    check(std::fabs(glidedBankChecksumBefore - glidedBankChecksumAfter) > 1e-7,
+          "a new immediate glide recalculates oscillator frequency coefficients");
+    float glidedTailL[kChunk] = {}, glidedTailR[kChunk] = {};
+    glidedVoice.render(glidedTailL, glidedTailR, kChunk);
+    check(finiteBuffer(glidedTailL, kChunk) && finiteBuffer(glidedTailR, kChunk),
+          "post-freeze pitch change remains finite");
+
     voice.prepare(0.0);
     voice.start(0, 60, 90, tone, 6);
     float oversizedLeft[kChunk + 1] = {}, oversizedRight[kChunk + 1] = {};
