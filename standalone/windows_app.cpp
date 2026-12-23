@@ -2143,19 +2143,47 @@ public:
         bool hasAsio = false;
 #endif
         const int hostApiCount = Pa_GetHostApiCount();
+        if (hostApiCount <= 0) {
+            Pa_Terminate();
+            return 11;
+        }
         for (PaHostApiIndex index = 0; index < hostApiCount; ++index) {
             const PaHostApiInfo* info = Pa_GetHostApiInfo(index);
-            if (info == nullptr)
-                continue;
+            if (info == nullptr) {
+                Pa_Terminate();
+                return 12;
+            }
             hasWasapi = hasWasapi || info->type == paWASAPI;
             hasMme = hasMme || info->type == paMME;
 #if defined(PA_USE_ASIO)
             hasAsio = hasAsio || info->type == paASIO;
 #endif
+            if (info->defaultOutputDevice != paNoDevice) {
+                const PaDeviceInfo* defaultInfo = Pa_GetDeviceInfo(info->defaultOutputDevice);
+                if (defaultInfo == nullptr || defaultInfo->hostApi != index) {
+                    Pa_Terminate();
+                    return 13;
+                }
+            }
         }
+
+        const PaDeviceIndex deviceCount = Pa_GetDeviceCount();
+        if (deviceCount < 0) {
+            Pa_Terminate();
+            return 14;
+        }
+        for (PaDeviceIndex index = 0; index < deviceCount; ++index) {
+            const PaDeviceInfo* info = Pa_GetDeviceInfo(index);
+            if (info == nullptr || info->hostApi < 0 || info->hostApi >= hostApiCount ||
+                info->maxOutputChannels < 0 || info->maxInputChannels < 0) {
+                Pa_Terminate();
+                return 15;
+            }
+        }
+
         Pa_Terminate();
         if (!hasWasapi || !hasMme)
-            return 11;
+            return 16;
 #if defined(PA_USE_ASIO)
         if (!hasAsio)
             return 12;
@@ -2233,6 +2261,45 @@ public:
             if (peak <= 10 || earlyPeak <= 1 || bodyPeak <= 1 || tailPeak <= 1)
                 return false;
         }
+
+        // Exercise simultaneous voices and note-off/damper transitions in the
+        // same variable-block renderer path used by PortAudio and WinMM.
+        CommandQueue polyphonyQueue;
+        PianoRenderer polyphonyRenderer(polyphonyQueue);
+        polyphonyRenderer.prepare(48000);
+        constexpr std::array<int, 8> chord = {48, 52, 55, 60, 64, 67, 72, 76};
+        for (const int note : chord)
+            polyphonyQueue.push({kNoteOn, 0, note, 92, 0.0f});
+
+        constexpr std::array<int, 5> polyphonyBlocks = {64, 128, 256, 512, 1024};
+        std::array<short, 1024 * 2> polyphonyPcm {};
+        int polyphonyRendered = 0;
+        long polyphonyPeak = 0;
+        long polyphonyTailPeak = 0;
+        bool released = false;
+        const int polyphonyFrames = 48000 / 2;
+        size_t polyphonyBlockIndex = 0;
+        while (polyphonyRendered < polyphonyFrames) {
+            if (!released && polyphonyRendered >= 48000 / 5) {
+                for (const int note : chord)
+                    polyphonyQueue.push({kNoteOff, 0, note, 0, 0.0f});
+                released = true;
+            }
+            const int requested = polyphonyBlocks[
+                polyphonyBlockIndex++ % polyphonyBlocks.size()];
+            const int frames = std::min(requested, polyphonyFrames - polyphonyRendered);
+            polyphonyRenderer.renderPcm16(polyphonyPcm.data(), frames);
+            for (int i = 0; i < frames * 2; ++i) {
+                const long value = std::labs(
+                    static_cast<long>(polyphonyPcm[static_cast<size_t>(i)]));
+                polyphonyPeak = std::max(polyphonyPeak, value);
+                if (polyphonyRendered >= 48000 / 3)
+                    polyphonyTailPeak = std::max(polyphonyTailPeak, value);
+            }
+            polyphonyRendered += frames;
+        }
+        if (polyphonyPeak <= 10 || polyphonyTailPeak <= 1)
+            return false;
         return true;
     }
 private:
