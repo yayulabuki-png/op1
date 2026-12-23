@@ -25,9 +25,11 @@ Requirements: Visual Studio 2022 C++ workload, CMake 3.25+, Git, and Python 3.8+
 
 ```powershell
 cmake -S . -B build -A x64 -DFMVST_BUILD_VST3=ON
-cmake --build build --config Release --parallel
+cmake --build build --config Release --parallel 2
 ctest --test-dir build -C Release --output-on-failure
 ```
+
+The generated `MetaPianoData.h` is a large constexpr header included by multiple targets. Keep MSVC build parallelism bounded (the examples use two concurrent compile jobs) to avoid compiler heap exhaustion on memory-constrained Windows systems.
 
 The VST 3 SDK is fetched and pinned to a specific upstream commit. The Windows CI builds the instrument, runs the Steinberg VST3 validator, and uploads `fmvst-piano-windows-vst3` with an installer and uninstaller script.
 
@@ -47,7 +49,7 @@ To build only the standalone demo without fetching the VST 3 SDK:
 
 ```powershell
 cmake -S . -B build-demo -A x64 -DFMVST_BUILD_VST3=OFF
-cmake --build build-demo --config Release --parallel
+cmake --build build-demo --config Release --parallel 2
 ```
 
 ## Instrument controls and MIDI
