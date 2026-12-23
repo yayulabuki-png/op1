@@ -51,6 +51,17 @@ public:
 
     int oscillators() const { return used; }
 
+    // Diagnostic fingerprint used by engine regression tests to confirm that
+    // a frozen oscillator bank stays stable and a new glide refreshes it.
+    double oscillatorBankCoefficientChecksum() const {
+        double checksum = 0.0;
+        for (int i = 0; i < count; ++i) {
+            const double weight = 1.0 + 0.001 * double(i);
+            checksum += weight * (double(cr[i]) + 1.37 * double(ci[i]));
+        }
+        return checksum;
+    }
+
     // Damper closure uses three fixed frequency bands. Expose the bucket
     // mapping so its exact boundaries can be parity-tested independently.
     static int damperT60BandIndex(float frequency) {
