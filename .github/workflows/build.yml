@@ -184,7 +184,7 @@ jobs:
   validate_release:
     name: Validate and package Windows release candidate
     needs: [windows]
-    if: github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch'
+    if: github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref == 'refs/heads/main')
     permissions:
       actions: read
       contents: read
