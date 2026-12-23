@@ -278,6 +278,49 @@ double runSympatheticPrepareLookupBenchmark(bool sharedLookup) {
     return std::chrono::duration<double, std::milli>(stop - start).count();
 }
 
+
+double runSympatheticDirectParameterBenchmark(bool directSource) {
+    constexpr int firstNote = fmvst::Sympathetic::kLowest;
+    constexpr int noteCount = fmvst::Sympathetic::kStrings;
+    constexpr int iterations = 12;
+    double checksum = 0.0;
+    const auto start = std::chrono::steady_clock::now();
+    for (int iteration = 0; iteration < iterations; ++iteration) {
+        for (int index = 0; index < noteCount; ++index) {
+            const int note = firstNote + index;
+            float cents = 0.f;
+            float inharmonicity = 0.f;
+            float decayT60 = 0.f;
+            float fundamentalExcitation = 0.f;
+            if (directSource) {
+                const auto& measured = fmvst::pianodata::kNotes[index][2];
+                cents = measured.cents;
+                inharmonicity = measured.inharmonicity;
+                decayT60 = std::clamp(measured.decayT20 * 3.f, 0.45f, 7.f);
+                fundamentalExcitation = fmvst::PianoModel::curve(
+                    measured.partial[0].amplitude,
+                    fmvst::pianodata::kPartialTimes,
+                    fmvst::PianoModel::partialPoints(), 0.40f);
+            } else {
+                const auto measured = fmvst::PianoModel::lookup(note, 80);
+                cents = measured.cents;
+                inharmonicity = measured.inharmonicity;
+                decayT60 = std::clamp(measured.decayT20 * 3.f, 0.45f, 7.f);
+                fundamentalExcitation =
+                    fmvst::PianoModel::partialAmplitude(measured, 0, 0.40f);
+            }
+            const double baseFrequency = 440.0 * std::exp2(
+                (note - 69) / 12.0 + double(cents) / 1200.0);
+            checksum += baseFrequency * (1.0 + double(inharmonicity)) +
+                        double(decayT60) * 0.2 +
+                        double(fundamentalExcitation) * 0.1;
+        }
+    }
+    const auto stop = std::chrono::steady_clock::now();
+    checksumSink += checksum;
+    return std::chrono::duration<double, std::milli>(stop - start).count();
+}
+
 double runFrequencyUpdateBenchmark(bool cached) {
     constexpr int oscillators = 256;
     constexpr int partials = 128;
@@ -630,6 +673,17 @@ int main() {
         "  speedup: %.3fx\n",
         uncachedDamperStepMs, cachedDamperStepMs, damperStepSpeedup);
 
+    const double fullSympatheticNoteMs = runSympatheticDirectParameterBenchmark(false);
+    const double directSympatheticNoteMs = runSympatheticDirectParameterBenchmark(true);
+    const double directSympatheticSpeedup = directSympatheticNoteMs > 0.0
+        ? fullSympatheticNoteMs / directSympatheticNoteMs : 0.0;
+    std::printf(
+        "Sympathetic direct velocity-layer lookup microbenchmark (88 strings, 12 passes)\n"
+        "  full interpolated note: %.3f ms\n"
+        "  direct scalars + fundamental curve: %.3f ms\n"
+        "  speedup: %.3fx\n",
+        fullSympatheticNoteMs, directSympatheticNoteMs, directSympatheticSpeedup);
+
     const double repeatedSympatheticLookupMs = runSympatheticPrepareLookupBenchmark(false);
     const double sharedSympatheticLookupMs = runSympatheticPrepareLookupBenchmark(true);
     const double sharedSympatheticSpeedup = sharedSympatheticLookupMs > 0.0
@@ -694,6 +748,8 @@ int main() {
            std::isfinite(scalarPeakMs) && std::isfinite(cachedPeakMs) &&
            std::isfinite(fullSympatheticLookupMs) && std::isfinite(scalarSympatheticLookupMs) &&
            std::isfinite(uncachedDamperStepMs) && std::isfinite(cachedDamperStepMs) &&
+           std::isfinite(fullSympatheticNoteMs) &&
+           std::isfinite(directSympatheticNoteMs) &&
            std::isfinite(repeatedSympatheticLookupMs) &&
            std::isfinite(sharedSympatheticLookupMs) &&
            std::isfinite(uncachedFrequencyMs) && std::isfinite(cachedFrequencyMs) &&
