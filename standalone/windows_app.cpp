@@ -470,7 +470,7 @@ private:
             case WM_GETMINMAXINFO: {
                 auto* info = reinterpret_cast<MINMAXINFO*>(lParam);
                 info->ptMinTrackSize.x = 1160;
-                info->ptMinTrackSize.y = 780;
+                info->ptMinTrackSize.y = 800;
                 return 0;
             }
 
@@ -535,6 +535,9 @@ private:
             comboStyle, 752, 60, 112, 32, kBufferSizeComboId);
         audioInfoLabel = makeChild(0, L"STATIC", L"",
             SS_LEFT | SS_CENTERIMAGE, 880, 60, 220, 32, 2109);
+        if (audioInfoLabel != nullptr && sectionFont != nullptr)
+            SendMessageW(audioInfoLabel, WM_SETFONT,
+                         reinterpret_cast<WPARAM>(sectionFont), TRUE);
 
         for (HWND combo : {midiCombo, audioDeviceCombo, sampleRateCombo, bufferSizeCombo}) {
             if (combo != nullptr) {
@@ -913,7 +916,7 @@ private:
         wchar_t info[128] {};
         const double blockMs = currentAudioRate > 0
                                    ? 1000.0 * currentAudioFrames / currentAudioRate : 0.0;
-        swprintf_s(info, L"%d samples  |  %.2f ms/block  |  3 queued",
+        swprintf_s(info, L"%d samples  |  %.2f ms  |  3 queued",
                    currentAudioFrames, blockMs);
         SetWindowTextW(audioInfoLabel, info);
     }
@@ -1148,7 +1151,8 @@ private:
         HGDIOBJ oldFont = nullptr;
         if (font != nullptr)
             oldFont = SelectObject(dc, font);
-        DrawTextW(dc, text, -1, const_cast<RECT*>(&rect), format);
+        RECT drawRect = rect;
+        DrawTextW(dc, text, -1, &drawRect, format);
         if (oldFont != nullptr)
             SelectObject(dc, oldFont);
         SetTextColor(dc, oldColor);
@@ -1251,7 +1255,7 @@ private:
             : (pressed ? RGB(56, 91, 125) : RGB(65, 112, 153));
         drawPanel(item.hDC, item.rcItem, fill,
                   disabled ? RGB(67, 76, 88) : RGB(102, 151, 193), 8);
-        drawText(item.hDC, L"↻", RECT{item.rcItem.left + 5, item.rcItem.top,
+        drawText(item.hDC, L"\x21BB", RECT{item.rcItem.left + 5, item.rcItem.top,
                                       item.rcItem.left + 24, item.rcItem.bottom},
                  RGB(248, 250, 253), valueFont, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
         drawText(item.hDC, L"REFRESH", RECT{item.rcItem.left + 23, item.rcItem.top,
