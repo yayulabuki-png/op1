@@ -6,9 +6,15 @@ on:
   pull_request:
     branches: [main, master]
   workflow_dispatch:
+    inputs:
+      publish_release:
+        description: "Publish the public GitHub release (requires verified redistribution rights)"
+        required: true
+        type: boolean
+        default: false
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -179,6 +185,9 @@ jobs:
     name: Publish Windows release
     needs: [windows]
     if: github.event_name == 'workflow_dispatch'
+    permissions:
+      actions: read
+      contents: write
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -199,18 +208,32 @@ jobs:
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
+          PUBLISH_RELEASE: ${{ inputs.publish_release }}
         run: |
           if (!(Test-Path 'RELEASE.md')) {
             Write-Host 'No RELEASE.md - skipping release.'
             exit 0
           }
-          if (!(Test-Path 'LICENSE') -and !(Test-Path 'LICENSE.md')) {
-            throw 'Public release blocked: confirm redistribution rights and add LICENSE or LICENSE.md first.'
+          if ($env:GITHUB_REF -ne 'refs/heads/main') {
+            throw 'Run the official release workflow from the main branch only.'
           }
 
           $tag = (Get-Content 'RELEASE.md' -TotalCount 1).Trim() -replace '^[#\s]+', ''
           if ([string]::IsNullOrWhiteSpace($tag)) {
             throw 'RELEASE.md must start with a non-empty release tag.'
+          }
+
+          git fetch --tags --force origin
+          if ($LASTEXITCODE -ne 0) {
+            throw 'Failed to fetch repository tags for release validation.'
+          }
+          $headCommit = (git rev-parse HEAD).Trim()
+          $tagCommitOutput = git rev-list -n 1 $tag 2>$null
+          $tagLookupExitCode = $LASTEXITCODE
+          $tagExists = $tagLookupExitCode -eq 0 -and
+            -not [string]::IsNullOrWhiteSpace(($tagCommitOutput -join '').Trim())
+          if ($tagExists -and ($tagCommitOutput -join '').Trim() -ne $headCommit) {
+            throw "Release tag $tag already points to a different commit. Bump RELEASE.md instead of replacing assets for a different source revision."
           }
 
           $archive = "Fmvst-Piano-$tag-source.zip"
@@ -230,15 +253,40 @@ jobs:
             throw 'Failed to create source archive.'
           }
 
+          $checksumFile = "Fmvst-Piano-$tag-SHA256SUMS.txt"
+          $checksumLines = @()
+          foreach ($asset in @($archive, $vst3, $standalone)) {
+            $hash = (Get-FileHash -LiteralPath $asset -Algorithm SHA256).Hash.ToLowerInvariant()
+            $checksumLines += "$hash  $(Split-Path -Leaf $asset)"
+          }
+          $checksumLines | Set-Content -LiteralPath $checksumFile -Encoding ascii
+
+          if ($env:PUBLISH_RELEASE -ne 'true') {
+            Write-Host "Release dry run passed for $tag. Set publish_release=true only after the project license and redistribution rights are verified."
+            exit 0
+          }
+
+          if (!(Test-Path 'LICENSE') -and !(Test-Path 'LICENSE.md')) {
+            throw 'Public release blocked: confirm redistribution rights and add LICENSE or LICENSE.md first.'
+          }
+
           gh release view $tag *> $null
-          if ($LASTEXITCODE -ne 0) {
-            gh release create $tag --title "Fmvst-Piano $tag" --notes-file RELEASE.md
+          $releaseViewExitCode = $LASTEXITCODE
+          if ($releaseViewExitCode -eq 0 -and -not $tagExists) {
+            throw "GitHub release $tag exists, but its Git tag is missing. Refusing to replace assets without a verified tag."
+          }
+          if ($releaseViewExitCode -ne 0) {
+            if ($tagExists) {
+              gh release create $tag --title "Fmvst-Piano $tag" --notes-file RELEASE.md --verify-tag
+            } else {
+              gh release create $tag --title "Fmvst-Piano $tag" --notes-file RELEASE.md --target $headCommit
+            }
             if ($LASTEXITCODE -ne 0) {
               throw 'Failed to create GitHub release.'
             }
           }
 
-          gh release upload $tag $archive $vst3 $standalone --clobber
+          gh release upload $tag $archive $vst3 $standalone $checksumFile --clobber
           if ($LASTEXITCODE -ne 0) {
             throw 'Failed to upload source and Windows binary release assets.'
           }
