@@ -338,6 +338,32 @@ int main() {
     }
 
 
+
+    // Sympathetic uses integer MIDI keys and fixed velocity layer 2. The
+    // direct parameter path must exactly match a full velocity-80 model lookup
+    // for tuning, stiffness, decay, and the fundamental's 400 ms amplitude.
+    for (int key = 0; key < PianoModel::keys(); ++key) {
+        const int note = PianoModel::midi(key);
+        const auto full = PianoModel::lookup(note, 80);
+        const auto& source = pianodata::kNotes[key][2];
+        const float directFundamental = source.partial[0].hasAmplitude
+            ? PianoModel::curve(
+                source.partial[0].amplitude, pianodata::kPartialTimes,
+                PianoModel::partialPoints(), 0.40f)
+            : 0.f;
+        const float fullFundamental =
+            PianoModel::partialAmplitude(full, 0, 0.40f);
+        check(std::fabs(source.cents - full.cents) <= 1e-6f,
+              "direct sympathetic pitch equals full velocity-80 lookup");
+        check(std::fabs(std::clamp(source.inharmonicity, 1e-7f, 0.03f) -
+                        full.inharmonicity) <= 1e-6f,
+              "direct sympathetic stiffness equals full velocity-80 lookup");
+        check(std::fabs(source.decayT20 - full.decayT20) <= 1e-6f,
+              "direct sympathetic decay equals full velocity-80 lookup");
+        check(std::fabs(directFundamental - fullFundamental) <= 1e-7f,
+              "direct fundamental curve interpolation equals full model amplitude");
+    }
+
     // Sympathetic setup consumes pitch, stiffness, and decay from the same
     // velocity-80 model. Confirm the single-lookup fields match the legacy
     // scalar wrappers for every one of the 88 string notes.
