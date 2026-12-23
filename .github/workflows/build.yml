@@ -186,6 +186,8 @@ jobs:
           Run: `powershell -ExecutionPolicy Bypass -File .\uninstall_vst3.ps1`
 
           Requires a Windows x64 VST3-compatible host.
+          The VST3 build uses the dynamic Microsoft C++ runtime. If your DAW reports missing
+          VCRUNTIME or MSVCP DLLs, install the current x64 Microsoft Visual C++ Redistributable.
           "@ | Set-Content -LiteralPath (Join-Path $packageRoot 'INSTALL.md') -Encoding utf8
           @"
           Product: Fmvst Piano VST3 (Windows x64)
