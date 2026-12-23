@@ -1,9 +1,15 @@
-// Native Windows standalone piano with WinMM audio/MIDI and a built-in piano keyboard.
-// No third-party runtime or audio SDK is required.
+// Native Windows standalone piano with WinMM MIDI and selectable Windows audio APIs.
 #include <windows.h>
 #include <windowsx.h>
 #include <mmsystem.h>
 #include <commctrl.h>
+#include <portaudio.h>
+#if defined(PA_USE_WASAPI)
+#include <pa_win_wasapi.h>
+#endif
+#if defined(PA_USE_ASIO)
+#include <pa_asio.h>
+#endif
 
 #include "src/engine/Piano.h"
 #include "src/dsp/Effects.h"
@@ -31,8 +37,9 @@ constexpr wchar_t kWindowTitle[] = L"Fmvst Piano";
 
 constexpr int kDefaultAudioRate = 48000;
 constexpr int kDefaultAudioFrames = 512;
-constexpr int kMaximumAudioFrames = 2048;
+constexpr int kMaximumAudioFrames = 8192;
 constexpr int kAudioBufferCount = 3;
+constexpr int kAudioApiComboId = 2112;
 constexpr int kAudioDeviceComboId = 2103;
 constexpr int kSampleRateComboId = 2104;
 constexpr int kBufferSizeComboId = 2105;
@@ -275,6 +282,19 @@ private:
     float outputGain = 0.80f;
 };
 
+enum class AudioDriver : int {
+    WinMM = 0,
+    WasapiShared = 1,
+    WasapiExclusive = 2,
+    Asio = 3
+};
+
+struct AudioOutputDevice {
+    UINT waveOutDevice = WAVE_MAPPER;
+    PaDeviceIndex portAudioDevice = paNoDevice;
+    std::wstring name;
+};
+
 struct AudioBuffer {
     WAVEHDR header {};
     std::array<short, kMaximumAudioFrames * 2> samples {};
@@ -320,6 +340,10 @@ public:
     ~App() {
         stopMidi();
         stopAudio();
+        if (portAudioInitialized) {
+            Pa_Terminate();
+            portAudioInitialized = false;
+        }
         if (audioBufferEvent != nullptr) {
             CloseHandle(audioBufferEvent);
             audioBufferEvent = nullptr;
@@ -389,6 +413,8 @@ private:
             case WM_CREATE:
                 initializeUi();
                 loadAudioSettings();
+                initializeAudioBackend();
+                refreshAudioApiOptions();
                 refreshAudioDevices();
                 renderer->prepare(currentAudioRate);
                 startAudio();
@@ -522,24 +548,27 @@ private:
         statusLabel = makeChild(0, L"STATIC", L"Starting audio output...",
             SS_LEFT | SS_CENTERIMAGE, 470, 20, 630, 32, 2102);
 
-        makeLabel(L"OUTPUT DEVICE", 24, 62, 94, 30, 2106);
+        makeLabel(L"DRIVER", 24, 62, 52, 30, 2113);
+        audioApiCombo = makeChild(0, WC_COMBOBOXW, L"",
+            comboStyle, 80, 60, 170, 220, kAudioApiComboId);
+        makeLabel(L"OUTPUT", 260, 62, 84, 30, 2106);
         audioDeviceCombo = makeChild(0, WC_COMBOBOXW, L"",
-            comboStyle, 124, 60, 260, 220, kAudioDeviceComboId);
+            comboStyle, 348, 60, 202, 220, kAudioDeviceComboId);
         refreshAudioButton = makeChild(0, L"BUTTON", L"REFRESH",
-            BS_OWNERDRAW | WS_TABSTOP, 390, 60, 78, 32, kRefreshAudioButtonId);
-        makeLabel(L"SAMPLE RATE", 474, 62, 80, 30, 2107);
+            BS_OWNERDRAW | WS_TABSTOP, 554, 60, 70, 32, kRefreshAudioButtonId);
+        makeLabel(L"SAMPLE RATE", 630, 62, 76, 30, 2107);
         sampleRateCombo = makeChild(0, WC_COMBOBOXW, L"",
-            comboStyle, 558, 60, 104, 180, kSampleRateComboId);
-        makeLabel(L"BUFFER", 674, 62, 78, 30, 2108);
+            comboStyle, 708, 60, 92, 180, kSampleRateComboId);
+        makeLabel(L"BUFFER", 806, 62, 54, 30, 2108);
         bufferSizeCombo = makeChild(0, WC_COMBOBOXW, L"",
-            comboStyle, 752, 60, 112, 180, kBufferSizeComboId);
+            comboStyle, 862, 60, 98, 180, kBufferSizeComboId);
         audioInfoLabel = makeChild(0, L"STATIC", L"",
-            SS_LEFT | SS_CENTERIMAGE, 880, 60, 220, 32, 2109);
+            SS_LEFT | SS_CENTERIMAGE, 968, 60, 168, 32, 2109);
         if (audioInfoLabel != nullptr && sectionFont != nullptr)
             SendMessageW(audioInfoLabel, WM_SETFONT,
                          reinterpret_cast<WPARAM>(sectionFont), TRUE);
 
-        for (HWND combo : {midiCombo, audioDeviceCombo, sampleRateCombo, bufferSizeCombo}) {
+        for (HWND combo : {midiCombo, audioApiCombo, audioDeviceCombo, sampleRateCombo, bufferSizeCombo}) {
             if (combo != nullptr) {
                 SendMessageW(combo, CB_SETITEMHEIGHT, static_cast<WPARAM>(-1), 30);
                 SendMessageW(combo, CB_SETITEMHEIGHT, 0, 30);
@@ -640,6 +669,8 @@ private:
     void handleCommand(int id, int notification) {
         if (id == 2101 && notification == CBN_SELCHANGE) {
             changeMidiDevice();
+        } else if (id == kAudioApiComboId && notification == CBN_SELCHANGE) {
+            changeAudioDriver();
         } else if (id == kAudioDeviceComboId && notification == CBN_SELCHANGE) {
             changeAudioDevice();
         } else if (id == kSampleRateComboId && notification == CBN_SELCHANGE) {
@@ -748,17 +779,151 @@ private:
         }
     }
 
+    void initializeAudioBackend() {
+        const PaError result = Pa_Initialize();
+        portAudioInitialized = result == paNoError;
+        if (!portAudioInitialized) {
+            setStatus(L"PortAudio unavailable; WinMM output remains available");
+        }
+    }
+
+    static std::wstring wideFromUtf8(const char* text) {
+        if (text == nullptr || *text == '\0')
+            return {};
+        const int required = MultiByteToWideChar(CP_UTF8, 0, text, -1, nullptr, 0);
+        if (required <= 1)
+            return {};
+        std::wstring result(static_cast<size_t>(required), L'\0');
+        MultiByteToWideChar(CP_UTF8, 0, text, -1, result.data(), required);
+        result.resize(static_cast<size_t>(required - 1));
+        return result;
+    }
+
+    PaHostApiTypeId currentHostApiType() const {
+        switch (currentAudioDriver) {
+            case AudioDriver::WasapiShared:
+            case AudioDriver::WasapiExclusive:
+                return paWASAPI;
+            case AudioDriver::Asio:
+                return paASIO;
+            case AudioDriver::WinMM:
+            default:
+                return paMME;
+        }
+    }
+
+    bool hostApiAvailable(PaHostApiTypeId type) const {
+        return portAudioInitialized && Pa_HostApiTypeIdToHostApiIndex(type) >= 0;
+    }
+
+    const wchar_t* audioDriverLabel() const {
+        switch (currentAudioDriver) {
+            case AudioDriver::WasapiShared: return L"WASAPI Shared";
+            case AudioDriver::WasapiExclusive: return L"WASAPI Exclusive";
+            case AudioDriver::Asio: return L"ASIO";
+            case AudioDriver::WinMM:
+            default: return L"WinMM";
+        }
+    }
+
+    void addAudioDriverOption(AudioDriver driver, const wchar_t* label) {
+        const LRESULT item = SendMessageW(audioApiCombo, CB_ADDSTRING, 0,
+                                          reinterpret_cast<LPARAM>(label));
+        if (item == CB_ERR || item == CB_ERRSPACE)
+            return;
+        SendMessageW(audioApiCombo, CB_SETITEMDATA, static_cast<WPARAM>(item),
+                     static_cast<LPARAM>(driver));
+    }
+
+    void refreshAudioApiOptions() {
+        SendMessageW(audioApiCombo, CB_RESETCONTENT, 0, 0);
+        addAudioDriverOption(AudioDriver::WinMM, L"WinMM");
+        if (hostApiAvailable(paWASAPI)) {
+            addAudioDriverOption(AudioDriver::WasapiShared, L"WASAPI Shared");
+            addAudioDriverOption(AudioDriver::WasapiExclusive, L"WASAPI Exclusive");
+        }
+#if defined(PA_USE_ASIO)
+        if (hostApiAvailable(paASIO))
+            addAudioDriverOption(AudioDriver::Asio, L"ASIO");
+#endif
+
+        LRESULT selectedItem = CB_ERR;
+        const LRESULT count = SendMessageW(audioApiCombo, CB_GETCOUNT, 0, 0);
+        for (LRESULT i = 0; i < count; ++i) {
+            const auto driver = static_cast<AudioDriver>(SendMessageW(
+                audioApiCombo, CB_GETITEMDATA, static_cast<WPARAM>(i), 0));
+            if (driver == currentAudioDriver) {
+                selectedItem = i;
+                break;
+            }
+        }
+        if (selectedItem == CB_ERR) {
+            currentAudioDriver = AudioDriver::WinMM;
+            selectedItem = 0;
+        }
+        SendMessageW(audioApiCombo, CB_SETCURSEL, static_cast<WPARAM>(selectedItem), 0);
+    }
+
+    const AudioOutputDevice* selectedAudioDevice() const {
+        const LRESULT selection = SendMessageW(audioDeviceCombo, CB_GETCURSEL, 0, 0);
+        if (selection == CB_ERR || selection < 0 ||
+            static_cast<size_t>(selection) >= audioDevices.size())
+            return nullptr;
+        return &audioDevices[static_cast<size_t>(selection)];
+    }
+
+    PaWasapiStreamInfo makeWasapiStreamInfo() const {
+        PaWasapiStreamInfo info {};
+        info.size = sizeof(info);
+        info.hostApiType = paWASAPI;
+        info.version = 1;
+        info.flags = currentAudioDriver == AudioDriver::WasapiExclusive
+                         ? (paWinWasapiExclusive | paWinWasapiExplicitSampleFormat)
+                         : paWinWasapiAutoConvert;
+        info.threadPriority = currentAudioDriver == AudioDriver::WasapiExclusive
+                                  ? eThreadPriorityProAudio : eThreadPriorityAudio;
+        info.streamCategory = eAudioCategoryGameMedia;
+        info.streamOption = eStreamOptionNone;
+        return info;
+    }
+
     bool isAudioFormatSupported(int sampleRate) const {
-        WAVEFORMATEX format {};
-        format.wFormatTag = WAVE_FORMAT_PCM;
-        format.nChannels = 2;
-        format.nSamplesPerSec = static_cast<DWORD>(sampleRate);
-        format.wBitsPerSample = 16;
-        format.nBlockAlign = 4;
-        format.nAvgBytesPerSec = static_cast<DWORD>(sampleRate * format.nBlockAlign);
-        format.cbSize = 0;
-        return waveOutOpen(nullptr, audioDeviceId, &format, 0, 0, WAVE_FORMAT_QUERY)
-            == MMSYSERR_NOERROR;
+        if (currentAudioDriver == AudioDriver::WinMM) {
+            WAVEFORMATEX format {};
+            format.wFormatTag = WAVE_FORMAT_PCM;
+            format.nChannels = 2;
+            format.nSamplesPerSec = static_cast<DWORD>(sampleRate);
+            format.wBitsPerSample = 16;
+            format.nBlockAlign = 4;
+            format.nAvgBytesPerSec = static_cast<DWORD>(sampleRate * format.nBlockAlign);
+            format.cbSize = 0;
+            return waveOutOpen(nullptr, audioDeviceId, &format, 0, 0, WAVE_FORMAT_QUERY)
+                == MMSYSERR_NOERROR;
+        }
+
+        const AudioOutputDevice* device = selectedAudioDevice();
+        if (!portAudioInitialized || device == nullptr ||
+            device->portAudioDevice == paNoDevice)
+            return false;
+        const PaDeviceInfo* deviceInfo = Pa_GetDeviceInfo(device->portAudioDevice);
+        if (deviceInfo == nullptr || deviceInfo->maxOutputChannels < 2)
+            return false;
+
+        PaStreamParameters output {};
+        output.device = device->portAudioDevice;
+        output.channelCount = 2;
+        output.sampleFormat = paInt16;
+        output.suggestedLatency = deviceInfo->defaultLowOutputLatency;
+#if defined(PA_USE_WASAPI)
+        PaWasapiStreamInfo wasapiInfo {};
+        if (currentAudioDriver == AudioDriver::WasapiShared ||
+            currentAudioDriver == AudioDriver::WasapiExclusive) {
+            wasapiInfo = makeWasapiStreamInfo();
+            output.hostApiSpecificStreamInfo = &wasapiInfo;
+        }
+#endif
+        return Pa_IsFormatSupported(nullptr, &output, static_cast<double>(sampleRate))
+            == paFormatIsSupported;
     }
 
     void loadAudioSettings() {
@@ -767,12 +932,12 @@ private:
             L"APPDATA", appData, static_cast<DWORD>(std::size(appData)));
         if (written > 0 && written < std::size(appData)) {
             std::wstring folder(appData, written);
-            folder += L"\\Fmvst Piano";
+            folder += L"\Fmvst Piano";
             CreateDirectoryW(folder.c_str(), nullptr);
-            settingsFilePath = folder + L"\\settings.ini";
+            settingsFilePath = folder + L"\settings.ini";
         }
         if (settingsFilePath.empty())
-            settingsFilePath = L".\\FmvstPiano.ini";
+            settingsFilePath = L".\FmvstPiano.ini";
 
         wchar_t savedDevice[256] {};
         GetPrivateProfileStringW(L"Audio", L"OutputDevice",
@@ -780,15 +945,20 @@ private:
             static_cast<DWORD>(std::size(savedDevice)), settingsFilePath.c_str());
         preferredAudioDeviceName = savedDevice;
 
+        const int savedDriver = GetPrivateProfileIntW(
+            L"Audio", L"Driver", static_cast<int>(AudioDriver::WinMM), settingsFilePath.c_str());
+        if (savedDriver >= static_cast<int>(AudioDriver::WinMM) &&
+            savedDriver <= static_cast<int>(AudioDriver::Asio))
+            currentAudioDriver = static_cast<AudioDriver>(savedDriver);
+
         const int savedRate = GetPrivateProfileIntW(
             L"Audio", L"SampleRate", kDefaultAudioRate, settingsFilePath.c_str());
-        if (savedRate == 44100 || savedRate == 48000 || savedRate == 96000)
+        if (savedRate >= 22050 && savedRate <= 384000)
             currentAudioRate = savedRate;
 
         const int savedFrames = GetPrivateProfileIntW(
             L"Audio", L"BlockSize", kDefaultAudioFrames, settingsFilePath.c_str());
-        if (savedFrames == 128 || savedFrames == 256 || savedFrames == 512 ||
-            savedFrames == 1024 || savedFrames == 2048)
+        if (savedFrames >= 32 && savedFrames <= kMaximumAudioFrames)
             currentAudioFrames = savedFrames;
     }
 
@@ -799,52 +969,114 @@ private:
             selectedAudioDeviceName.c_str(), settingsFilePath.c_str());
 
         wchar_t number[24] {};
+        swprintf_s(number, L"%d", static_cast<int>(currentAudioDriver));
+        WritePrivateProfileStringW(L"Audio", L"Driver", number, settingsFilePath.c_str());
+
         swprintf_s(number, L"%d", currentAudioRate);
-        WritePrivateProfileStringW(L"Audio", L"SampleRate",
-            number, settingsFilePath.c_str());
+        WritePrivateProfileStringW(L"Audio", L"SampleRate", number, settingsFilePath.c_str());
 
         swprintf_s(number, L"%d", currentAudioFrames);
-        WritePrivateProfileStringW(L"Audio", L"BlockSize",
-            number, settingsFilePath.c_str());
+        WritePrivateProfileStringW(L"Audio", L"BlockSize", number, settingsFilePath.c_str());
     }
 
     void refreshAudioDevices() {
         SendMessageW(audioDeviceCombo, CB_RESETCONTENT, 0, 0);
-        audioDeviceNames.clear();
+        audioDevices.clear();
+        audioDeviceId = WAVE_MAPPER;
 
-        const auto addDevice = [this](UINT id, const std::wstring& name) {
+        const auto addWinMmDevice = [this](UINT id, const std::wstring& name) {
+            AudioOutputDevice device {};
+            device.waveOutDevice = id;
+            device.portAudioDevice = paNoDevice;
+            device.name = name;
             const LRESULT item = SendMessageW(audioDeviceCombo, CB_ADDSTRING, 0,
-                                              reinterpret_cast<LPARAM>(name.c_str()));
+                                               reinterpret_cast<LPARAM>(name.c_str()));
             if (item == CB_ERR || item == CB_ERRSPACE)
                 return;
-            SendMessageW(audioDeviceCombo, CB_SETITEMDATA,
-                         static_cast<WPARAM>(item), static_cast<LPARAM>(id));
-            audioDeviceNames.push_back(name);
+            SendMessageW(audioDeviceCombo, CB_SETITEMDATA, static_cast<WPARAM>(item),
+                         static_cast<LPARAM>(audioDevices.size()));
+            audioDevices.push_back(std::move(device));
         };
 
-        addDevice(WAVE_MAPPER, L"Windows default output");
-        const UINT count = waveOutGetNumDevs();
-        for (UINT i = 0; i < count; ++i) {
-            WAVEOUTCAPSW caps {};
-            if (waveOutGetDevCapsW(static_cast<UINT_PTR>(i), &caps, sizeof(caps))
-                == MMSYSERR_NOERROR)
-                addDevice(i, caps.szPname);
+        if (currentAudioDriver == AudioDriver::WinMM) {
+            addWinMmDevice(WAVE_MAPPER, L"Windows default output");
+            const UINT count = waveOutGetNumDevs();
+            for (UINT i = 0; i < count; ++i) {
+                WAVEOUTCAPSW caps {};
+                if (waveOutGetDevCapsW(static_cast<UINT_PTR>(i), &caps, sizeof(caps))
+                    == MMSYSERR_NOERROR)
+                    addWinMmDevice(i, caps.szPname);
+            }
+        } else if (portAudioInitialized) {
+            const PaHostApiIndex hostIndex = Pa_HostApiTypeIdToHostApiIndex(currentHostApiType());
+            const PaHostApiInfo* hostInfo = hostIndex >= 0 ? Pa_GetHostApiInfo(hostIndex) : nullptr;
+            const PaDeviceIndex defaultDevice = hostInfo != nullptr
+                                                    ? hostInfo->defaultOutputDevice : paNoDevice;
+            const PaDeviceIndex deviceCount = Pa_GetDeviceCount();
+            const auto addPortAudioDevice = [this](PaDeviceIndex id, bool isDefault) {
+                const PaDeviceInfo* info = Pa_GetDeviceInfo(id);
+                if (info == nullptr || info->maxOutputChannels < 2)
+                    return;
+                const std::wstring deviceName = wideFromUtf8(info->name);
+                const std::wstring displayName = isDefault
+                    ? (L"Default: " + deviceName) : deviceName;
+                const LRESULT item = SendMessageW(audioDeviceCombo, CB_ADDSTRING, 0,
+                                                   reinterpret_cast<LPARAM>(displayName.c_str()));
+                if (item == CB_ERR || item == CB_ERRSPACE)
+                    return;
+                AudioOutputDevice device {};
+                device.portAudioDevice = id;
+                device.name = displayName;
+                SendMessageW(audioDeviceCombo, CB_SETITEMDATA, static_cast<WPARAM>(item),
+                             static_cast<LPARAM>(audioDevices.size()));
+                audioDevices.push_back(std::move(device));
+            };
+
+            if (defaultDevice >= 0)
+                addPortAudioDevice(defaultDevice, true);
+            if (deviceCount > 0) {
+                for (PaDeviceIndex i = 0; i < deviceCount; ++i) {
+                    const PaDeviceInfo* info = Pa_GetDeviceInfo(i);
+                    if (info == nullptr || info->hostApi != hostIndex ||
+                        info->maxOutputChannels < 2 || i == defaultDevice)
+                        continue;
+                    addPortAudioDevice(i, false);
+                }
+            }
         }
 
+        if (audioDevices.empty()) {
+            const wchar_t* unavailable = currentAudioDriver == AudioDriver::Asio
+                ? L"No ASIO output device" : L"No compatible output device";
+            const LRESULT item = SendMessageW(audioDeviceCombo, CB_ADDSTRING, 0,
+                                               reinterpret_cast<LPARAM>(unavailable));
+            if (item != CB_ERR && item != CB_ERRSPACE)
+                SendMessageW(audioDeviceCombo, CB_SETCURSEL, static_cast<WPARAM>(item), 0);
+            EnableWindow(audioDeviceCombo, FALSE);
+            EnableWindow(sampleRateCombo, FALSE);
+            EnableWindow(bufferSizeCombo, FALSE);
+            selectedAudioDeviceName = unavailable;
+            refreshBufferSizes();
+            updateAudioInfo();
+            return;
+        }
+
+        EnableWindow(audioDeviceCombo, TRUE);
+        EnableWindow(sampleRateCombo, TRUE);
+        EnableWindow(bufferSizeCombo, TRUE);
+
         LRESULT selectedItem = 0;
-        for (size_t i = 0; i < audioDeviceNames.size(); ++i) {
-            if (audioDeviceNames[i] == preferredAudioDeviceName) {
+        for (size_t i = 0; i < audioDevices.size(); ++i) {
+            if (audioDevices[i].name == preferredAudioDeviceName) {
                 selectedItem = static_cast<LRESULT>(i);
                 break;
             }
         }
-        SendMessageW(audioDeviceCombo, CB_SETCURSEL,
-                     static_cast<WPARAM>(selectedItem), 0);
-        audioDeviceId = static_cast<UINT>(SendMessageW(
-            audioDeviceCombo, CB_GETITEMDATA, static_cast<WPARAM>(selectedItem), 0));
-        selectedAudioDeviceName = audioDeviceNames.empty()
-            ? L"Windows default output"
-            : audioDeviceNames[static_cast<size_t>(selectedItem)];
+        SendMessageW(audioDeviceCombo, CB_SETCURSEL, static_cast<WPARAM>(selectedItem), 0);
+        const auto& selected = audioDevices[static_cast<size_t>(selectedItem)];
+        audioDeviceId = selected.waveOutDevice;
+        selectedPortAudioDevice = selected.portAudioDevice;
+        selectedAudioDeviceName = selected.name;
         preferredAudioDeviceName = selectedAudioDeviceName;
         refreshSampleRates();
         refreshBufferSizes();
@@ -853,7 +1085,7 @@ private:
 
     void refreshSampleRates() {
         SendMessageW(sampleRateCombo, CB_RESETCONTENT, 0, 0);
-        const std::array<int, 3> rates = {44100, 48000, 96000};
+        const std::array<int, 7> rates = {32000, 44100, 48000, 88200, 96000, 176400, 192000};
         std::vector<int> supportedRates;
         for (const int rate : rates) {
             if (!isAudioFormatSupported(rate))
@@ -864,8 +1096,8 @@ private:
                                               reinterpret_cast<LPARAM>(label));
             if (item == CB_ERR || item == CB_ERRSPACE)
                 continue;
-            SendMessageW(sampleRateCombo, CB_SETITEMDATA,
-                         static_cast<WPARAM>(item), static_cast<LPARAM>(rate));
+            SendMessageW(sampleRateCombo, CB_SETITEMDATA, static_cast<WPARAM>(item),
+                         static_cast<LPARAM>(rate));
             supportedRates.push_back(rate);
         }
 
@@ -894,30 +1126,97 @@ private:
 
     void refreshBufferSizes() {
         SendMessageW(bufferSizeCombo, CB_RESETCONTENT, 0, 0);
-        const std::array<int, 5> sizes = {128, 256, 512, 1024, 2048};
+        std::vector<int> sizes;
+        const std::array<int, 5> commonSizes = {128, 256, 512, 1024, 2048};
+        if (currentAudioDriver == AudioDriver::Asio) {
+#if defined(PA_USE_ASIO)
+            long minimum = 0, maximum = 0, preferred = 0, granularity = 0;
+            if (selectedPortAudioDevice != paNoDevice &&
+                PaAsio_GetAvailableBufferSizes(selectedPortAudioDevice, &minimum, &maximum,
+                                               &preferred, &granularity) == paNoError &&
+                minimum > 0 && maximum >= minimum) {
+                const std::array<int, 10> candidates = {32, 64, 128, 256, 384, 512, 1024, 1536, 2048, 4096};
+                for (const int candidate : candidates) {
+                    const long value = candidate;
+                    bool accepted = value >= minimum && value <= maximum;
+                    if (accepted && granularity == -1)
+                        accepted = (value & (value - 1)) == 0;
+                    else if (accepted && granularity > 0)
+                        accepted = ((value - minimum) % granularity) == 0;
+                    else if (accepted && granularity == 0)
+                        accepted = value == minimum || value == preferred || value == maximum;
+                    if (accepted)
+                        sizes.push_back(candidate);
+                }
+                if (preferred >= minimum && preferred <= maximum &&
+                    std::find(sizes.begin(), sizes.end(), static_cast<int>(preferred)) == sizes.end())
+                    sizes.push_back(static_cast<int>(preferred));
+            }
+#endif
+        }
+        if (sizes.empty())
+            sizes.assign(commonSizes.begin(), commonSizes.end());
+        std::sort(sizes.begin(), sizes.end());
+        sizes.erase(std::unique(sizes.begin(), sizes.end()), sizes.end());
+
         for (const int frames : sizes) {
-            wchar_t label[32] {};
+            wchar_t label[40] {};
             swprintf_s(label, L"%d samples", frames);
             const LRESULT item = SendMessageW(bufferSizeCombo, CB_ADDSTRING, 0,
                                               reinterpret_cast<LPARAM>(label));
             if (item == CB_ERR || item == CB_ERRSPACE)
                 continue;
-            SendMessageW(bufferSizeCombo, CB_SETITEMDATA,
-                         static_cast<WPARAM>(item), static_cast<LPARAM>(frames));
-            if (frames == currentAudioFrames)
-                SendMessageW(bufferSizeCombo, CB_SETCURSEL,
-                             static_cast<WPARAM>(item), 0);
+            SendMessageW(bufferSizeCombo, CB_SETITEMDATA, static_cast<WPARAM>(item),
+                         static_cast<LPARAM>(frames));
+        }
+
+        if (sizes.empty())
+            return;
+        if (std::find(sizes.begin(), sizes.end(), currentAudioFrames) == sizes.end())
+            currentAudioFrames = sizes.front();
+        for (LRESULT i = 0; i < static_cast<LRESULT>(sizes.size()); ++i) {
+            const int frames = static_cast<int>(SendMessageW(
+                bufferSizeCombo, CB_GETITEMDATA, static_cast<WPARAM>(i), 0));
+            if (frames == currentAudioFrames) {
+                SendMessageW(bufferSizeCombo, CB_SETCURSEL, static_cast<WPARAM>(i), 0);
+                break;
+            }
         }
     }
 
     void updateAudioInfo() {
         if (audioInfoLabel == nullptr)
             return;
-        wchar_t info[128] {};
+        wchar_t info[160] {};
         const double blockMs = currentAudioRate > 0
                                    ? 1000.0 * currentAudioFrames / currentAudioRate : 0.0;
-        swprintf_s(info, L"%d samples  |  %.2f ms  |  3 queued",
-                   currentAudioFrames, blockMs);
+        if (currentAudioDriver == AudioDriver::WinMM) {
+            swprintf_s(info, L"%d samples | %.2f ms | 3 queued",
+                       currentAudioFrames, blockMs);
+        } else {
+            double outputLatencyMs = 0.0;
+            if (paStream != nullptr) {
+                const PaStreamInfo* streamInfo = Pa_GetStreamInfo(paStream);
+                if (streamInfo != nullptr)
+                    outputLatencyMs = streamInfo->outputLatency * 1000.0;
+            }
+#if defined(PA_USE_WASAPI)
+            unsigned int hostInputFrames = 0, hostOutputFrames = 0;
+            if ((currentAudioDriver == AudioDriver::WasapiShared ||
+                 currentAudioDriver == AudioDriver::WasapiExclusive) &&
+                paStream != nullptr &&
+                PaWasapi_GetFramesPerHostBuffer(paStream, &hostInputFrames,
+                                                &hostOutputFrames) == paNoError &&
+                hostOutputFrames > 0) {
+                swprintf_s(info, L"%d app | %d host | %.1f ms",
+                           currentAudioFrames, hostOutputFrames, outputLatencyMs);
+            } else
+#endif
+            {
+                swprintf_s(info, L"%d samples | %.2f ms | %.1f ms out",
+                           currentAudioFrames, blockMs, outputLatencyMs);
+            }
+        }
         SetWindowTextW(audioInfoLabel, info);
     }
 
@@ -931,19 +1230,36 @@ private:
         startAudio();
     }
 
-    void changeAudioDevice() {
-        const LRESULT selection = SendMessageW(audioDeviceCombo, CB_GETCURSEL, 0, 0);
+    void changeAudioDriver() {
+        const LRESULT selection = SendMessageW(audioApiCombo, CB_GETCURSEL, 0, 0);
         if (selection == CB_ERR)
             return;
-        audioDeviceId = static_cast<UINT>(SendMessageW(
-            audioDeviceCombo, CB_GETITEMDATA, static_cast<WPARAM>(selection), 0));
-        selectedAudioDeviceName = selection >= 0 &&
-            static_cast<size_t>(selection) < audioDeviceNames.size()
-                ? audioDeviceNames[static_cast<size_t>(selection)]
-                : L"Selected output";
-        // Close the current waveOut handle before querying formats for the new device.
+        const auto nextDriver = static_cast<AudioDriver>(SendMessageW(
+            audioApiCombo, CB_GETITEMDATA, static_cast<WPARAM>(selection), 0));
+        if (nextDriver == currentAudioDriver)
+            return;
+        preferredAudioDeviceName = selectedAudioDeviceName;
+        releaseAllNotes();
+        stopAudio();
+        currentAudioDriver = nextDriver;
+        refreshAudioDevices();
+        renderer->prepare(currentAudioRate);
+        updateAudioInfo();
+        startAudio();
+    }
+
+    void changeAudioDevice() {
+        const LRESULT selection = SendMessageW(audioDeviceCombo, CB_GETCURSEL, 0, 0);
+        if (selection == CB_ERR || selection < 0 ||
+            static_cast<size_t>(selection) >= audioDevices.size())
+            return;
+        const auto& selected = audioDevices[static_cast<size_t>(selection)];
+        audioDeviceId = selected.waveOutDevice;
+        selectedPortAudioDevice = selected.portAudioDevice;
+        selectedAudioDeviceName = selected.name;
         stopAudio();
         refreshSampleRates();
+        refreshBufferSizes();
         restartAudio(currentAudioRate, currentAudioFrames);
     }
 
@@ -964,7 +1280,7 @@ private:
             return;
         const int frames = static_cast<int>(SendMessageW(
             bufferSizeCombo, CB_GETITEMDATA, static_cast<WPARAM>(selection), 0));
-        if (frames <= 0 || frames > kMaximumAudioFrames || frames == currentAudioFrames)
+        if (frames < 32 || frames > kMaximumAudioFrames || frames == currentAudioFrames)
             return;
         restartAudio(currentAudioRate, frames);
     }
@@ -981,8 +1297,89 @@ private:
             InvalidateRect(hwnd, nullptr, FALSE);
     }
 
+    static int portAudioCallback(const void*, void* outputBuffer,
+                                 unsigned long frameCount,
+                                 const PaStreamCallbackTimeInfo*,
+                                 PaStreamCallbackFlags, void* userData) {
+        auto* self = static_cast<App*>(userData);
+        if (self == nullptr || outputBuffer == nullptr)
+            return paContinue;
+        auto* output = static_cast<short*>(outputBuffer);
+        if (!self->audioRunning.load(std::memory_order_acquire)) {
+            ZeroMemory(output, static_cast<SIZE_T>(frameCount) * 2u * sizeof(short));
+            return paContinue;
+        }
+        if (frameCount > static_cast<unsigned long>(0x7fffffff)) {
+            ZeroMemory(output, static_cast<SIZE_T>(frameCount) * 2u * sizeof(short));
+            return paAbort;
+        }
+        self->renderer->renderPcm16(output, static_cast<int>(frameCount));
+        return paContinue;
+    }
+
+    void startPortAudio() {
+        if (!portAudioInitialized || selectedPortAudioDevice == paNoDevice) {
+            audioError.store(MMSYSERR_BADDEVICEID);
+            setStatus(L"No available output device for the selected audio driver");
+            return;
+        }
+        const PaDeviceInfo* deviceInfo = Pa_GetDeviceInfo(selectedPortAudioDevice);
+        if (deviceInfo == nullptr || deviceInfo->maxOutputChannels < 2) {
+            audioError.store(MMSYSERR_BADDEVICEID);
+            setStatus(L"The selected audio device is no longer available");
+            return;
+        }
+
+        PaStreamParameters output {};
+        output.device = selectedPortAudioDevice;
+        output.channelCount = 2;
+        output.sampleFormat = paInt16;
+        output.suggestedLatency = deviceInfo->defaultLowOutputLatency;
+#if defined(PA_USE_WASAPI)
+        if (currentAudioDriver == AudioDriver::WasapiShared ||
+            currentAudioDriver == AudioDriver::WasapiExclusive) {
+            activeWasapiStreamInfo = makeWasapiStreamInfo();
+            output.hostApiSpecificStreamInfo = &activeWasapiStreamInfo;
+        }
+#endif
+        PaError result = Pa_OpenStream(&paStream, nullptr, &output,
+                                       static_cast<double>(currentAudioRate),
+                                       static_cast<unsigned long>(currentAudioFrames),
+                                       paNoFlag, portAudioCallback, this);
+        if (result != paNoError) {
+            paStream = nullptr;
+            audioError.store(static_cast<MMRESULT>(result));
+            setStatus(wideFromUtf8(Pa_GetErrorText(result)).c_str());
+            return;
+        }
+
+        audioRunning.store(true, std::memory_order_release);
+        result = Pa_StartStream(paStream);
+        if (result != paNoError) {
+            audioRunning.store(false, std::memory_order_release);
+            Pa_CloseStream(paStream);
+            paStream = nullptr;
+            audioError.store(static_cast<MMRESULT>(result));
+            setStatus(wideFromUtf8(Pa_GetErrorText(result)).c_str());
+            return;
+        }
+
+        audioError.store(MMSYSERR_NOERROR);
+        wchar_t status[256] {};
+        swprintf_s(status, L"Audio ready | %ls | %ls | %d Hz",
+                   audioDriverLabel(), selectedAudioDeviceName.c_str(), currentAudioRate);
+        setStatus(status);
+        updateAudioInfo();
+        preferredAudioDeviceName = selectedAudioDeviceName;
+        saveAudioSettings();
+    }
+
     void startAudio() {
         audioError.store(MMSYSERR_NOERROR);
+        if (currentAudioDriver != AudioDriver::WinMM) {
+            startPortAudio();
+            return;
+        }
         if (audioBufferEvent == nullptr) {
             audioError.store(MMSYSERR_NOMEM);
             setStatus(L"Could not initialize audio event");
@@ -1048,7 +1445,7 @@ private:
         }
 
         wchar_t status[256] {};
-        swprintf_s(status, L"Audio ready  |  %ls  |  %d Hz",
+        swprintf_s(status, L"Audio ready | %ls | %d Hz",
                    selectedAudioDeviceName.c_str(), currentAudioRate);
         setStatus(status);
         updateAudioInfo();
@@ -1117,6 +1514,15 @@ private:
         if (audioWorker.joinable())
             audioWorker.join();
 
+        if (paStream != nullptr) {
+            if (Pa_IsStreamActive(paStream) == 1)
+                Pa_StopStream(paStream);
+            else
+                Pa_AbortStream(paStream);
+            Pa_CloseStream(paStream);
+            paStream = nullptr;
+        }
+
         if (waveOut != nullptr) {
             waveOutReset(waveOut);
             for (int i = 0; i < preparedBufferCount; ++i) {
@@ -1128,7 +1534,6 @@ private:
             waveOutClose(waveOut);
             waveOut = nullptr;
         }
-
     }
 
     void drawPanel(HDC dc, const RECT& rect, COLORREF fillColor,
@@ -1172,8 +1577,9 @@ private:
 
     bool drawOwnerItem(const DRAWITEMSTRUCT& item) {
         if (item.CtlType == ODT_COMBOBOX) {
-            if (item.CtlID == 2101 || item.CtlID == kAudioDeviceComboId ||
-                item.CtlID == kSampleRateComboId || item.CtlID == kBufferSizeComboId) {
+            if (item.CtlID == 2101 || item.CtlID == kAudioApiComboId ||
+                item.CtlID == kAudioDeviceComboId || item.CtlID == kSampleRateComboId ||
+                item.CtlID == kBufferSizeComboId) {
                 drawComboItem(item);
                 return true;
             }
@@ -1615,6 +2021,7 @@ private:
     HWND hwnd = nullptr;
     HWND midiCombo = nullptr;
     HWND statusLabel = nullptr;
+    HWND audioApiCombo = nullptr;
     HWND audioDeviceCombo = nullptr;
     HWND refreshAudioButton = nullptr;
     HWND sampleRateCombo = nullptr;
@@ -1625,14 +2032,21 @@ private:
     HWND softCheck = nullptr;
     HMIDIIN midiInput = nullptr;
     HWAVEOUT waveOut = nullptr;
+    PaStream* paStream = nullptr;
     std::array<AudioBuffer, kAudioBufferCount> audioBuffers {};
-    std::vector<std::wstring> audioDeviceNames;
+    std::vector<AudioOutputDevice> audioDevices;
     std::wstring selectedAudioDeviceName {L"Windows default output"};
     std::wstring preferredAudioDeviceName {L"Windows default output"};
     std::wstring settingsFilePath;
     UINT audioDeviceId = WAVE_MAPPER;
+    PaDeviceIndex selectedPortAudioDevice = paNoDevice;
+    AudioDriver currentAudioDriver = AudioDriver::WinMM;
     int currentAudioRate = kDefaultAudioRate;
     int currentAudioFrames = kDefaultAudioFrames;
+    bool portAudioInitialized = false;
+#if defined(PA_USE_WASAPI)
+    PaWasapiStreamInfo activeWasapiStreamInfo {};
+#endif
     HANDLE audioBufferEvent = nullptr;
     std::thread audioWorker;
     std::array<Slider, 5> sliderData {};
