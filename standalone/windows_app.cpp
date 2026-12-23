@@ -787,7 +787,7 @@ private:
         // Close the current waveOut handle before querying formats for the new device.
         stopAudio();
         refreshSampleRates();
-        restartAudio();
+        restartAudio(currentAudioRate, currentAudioFrames);
     }
 
     void changeSampleRate() {
@@ -798,8 +798,7 @@ private:
             sampleRateCombo, CB_GETITEMDATA, static_cast<WPARAM>(selection), 0));
         if (rate <= 0 || rate == currentAudioRate)
             return;
-        currentAudioRate = rate;
-        restartAudio();
+        restartAudio(rate, currentAudioFrames);
     }
 
     void changeBufferSize() {
@@ -810,13 +809,14 @@ private:
             bufferSizeCombo, CB_GETITEMDATA, static_cast<WPARAM>(selection), 0));
         if (frames <= 0 || frames > kMaximumAudioFrames || frames == currentAudioFrames)
             return;
-        currentAudioFrames = frames;
-        restartAudio();
+        restartAudio(currentAudioRate, frames);
     }
 
-    void restartAudio() {
+    void restartAudio(int newSampleRate, int newBlockFrames) {
         releaseAllNotes();
         stopAudio();
+        currentAudioRate = newSampleRate;
+        currentAudioFrames = newBlockFrames;
         renderer->prepare(currentAudioRate);
         updateAudioInfo();
         startAudio();
