@@ -290,7 +290,7 @@ enum class AudioDriver : int {
 };
 
 struct AudioOutputDevice {
-    UINT waveOutDevice = WAVE_MAPPER;
+    UINT winmmDeviceId = WAVE_MAPPER;
     PaDeviceIndex portAudioDevice = paNoDevice;
     std::wstring name;
 };
@@ -986,7 +986,7 @@ private:
 
         const auto addWinMmDevice = [this](UINT id, const std::wstring& name) {
             AudioOutputDevice device {};
-            device.waveOutDevice = id;
+            device.winmmDeviceId = id;
             device.portAudioDevice = paNoDevice;
             device.name = name;
             const LRESULT item = SendMessageW(audioDeviceCombo, CB_ADDSTRING, 0,
@@ -1074,7 +1074,7 @@ private:
         }
         SendMessageW(audioDeviceCombo, CB_SETCURSEL, static_cast<WPARAM>(selectedItem), 0);
         const auto& selected = audioDevices[static_cast<size_t>(selectedItem)];
-        audioDeviceId = selected.waveOutDevice;
+        audioDeviceId = selected.winmmDeviceId;
         selectedPortAudioDevice = selected.portAudioDevice;
         selectedAudioDeviceName = selected.name;
         preferredAudioDeviceName = selectedAudioDeviceName;
@@ -1256,7 +1256,7 @@ private:
             static_cast<size_t>(selection) >= audioDevices.size())
             return;
         const auto& selected = audioDevices[static_cast<size_t>(selection)];
-        audioDeviceId = selected.waveOutDevice;
+        audioDeviceId = selected.winmmDeviceId;
         selectedPortAudioDevice = selected.portAudioDevice;
         selectedAudioDeviceName = selected.name;
         stopAudio();
@@ -1974,6 +1974,37 @@ private:
     }
 
 public:
+    static int runAudioBackendSelfTest() {
+        const PaError initResult = Pa_Initialize();
+        if (initResult != paNoError)
+            return 10;
+
+        bool hasWasapi = false;
+        bool hasMme = false;
+#if defined(PA_USE_ASIO)
+        bool hasAsio = false;
+#endif
+        const int hostApiCount = Pa_GetHostApiCount();
+        for (PaHostApiIndex index = 0; index < hostApiCount; ++index) {
+            const PaHostApiInfo* info = Pa_GetHostApiInfo(index);
+            if (info == nullptr)
+                continue;
+            hasWasapi = hasWasapi || info->type == paWASAPI;
+            hasMme = hasMme || info->type == paMME;
+#if defined(PA_USE_ASIO)
+            hasAsio = hasAsio || info->type == paASIO;
+#endif
+        }
+        Pa_Terminate();
+        if (!hasWasapi || !hasMme)
+            return 11;
+#if defined(PA_USE_ASIO)
+        if (!hasAsio)
+            return 12;
+#endif
+        return 0;
+    }
+
     static bool runSelfTest() {
         const std::array<int, 3> sampleRates = {44100, 48000, 96000};
         for (const int sampleRate : sampleRates) {
@@ -2063,6 +2094,8 @@ private:
 } // namespace
 
 int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int showCommand) {
+    if (wcsstr(GetCommandLineW(), L"--audio-backend-self-test") != nullptr)
+        return App::runAudioBackendSelfTest();
     if (wcsstr(GetCommandLineW(), L"--self-test") != nullptr)
         return App::runSelfTest() ? 0 : 3;
 
