@@ -13,9 +13,9 @@ CLAP is not part of this project.
 
 ## Standalone Windows app
 
-The standalone app runs without a DAW. It includes an on-screen 88-key keyboard, computer-keyboard playing, Windows MIDI input selection, a 0–100% sustain-depth slider for half-pedal, a soft-pedal toggle, and Brightness, Warmth, String Resonance, Room, and Output controls. Audio is sent to the Windows default output device using waveOut at 48 kHz stereo. Runtime sound generation is strictly sample-free: no PCM sample playback, no wavetable oscillator, and no waveform bank.
+The standalone app runs without a DAW. It includes an on-screen 88-key keyboard, computer-keyboard playing, Windows MIDI input selection, a 0–100% sustain-depth slider for half-pedal, a soft-pedal toggle, and Brightness, Warmth, String Resonance, Room, and Output controls. Its Audio section lets you choose the Windows waveOut output device, a device-supported 44.1/48/96 kHz PCM rate, and the application render-block size (128–2048 samples). The block-duration readout is the app's render block, not a measurement of hardware or round-trip latency. Runtime sound generation is strictly sample-free: no PCM sample playback, no wavetable oscillator, and no waveform bank.
 
-Download the `fmvst-piano-standalone-windows` artifact from GitHub Actions, extract it, and launch `Fmvst Piano.exe`. No separate VST host is required. Choose the Windows default audio device before launching.
+Download the `fmvst-piano-standalone-windows` artifact from GitHub Actions, extract it, and launch `Fmvst Piano.exe`. No separate VST host is required.
 
 The standalone currently targets Windows x64. The CI runs its headless renderer self-test before packaging.
 
