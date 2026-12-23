@@ -408,7 +408,7 @@ private:
 
             case WM_GETMINMAXINFO: {
                 auto* info = reinterpret_cast<MINMAXINFO*>(lParam);
-                info->ptMinTrackSize.x = 1080;
+                info->ptMinTrackSize.x = 1160;
                 info->ptMinTrackSize.y = 760;
                 return 0;
             }
@@ -599,7 +599,9 @@ private:
         stopMidi();
         const LRESULT selection = SendMessageW(midiCombo, CB_GETCURSEL, 0, 0);
         if (selection <= 0) {
-            setStatus(L"Audio ready  |  Use the on-screen or computer keyboard");
+            setStatus(audioError.load() == MMSYSERR_NOERROR
+                ? L"Audio ready  |  Use the on-screen or computer keyboard"
+                : L"Audio output unavailable  |  Use the on-screen or computer keyboard");
             return;
         }
 
@@ -620,7 +622,9 @@ private:
             setStatus(L"Could not start the selected MIDI input");
             return;
         }
-        setStatus(L"Audio ready  |  MIDI input connected");
+        setStatus(audioError.load() == MMSYSERR_NOERROR
+            ? L"Audio ready  |  MIDI input connected"
+            : L"Audio output unavailable  |  MIDI input connected");
     }
 
     void stopMidi() {
@@ -671,7 +675,6 @@ private:
 
     void refreshAudioDevices() {
         SendMessageW(audioDeviceCombo, CB_RESETCONTENT, 0, 0);
-        audioDeviceIds.clear();
         audioDeviceNames.clear();
 
         const auto addDevice = [this](UINT id, const std::wstring& name) {
@@ -681,7 +684,6 @@ private:
                 return;
             SendMessageW(audioDeviceCombo, CB_SETITEMDATA,
                          static_cast<WPARAM>(item), static_cast<LPARAM>(id));
-            audioDeviceIds.push_back(id);
             audioDeviceNames.push_back(name);
         };
 
@@ -1195,7 +1197,6 @@ private:
     HMIDIIN midiInput = nullptr;
     HWAVEOUT waveOut = nullptr;
     std::array<AudioBuffer, kAudioBufferCount> audioBuffers {};
-    std::vector<UINT> audioDeviceIds;
     std::vector<std::wstring> audioDeviceNames;
     std::wstring selectedAudioDeviceName {L"Windows default output"};
     UINT audioDeviceId = WAVE_MAPPER;
