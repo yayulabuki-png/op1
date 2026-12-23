@@ -535,8 +535,19 @@ private:
                     audioRunning.store(false, std::memory_order_release);
                     audioError.store(MMSYSERR_NODRIVER, std::memory_order_release);
                 }
-                if (audioError.load() != MMSYSERR_NOERROR)
+                if (audioError.load() != MMSYSERR_NOERROR) {
                     setStatus(L"Audio output stopped. Refresh devices or choose another output.");
+                } else if (currentAudioDriver != AudioDriver::WinMM) {
+                    const unsigned long underflows =
+                        audioUnderflowCount.load(std::memory_order_relaxed);
+                    if (underflows != reportedAudioUnderflows) {
+                        reportedAudioUnderflows = underflows;
+                        wchar_t message[192] {};
+                        swprintf_s(message, L"Audio active | %ls | %lu output underruns",
+                                   audioDriverLabel(), underflows);
+                        setStatus(message);
+                    }
+                }
                 return 0;
 
             case WM_GETMINMAXINFO: {
@@ -1415,10 +1426,12 @@ private:
     static int portAudioCallback(const void*, void* outputBuffer,
                                  unsigned long frameCount,
                                  const PaStreamCallbackTimeInfo*,
-                                 PaStreamCallbackFlags, void* userData) {
+                                 PaStreamCallbackFlags callbackFlags, void* userData) {
         auto* self = static_cast<App*>(userData);
         if (self == nullptr || outputBuffer == nullptr)
             return paContinue;
+        if ((callbackFlags & paOutputUnderflow) != 0)
+            self->audioUnderflowCount.fetch_add(1, std::memory_order_relaxed);
         auto* output = static_cast<short*>(outputBuffer);
         if (!self->audioRunning.load(std::memory_order_acquire)) {
             ZeroMemory(output, static_cast<SIZE_T>(frameCount) * 2u * sizeof(short));
@@ -1445,6 +1458,8 @@ private:
             return;
         }
 
+        audioUnderflowCount.store(0, std::memory_order_relaxed);
+        reportedAudioUnderflows = 0;
         PaStreamParameters output {};
         output.device = selectedPortAudioDevice;
         output.channelCount = 2;
@@ -2220,6 +2235,8 @@ private:
     std::array<bool, 128> computerHeldNotes {};
     std::atomic<bool> audioRunning {false};
     std::atomic<MMRESULT> audioError {MMSYSERR_NOERROR};
+    std::atomic<unsigned long> audioUnderflowCount {0};
+    unsigned long reportedAudioUnderflows = 0;
     int preparedBufferCount = 0;
     int mouseHeldNote = -1;
 };
