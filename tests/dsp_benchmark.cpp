@@ -152,6 +152,89 @@ double runPartialCurveLookupBenchmark(bool sharedSegment) {
     return std::chrono::duration<double, std::milli>(stop - start).count();
 }
 
+
+double runNoteStartCurveLookupBenchmark(bool sharedSegment) {
+    constexpr int partials = fmvst::PianoModel::partials();
+    constexpr int points = fmvst::PianoModel::partialPoints();
+    constexpr int blocks = 12000;
+    constexpr float fundamental = 440.f;
+    constexpr float maxFrequency = 19000.f;
+    const auto note = fmvst::PianoModel::lookup(60, 96);
+    float ratios[partials];
+    float stereo[partials];
+    float calibrationAmplitude[partials];
+    float calibrationStereo[partials];
+    bool hasAmplitude[partials] {};
+    for (int h = 0; h < partials; ++h) {
+        for (int point = 0; point < points; ++point)
+            hasAmplitude[h] = hasAmplitude[h] ||
+                note.partial[h].amplitude[point] >= 1e-5f;
+    }
+
+    double checksum = 0.0;
+    const float first = fmvst::pianodata::kPartialTimes[0];
+    const float last = fmvst::pianodata::kPartialTimes[points - 1];
+    const auto start = std::chrono::steady_clock::now();
+    for (int block = 0; block < blocks; ++block) {
+        const float phase = float(block % 4096) / 4095.f;
+        const float seconds = first + (last - first) * phase;
+        if (sharedSegment) {
+            fmvst::PianoModel::partialRatioAndStereo(
+                note, seconds, ratios, stereo);
+            fmvst::PianoModel::partialAmplitudeAndStereo(
+                note, seconds, calibrationAmplitude, calibrationStereo);
+        }
+
+        for (int h = 0; h < partials; ++h) {
+            const float amplitude = sharedSegment
+                ? calibrationAmplitude[h]
+                : fmvst::PianoModel::partialAmplitude(note, h, seconds);
+            const float widthStereo = sharedSegment
+                ? calibrationStereo[h]
+                : fmvst::PianoModel::partialStereo(note, h, seconds);
+            checksum += double(amplitude) * 0.2 + double(widthStereo) * 0.15;
+            const float damperRatio = sharedSegment
+                ? ratios[h]
+                : fmvst::PianoModel::partialRatio(note, h, seconds);
+            const float damperFrequency =
+                float(h + 1) * fundamental * damperRatio;
+            checksum += double(damperFrequency) * 1e-5;
+            if (!hasAmplitude[h])
+                continue;
+
+            const float oscillatorRatio = sharedSegment
+                ? ratios[h]
+                : fmvst::PianoModel::partialRatio(note, h, seconds);
+            const float frequency =
+                float(h + 1) * fundamental * oscillatorRatio;
+            if (frequency >= maxFrequency)
+                continue;
+
+            const float primaryStereo = sharedSegment
+                ? stereo[h]
+                : fmvst::PianoModel::partialStereo(note, h, seconds);
+            checksum += double(primaryStereo) * 0.25;
+
+            float splitCents = std::clamp(note.partial[h].beatCents, -12.f, 12.f);
+            float splitSign = splitCents < 0.f ? -1.f : 1.f;
+            if (std::fabs(splitCents) < 0.05f)
+                splitSign = (h & 1) ? 1.f : -1.f;
+            const double companionHz =
+                frequency * std::exp2(double(splitCents) / 1200.0);
+            if (note.partial[h].unisonLevel > 0.015f &&
+                companionHz < maxFrequency) {
+                const float companionStereo = sharedSegment
+                    ? stereo[h]
+                    : fmvst::PianoModel::partialStereo(note, h, seconds);
+                checksum += double(companionStereo) * 0.125;
+            }
+        }
+    }
+    const auto stop = std::chrono::steady_clock::now();
+    checksumSink += checksum;
+    return std::chrono::duration<double, std::milli>(stop - start).count();
+}
+
 }
 
 int main() {
@@ -249,6 +332,11 @@ int main() {
     const double sharedCurveMs = runPartialCurveLookupBenchmark(true);
     const double curveSpeedup = sharedCurveMs > 0.0
         ? independentCurveMs / sharedCurveMs : 0.0;
+
+    const double independentNoteStartMs = runNoteStartCurveLookupBenchmark(false);
+    const double sharedNoteStartMs = runNoteStartCurveLookupBenchmark(true);
+    const double noteStartSpeedup = sharedNoteStartMs > 0.0
+        ? independentNoteStartMs / sharedNoteStartMs : 0.0;
     std::printf(
         "Partial ratio/stereo curve lookup microbenchmark (128 partials, 12000 blocks)\n"
         "  independent search: %.3f ms\n"
@@ -256,8 +344,16 @@ int main() {
         "  speedup: %.3fx\n",
         independentCurveMs, sharedCurveMs, curveSpeedup);
 
+    std::printf(
+        "Note-start partial curve lookup microbenchmark (128 partials, 12000 blocks)\n"
+        "  independent lookups: %.3f ms\n"
+        "  shared segment:      %.3f ms\n"
+        "  speedup: %.3fx\n",
+        independentNoteStartMs, sharedNoteStartMs, noteStartSpeedup);
+
     return std::isfinite(scalarMs) && std::isfinite(selectedMs) &&
            std::isfinite(scalarEnvelopeMs) && std::isfinite(selectedEnvelopeMs) &&
            std::isfinite(uncachedFrequencyMs) && std::isfinite(cachedFrequencyMs) &&
-           std::isfinite(independentCurveMs) && std::isfinite(sharedCurveMs) ? 0 : 1;
+           std::isfinite(independentCurveMs) && std::isfinite(sharedCurveMs) &&
+           std::isfinite(independentNoteStartMs) && std::isfinite(sharedNoteStartMs) ? 0 : 1;
 }
