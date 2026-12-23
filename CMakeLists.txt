@@ -10,6 +10,7 @@ option(FMVST_ENABLE_ASIO "Build standalone with the Steinberg ASIO host API (req
 if(WIN32 AND FMVST_BUILD_STANDALONE)
   enable_language(C)
   include(FetchContent)
+  find_package(Git REQUIRED)
   set(PA_BUILD_SHARED_LIBS OFF CACHE BOOL "" FORCE)
   set(PA_BUILD_TESTS OFF CACHE BOOL "" FORCE)
   set(PA_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
@@ -24,6 +25,8 @@ if(WIN32 AND FMVST_BUILD_STANDALONE)
     GIT_REPOSITORY https://github.com/PortAudio/portaudio.git
     GIT_TAG 628552cae0e9fefc3d035cc86ad93fa7574928cf
     GIT_SHALLOW FALSE
+    PATCH_COMMAND ${GIT_EXECUTABLE} apply --whitespace=nowarn
+      "${CMAKE_CURRENT_SOURCE_DIR}/cmake/patches/portaudio-wasapi-audioclient3.patch"
   )
   FetchContent_MakeAvailable(portaudio)
   if(MSVC)

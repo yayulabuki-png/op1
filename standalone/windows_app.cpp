@@ -1079,6 +1079,8 @@ private:
         // Request MMCSS Pro Audio scheduling for both WASAPI modes. PortAudio
         // only applies threadPriority when the corresponding flag is present.
         info.flags = paWinWasapiThreadPriority;
+        if (driver == AudioDriver::WasapiShared)
+            info.flags |= paWinWasapiUseAudioClient3;
         if (driver == AudioDriver::WasapiExclusive) {
             info.flags |= paWinWasapiExclusive | paWinWasapiExplicitSampleFormat;
         } else {
