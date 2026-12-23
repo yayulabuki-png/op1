@@ -2476,6 +2476,20 @@ public:
             wasapiSuggestedLatency(AudioDriver::WinMM, kDefaultWasapiRate,
                                    kDefaultWasapiFrames, 0.010) != 0.010)
             return false;
+#if defined(PA_USE_WASAPI)
+        const PaWasapiStreamInfo sharedWasapiInfo =
+            makeWasapiStreamInfo(AudioDriver::WasapiShared);
+        const PaWasapiStreamInfo exclusiveWasapiInfo =
+            makeWasapiStreamInfo(AudioDriver::WasapiExclusive);
+        if ((sharedWasapiInfo.flags & paWinWasapiUseAudioClient3) == 0 ||
+            (sharedWasapiInfo.flags & paWinWasapiAutoConvert) == 0 ||
+            (sharedWasapiInfo.flags & paWinWasapiThreadPriority) == 0 ||
+            sharedWasapiInfo.threadPriority != eThreadPriorityProAudio ||
+            (exclusiveWasapiInfo.flags & paWinWasapiUseAudioClient3) != 0 ||
+            (exclusiveWasapiInfo.flags & paWinWasapiExclusive) == 0 ||
+            exclusiveWasapiInfo.threadPriority != eThreadPriorityProAudio)
+            return false;
+#endif
 
         // Overflow recovery must discard ambiguous queued note events. This
         // specifically guards against a lost Note Off leaving voices held.
