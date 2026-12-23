@@ -293,6 +293,7 @@ class App {
 public:
     App() : renderer(std::make_unique<PianoRenderer>(commands)) {
         controlBackgroundBrush = CreateSolidBrush(RGB(31, 38, 49));
+        audioBufferEvent = CreateEventW(nullptr, FALSE, FALSE, nullptr);
         sliderData = {{
             {2001, kBrightness, L"Brightness", nullptr, nullptr, 50},
             {2002, kWarmth, L"Warmth", nullptr, nullptr, 65},
@@ -305,6 +306,10 @@ public:
     ~App() {
         stopMidi();
         stopAudio();
+        if (audioBufferEvent != nullptr) {
+            CloseHandle(audioBufferEvent);
+            audioBufferEvent = nullptr;
+        }
         if (controlBackgroundBrush != nullptr)
             DeleteObject(controlBackgroundBrush);
     }
@@ -419,7 +424,7 @@ private:
 
             case WM_TIMER:
                 if (audioError.load() != MMSYSERR_NOERROR)
-                    setStatus(L"Audio output stopped. Close and reopen the app.");
+                    setStatus(L"Audio output stopped. Choose a different output or sample rate above.");
                 return 0;
 
             case WM_GETMINMAXINFO: {
@@ -905,6 +910,13 @@ private:
 
     void startAudio() {
         audioError.store(MMSYSERR_NOERROR);
+        if (audioBufferEvent == nullptr) {
+            audioError.store(MMSYSERR_NOMEM);
+            setStatus(L"Could not initialize audio event");
+            return;
+        }
+        ResetEvent(audioBufferEvent);
+
         WAVEFORMATEX format {};
         format.wFormatTag = WAVE_FORMAT_PCM;
         format.nChannels = 2;
@@ -921,14 +933,6 @@ private:
             waveOut = nullptr;
             audioError.store(openResult);
             setStatus(L"Could not open Windows audio output");
-            return;
-        }
-
-        audioBufferEvent = CreateEventW(nullptr, FALSE, FALSE, nullptr);
-        if (audioBufferEvent == nullptr) {
-            audioError.store(MMSYSERR_NOMEM);
-            stopAudio();
-            setStatus(L"Could not create the audio buffer event");
             return;
         }
 
@@ -1052,10 +1056,6 @@ private:
             waveOut = nullptr;
         }
 
-        if (audioBufferEvent != nullptr) {
-            CloseHandle(audioBufferEvent);
-            audioBufferEvent = nullptr;
-        }
     }
 
     void paint() {
