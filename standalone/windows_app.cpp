@@ -518,21 +518,21 @@ private:
 
         makeLabel(L"MIDI INPUT", 24, 22, 94, 30, 2100);
         midiCombo = makeChild(0, WC_COMBOBOXW, L"",
-            comboStyle, 124, 20, 320, 32, 2101);
+            comboStyle, 124, 20, 320, 220, 2101);
         statusLabel = makeChild(0, L"STATIC", L"Starting audio output...",
             SS_LEFT | SS_CENTERIMAGE, 470, 20, 630, 32, 2102);
 
         makeLabel(L"OUTPUT DEVICE", 24, 62, 94, 30, 2106);
         audioDeviceCombo = makeChild(0, WC_COMBOBOXW, L"",
-            comboStyle, 124, 60, 260, 32, kAudioDeviceComboId);
+            comboStyle, 124, 60, 260, 220, kAudioDeviceComboId);
         refreshAudioButton = makeChild(0, L"BUTTON", L"REFRESH",
             BS_OWNERDRAW | WS_TABSTOP, 390, 60, 70, 32, kRefreshAudioButtonId);
         makeLabel(L"SAMPLE RATE", 474, 62, 80, 30, 2107);
         sampleRateCombo = makeChild(0, WC_COMBOBOXW, L"",
-            comboStyle, 558, 60, 104, 32, kSampleRateComboId);
+            comboStyle, 558, 60, 104, 180, kSampleRateComboId);
         makeLabel(L"BUFFER", 674, 62, 78, 30, 2108);
         bufferSizeCombo = makeChild(0, WC_COMBOBOXW, L"",
-            comboStyle, 752, 60, 112, 32, kBufferSizeComboId);
+            comboStyle, 752, 60, 112, 180, kBufferSizeComboId);
         audioInfoLabel = makeChild(0, L"STATIC", L"",
             SS_LEFT | SS_CENTERIMAGE, 880, 60, 220, 32, 2109);
         if (audioInfoLabel != nullptr && sectionFont != nullptr)
