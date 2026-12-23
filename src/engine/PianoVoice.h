@@ -628,15 +628,17 @@ private:
     void compact() {
         const float seconds = float(double(t) / sr);
         const float common = PianoModel::envelope(measured, seconds);
-        // Multiple unison oscillators can share a harmonic; batch the curve
-        // lookup for all active oscillator indices with a single segment search.
-        float partialAmplitudes[kOsc];
+        // Resolve only active harmonics, deduplicating primary/companion
+        // unison oscillator pairs while retaining a harmonic-indexed result.
+        float partialAmplitudes[PianoModel::partials()];
         PianoModel::partialAmplitudeBank(
             measured, seconds, partialIndex.data(), count, partialAmplitudes);
         int write = 0;
         for (int i = 0; i < count; ++i) {
-            const float amplitude =
-                partialAmplitudes[i] * common * masterGain * baseGain[i];
+            const int h = partialIndex[i];
+            const float amplitude = (h >= 0 && h < PianoModel::partials())
+                ? partialAmplitudes[h] * common * masterGain * baseGain[i]
+                : 0.f;
             if (amplitude < 2e-7f)
                 continue;
             if (write != i) {

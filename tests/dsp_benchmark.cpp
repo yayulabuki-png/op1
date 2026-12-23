@@ -89,7 +89,7 @@ double runCompactionCurveLookupBenchmark(bool sharedSegment) {
     const auto note = fmvst::PianoModel::lookup(60, 96);
     int partialIndices[oscillators];
     float baseGain[oscillators];
-    float amplitudes[oscillators];
+    float amplitudes[partials];
     for (int i = 0; i < oscillators; ++i) {
         partialIndices[i] = (i / 2) % partials;
         baseGain[i] = 0.35f + 0.001f * float(i % 31);
@@ -110,7 +110,7 @@ double runCompactionCurveLookupBenchmark(bool sharedSegment) {
         }
         for (int i = 0; i < oscillators; ++i) {
             const float partialAmplitude = sharedSegment
-                ? amplitudes[i]
+                ? amplitudes[partialIndices[i]]
                 : fmvst::PianoModel::partialAmplitude(
                     note, partialIndices[i], seconds);
             const float value = partialAmplitude * common *
