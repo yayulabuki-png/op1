@@ -57,6 +57,13 @@ public:
         return oscillatorFrequenciesFrozen;
     }
 
+    void setOscillatorBankTimeForTesting(float seconds) {
+        if (!std::isfinite(seconds) || seconds < 0.f)
+            return;
+        t = static_cast<long>(double(seconds) * sr);
+        updateOscillatorFrequencies(seconds);
+    }
+
     double oscillatorBankCoefficientChecksum() const {
         double checksum = 0.0;
         for (int i = 0; i < count; ++i) {
