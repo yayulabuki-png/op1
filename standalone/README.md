@@ -23,7 +23,7 @@ The instrument is a pure synthesis engine. It does not load or play WAV/PCM samp
 - The RATE list contains stereo 16-bit PCM rates (44.1, 48, or 96 kHz) that Windows reports as supported by the selected device through `WAVE_FORMAT_QUERY`.
 - BLOCK SIZE selects the standalone app's render block (128, 256, 512, 1024, or 2048 samples). The adjacent readout shows samples per block and its duration at the selected rate; the app queues three render blocks. This is not a hardware-buffer or round-trip-latency measurement.
 - Changing the output, rate, or block size safely stops and reopens the waveOut stream with the new format. The completion callback only signals a Win32 event; a dedicated worker requeues completed buffers outside the callback.
-- The selected output device name, sample rate, and block size are saved to `%APPDATA%\\Fmvst Piano\\settings.ini` and restored the next time the app starts. If the saved device is no longer available, the app falls back to Windows default output.
+- The selected output device name, sample rate, and block size are saved to `%APPDATA%\Fmvst Piano\settings.ini` and restored the next time the app starts. If the saved device is no longer available, the app falls back to Windows default output.
 
 The VST3 audio device and buffer are controlled by the host application; these selectors apply only to the standalone app.
 
