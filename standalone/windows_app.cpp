@@ -420,6 +420,7 @@ struct WasapiProbeMetrics {
     std::atomic<unsigned long> outputUnderflows {0};
     std::atomic<unsigned long> minimumFrames {std::numeric_limits<unsigned long>::max()};
     std::atomic<unsigned long> maximumFrames {0};
+    PianoRenderer* renderer = nullptr;
 };
 
 struct Slider {
@@ -2267,11 +2268,14 @@ public:
                                    PaStreamCallbackFlags callbackFlags,
                                    void* userData) {
         auto* metrics = static_cast<WasapiProbeMetrics*>(userData);
-        if (metrics == nullptr || outputBuffer == nullptr)
+        if (metrics == nullptr || metrics->renderer == nullptr ||
+            outputBuffer == nullptr ||
+            frameCount > static_cast<unsigned long>(0x7fffffff))
             return paAbort;
         if ((callbackFlags & paOutputUnderflow) != 0)
             metrics->outputUnderflows.fetch_add(1, std::memory_order_relaxed);
-        ZeroMemory(outputBuffer, static_cast<SIZE_T>(frameCount) * 2u * sizeof(short));
+        metrics->renderer->renderPcm16(
+            static_cast<short*>(outputBuffer), static_cast<int>(frameCount));
         metrics->callbackCount.fetch_add(1, std::memory_order_relaxed);
 
         unsigned long minimum = metrics->minimumFrames.load(std::memory_order_relaxed);
@@ -2330,7 +2334,20 @@ public:
                                      static_cast<double>(kDefaultWasapiRate)) != paFormatIsSupported)
                 continue;
 
+            // Exercise the real synth callback on the endpoint, not a silent
+            // padding callback. Eight simultaneous notes provide repeatable
+            // CPU load while the host reports callback size and underflows.
+            CommandQueue probeQueue;
+            auto probeRenderer = std::make_unique<PianoRenderer>(probeQueue);
+            probeRenderer->prepare(kDefaultWasapiRate);
+            constexpr std::array<int, 8> probeChord = {
+                48, 52, 55, 60, 64, 67, 72, 76
+            };
+            for (const int note : probeChord)
+                probeQueue.push({kNoteOn, 0, note, 92, 0.0f});
+
             WasapiProbeMetrics metrics;
+            metrics.renderer = probeRenderer.get();
             PaStream* stream = nullptr;
             PaError result = Pa_OpenStream(
                 &stream, nullptr, &output, static_cast<double>(kDefaultWasapiRate),

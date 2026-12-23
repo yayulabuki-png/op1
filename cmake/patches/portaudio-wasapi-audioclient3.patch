@@ -64,6 +64,7 @@ index 0000000..0000000 100644
 +
 +            if (SUCCEEDED(hr) && fundamentalPeriod > 0 &&
 +                minimumPeriod > 0 && maximumPeriod >= minimumPeriod &&
++                defaultPeriod >= minimumPeriod && defaultPeriod <= maximumPeriod &&
 +                userFramesPerBuffer >= minimumPeriod &&
 +                userFramesPerBuffer <= maximumPeriod &&
 +                (userFramesPerBuffer % fundamentalPeriod) == 0)
