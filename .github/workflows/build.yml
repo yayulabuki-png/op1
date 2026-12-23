@@ -93,6 +93,11 @@ jobs:
           New-Item -ItemType Directory -Path $packageRoot | Out-Null
           Copy-Item -LiteralPath $app.Path -Destination (Join-Path $packageRoot 'Fmvst Piano.exe')
           Copy-Item -LiteralPath 'standalone/README.md' -Destination $packageRoot
+          @"
+          Product: Fmvst Piano Standalone (Windows x64)
+          Source commit: $env:GITHUB_SHA
+          CI run: $env:GITHUB_SERVER_URL/$env:GITHUB_REPOSITORY/actions/runs/$env:GITHUB_RUN_ID
+          "@ | Set-Content -LiteralPath (Join-Path $packageRoot 'BUILD-INFO.txt') -Encoding ascii
           Compress-Archive -Path "$packageRoot/*" -DestinationPath 'Fmvst-Piano-Standalone-Windows-x64.zip' -Force
 
       - name: Upload standalone Windows app
@@ -165,6 +170,28 @@ jobs:
           Copy-Item -LiteralPath $bundle.FullName -Destination $packageRoot -Recurse
           Copy-Item -LiteralPath 'tools/install_vst3.ps1' -Destination $packageRoot
           Copy-Item -LiteralPath 'tools/uninstall_vst3.ps1' -Destination $packageRoot
+          @"
+          # Fmvst Piano VST3 — Windows x64
+
+          ## Install
+          1. Extract this ZIP.
+          2. Open PowerShell as Administrator in the extracted folder.
+          3. Run: `powershell -ExecutionPolicy Bypass -File .\install_vst3.ps1`
+          4. Restart or rescan VST3 plug-ins in your DAW.
+
+          The installer copies the plug-in to `%CommonProgramFiles%\VST3`.
+          To replace an existing installation, add `-Force`; the previous bundle is kept as a timestamped backup.
+
+          ## Uninstall
+          Run: `powershell -ExecutionPolicy Bypass -File .\uninstall_vst3.ps1`
+
+          Requires a Windows x64 VST3-compatible host.
+          "@ | Set-Content -LiteralPath (Join-Path $packageRoot 'INSTALL.md') -Encoding utf8
+          @"
+          Product: Fmvst Piano VST3 (Windows x64)
+          Source commit: $env:GITHUB_SHA
+          CI run: $env:GITHUB_SERVER_URL/$env:GITHUB_REPOSITORY/actions/runs/$env:GITHUB_RUN_ID
+          "@ | Set-Content -LiteralPath (Join-Path $packageRoot 'BUILD-INFO.txt') -Encoding ascii
           Compress-Archive -Path "$packageRoot/*" -DestinationPath 'Fmvst-Piano-Windows-x64-VST3.zip' -Force
 
       - name: Upload VST3 package
@@ -232,7 +259,9 @@ jobs:
           $requiredVst3Files = @(
             "$vst3Root/Contents/x86_64-win/Fmvst Piano.vst3",
             'release-assets/verify-vst3/install_vst3.ps1',
-            'release-assets/verify-vst3/uninstall_vst3.ps1'
+            'release-assets/verify-vst3/uninstall_vst3.ps1',
+            'release-assets/verify-vst3/INSTALL.md',
+            'release-assets/verify-vst3/BUILD-INFO.txt'
           )
           foreach ($path in $requiredVst3Files) {
             if (!(Test-Path -LiteralPath $path)) {
@@ -241,7 +270,8 @@ jobs:
           }
           foreach ($path in @(
             'release-assets/verify-standalone/Fmvst Piano.exe',
-            'release-assets/verify-standalone/README.md'
+            'release-assets/verify-standalone/README.md',
+            'release-assets/verify-standalone/BUILD-INFO.txt'
           )) {
             if (!(Test-Path -LiteralPath $path)) {
               throw "Standalone package is missing required content: $path"
