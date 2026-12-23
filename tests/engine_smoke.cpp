@@ -269,6 +269,22 @@ int main() {
         }
     }
 
+
+    // Sympathetic setup consumes pitch, stiffness, and decay from the same
+    // velocity-80 model. Confirm the single-lookup fields match the legacy
+    // scalar wrappers for every one of the 88 string notes.
+    for (int note = Sympathetic::kLowest;
+         note < Sympathetic::kLowest + Sympathetic::kStrings; ++note) {
+        const auto measured = PianoModel::lookup(note, 80);
+        check(PianoModel::pitchCents(note) == measured.cents,
+              "sympathetic pitch scalar matches shared measured note");
+        check(PianoModel::inharmonicity(note) == measured.inharmonicity,
+              "sympathetic stiffness scalar matches shared measured note");
+        const float expectedT60 = std::clamp(measured.decayT20 * 3.f, 0.45f, 7.f);
+        check(PianoModel::sympatheticT60(note) == expectedT60,
+              "sympathetic T60 matches shared measured note decay");
+    }
+
     PianoTone tone;
     PianoVoice voice;
     voice.prepare(48000.0);
