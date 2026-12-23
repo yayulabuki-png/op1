@@ -479,17 +479,17 @@ private:
 
         makeChild(0, L"STATIC", L"AUDIO OUTPUT", SS_LEFT, 24, 64, 94, 24, 2106);
         audioDeviceCombo = makeChild(0, WC_COMBOBOXW, L"",
-            CBS_DROPDOWNLIST | CBS_HASSTRINGS | WS_VSCROLL,
+            CBS_DROPDOWNLIST | CBS_HASSTRINGS | WS_VSCROLL | WS_TABSTOP,
             124, 58, 260, 220, kAudioDeviceComboId);
         refreshAudioButton = makeChild(0, L"BUTTON", L"REFRESH",
             BS_PUSHBUTTON | WS_TABSTOP, 390, 58, 70, 28, kRefreshAudioButtonId);
         makeChild(0, L"STATIC", L"RATE", SS_LEFT, 474, 64, 42, 24, 2107);
         sampleRateCombo = makeChild(0, WC_COMBOBOXW, L"",
-            CBS_DROPDOWNLIST | CBS_HASSTRINGS | WS_VSCROLL,
+            CBS_DROPDOWNLIST | CBS_HASSTRINGS | WS_VSCROLL | WS_TABSTOP,
             518, 58, 102, 180, kSampleRateComboId);
         makeChild(0, L"STATIC", L"BLOCK SIZE", SS_LEFT, 633, 64, 80, 24, 2108);
         bufferSizeCombo = makeChild(0, WC_COMBOBOXW, L"",
-            CBS_DROPDOWNLIST | CBS_HASSTRINGS | WS_VSCROLL,
+            CBS_DROPDOWNLIST | CBS_HASSTRINGS | WS_VSCROLL | WS_TABSTOP,
             716, 58, 108, 180, kBufferSizeComboId);
         audioInfoLabel = makeChild(0, L"STATIC", L"",
             SS_LEFT, 840, 64, 260, 24, 2109);
@@ -701,17 +701,14 @@ private:
     }
 
     void loadAudioSettings() {
-        const DWORD required = GetEnvironmentVariableW(L"APPDATA", nullptr, 0);
-        if (required > 1) {
-            std::vector<wchar_t> appData(static_cast<size_t>(required), L'\0');
-            const DWORD written = GetEnvironmentVariableW(
-                L"APPDATA", appData.data(), required);
-            if (written > 0 && written < required) {
-                std::wstring folder(appData.data(), written);
-                folder += L"\\Fmvst Piano";
-                CreateDirectoryW(folder.c_str(), nullptr);
-                settingsFilePath = folder + L"\\settings.ini";
-            }
+        wchar_t appData[MAX_PATH] {};
+        const DWORD written = GetEnvironmentVariableW(
+            L"APPDATA", appData, static_cast<DWORD>(std::size(appData)));
+        if (written > 0 && written < std::size(appData)) {
+            std::wstring folder(appData, written);
+            folder += L"\\Fmvst Piano";
+            CreateDirectoryW(folder.c_str(), nullptr);
+            settingsFilePath = folder + L"\\settings.ini";
         }
         if (settingsFilePath.empty())
             settingsFilePath = L".\\FmvstPiano.ini";
