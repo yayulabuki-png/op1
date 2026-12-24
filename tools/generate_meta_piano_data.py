@@ -429,7 +429,7 @@ def analyze_wav(name: str, payload: bytes, strict_format: bool = True):
     b_values = []
     for h in range(2, min(16, PARTIAL_COUNT) + 1):
         target = h * f0
-        bootstrap_tolerance = max(4.0, min(target * 0.20, f0 * 0.42))
+        bootstrap_tolerance = max(4.0, min(target * 0.24, f0 * 0.48))
         picked = peak_in_band(freqs, amp, target, bootstrap_tolerance)
         if picked is None or picked[1] < sample_rms * 0.00015:
             continue
@@ -443,11 +443,11 @@ def analyze_wav(name: str, payload: bytes, strict_format: bool = True):
         denominator = h * h - ratio2
         candidate = ((ratio2 - 1.0) / denominator
                      if abs(denominator) > 1e-9 else -1.0)
-        if 0.0 <= candidate <= 0.03:
+        if 0.0 <= candidate <= 0.25:
             b_values.append(candidate)
     inharmonicity = float(np.clip(
         statistics.median(b_values) if b_values else 0.0002,
-        1e-7, 0.03,
+        1e-7, 0.25,
     ))
 
     def predicted_partial_hz(harmonic: int) -> float:
