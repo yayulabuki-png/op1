@@ -100,3 +100,19 @@ must be rendered or downmixed to a documented mono/stereo source before
 measurement. A source file's high bit depth alone cannot recover information
 that was not captured; the worker reports clipping, channel, and fit warnings
 so questionable source material is not presented as a complete measurement.
+
+High-inharmonicity material receives an additional stiffness-aware spectral
+pass. The analyzer estimates the stiff-string coefficient from low-order
+partials and uses that estimate to position higher-order partial searches;
+each detected partial is still independently refined with the time-domain
+DFT. The current parameter bank preserves measured partial-frequency ratios
+from 0.25x to 4.0x of the corresponding harmonic slot and stiff-string
+coefficients up to 0.25. Frequencies above the synthesis engine's audible
+partial limit are not rendered. This is designed to retain strongly stretched
+string and some struck-bar resonances; arbitrary non-harmonic spectra still
+need enough separable spectral peaks and may not fit this model.
+
+The sidecar lists the measured inharmonicity, minimum/maximum partial ratio,
+and count of ratios outside the former 0.90x–1.10x range. These values make
+spectral stretching visible rather than silently compressing it into a nearly
+harmonic model.
