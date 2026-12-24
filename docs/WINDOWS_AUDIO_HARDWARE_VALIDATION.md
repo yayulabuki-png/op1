@@ -42,7 +42,7 @@ This probe is deliberately narrow: it exercises WASAPI Shared, not Exclusive or 
 2. Select the intended stereo output endpoint.
 3. Select 96 kHz and a 256-frame application block when offered. If the endpoint does not support that combination, record the nearest supported format rather than claiming a 96 kHz / 256-frame result.
 4. Start audio and play a sustained chord, then play a representative passage with repeated notes, velocity changes, sustain and half-pedal transitions.
-5. Observe the status line for **output underruns**. Record the count at the start and end of the session.
+5. The app resets its callback underflow counter when the stream starts. Observe the status line for **output underruns**; it updates with the count when an underflow is reported. Record the final displayed count. If no underrun message appears, record `no underrun reported` rather than assuming the UI displayed a numeric zero.
 6. Repeat with 512- and 1024-frame application blocks. Larger blocks normally provide more scheduling margin at the cost of increased buffering latency.
 7. Repeat for at least 10 minutes at the settings intended for normal use. Note clicks, dropouts, stuck notes, stream restarts, and endpoint changes.
 
