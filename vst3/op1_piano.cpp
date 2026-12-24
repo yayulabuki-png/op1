@@ -29,14 +29,6 @@
 #include <commdlg.h>
 #include <shlobj.h>
 #include <objbase.h>
-#include <string>
-#include <cstring>
-#include <windows.h>
-#include <windowsx.h>
-#include <commctrl.h>
-#include <commdlg.h>
-#include <shlobj.h>
-#include <objbase.h>
 
 namespace Steinberg {
 namespace Vst {
