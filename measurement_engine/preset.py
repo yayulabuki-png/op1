@@ -20,6 +20,9 @@ VERSION = 1
 KEYS = 88
 LAYERS = 4
 PARTIALS = 128
+MIN_PARTIAL_FREQUENCY_RATIO = 0.25
+# A B=0.25 stiff string reaches about 64.006x at partial 128.
+MAX_PARTIAL_FREQUENCY_RATIO = 65.0
 ENVELOPE_POINTS = 27
 PARTIAL_POINTS = 22
 NOISE_BANDS = 10
@@ -170,7 +173,10 @@ def write_preset(measurements, output: Path, preset_name: str,
                         partial["unison_level"], partial["decay_t20"],
                     ), 5, "partial scalars")
                     amps = [min(4.0, max(0.0, float(v))) for v in partial["amplitude"]]
-                    ratios = [float(np.clip(v, 0.25, 32.0)) for v in partial["ratio"]]
+                    ratios = [float(np.clip(
+                        v, MIN_PARTIAL_FREQUENCY_RATIO,
+                        MAX_PARTIAL_FREQUENCY_RATIO))
+                              for v in partial["ratio"]]
                     stereos = [float(np.clip(v, -0.85, 0.85)) for v in partial["stereo"]]
                     _fixed_floats(stream, amps, PARTIAL_POINTS, "partial amplitude")
                     _fixed_floats(stream, ratios, PARTIAL_POINTS, "partial ratio")
