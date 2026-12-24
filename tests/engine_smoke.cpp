@@ -494,6 +494,46 @@ int main() {
     check(refreshOutputsFinite && refreshRelativeError < 0.025,
           "96-sample oscillator refresh stays within 2.5% relative RMS of 32-sample reference");
 
+    // High-polyphony mode uses a slower steady-state refresh to reduce the
+    // scalar sin/cos cost. Verify the 256-sample cadence against the same
+    // 32-sample reference in the bass, middle, and upper registers.
+    constexpr std::array<int, 3> refreshTestNotes = {21, 60, 88};
+    for (const int refreshNote : refreshTestNotes) {
+        auto refresh256Voice = std::make_unique<PianoVoice>();
+        auto refresh32Voice = std::make_unique<PianoVoice>();
+        refresh256Voice->prepare(96000.0);
+        refresh32Voice->prepare(96000.0);
+        refresh256Voice->start(0, refreshNote, 112, tone, 313 + refreshNote);
+        refresh32Voice->start(0, refreshNote, 112, tone, 313 + refreshNote);
+        refresh256Voice->setOscillatorRefreshPeriodForTesting(256);
+        refresh32Voice->setOscillatorRefreshPeriodForTesting(32);
+        double differenceEnergy = 0.0;
+        double referenceEnergy = 0.0;
+        bool outputsFinite = true;
+        constexpr int comparisonBlocks = 192;
+        for (int block = 0; block < comparisonBlocks; ++block) {
+            float optimizedL[kChunk] = {}, optimizedR[kChunk] = {};
+            float referenceL[kChunk] = {}, referenceR[kChunk] = {};
+            refresh256Voice->render(optimizedL, optimizedR, kChunk);
+            refresh32Voice->render(referenceL, referenceR, kChunk);
+            outputsFinite = outputsFinite &&
+                finiteBuffer(optimizedL, kChunk) && finiteBuffer(optimizedR, kChunk) &&
+                finiteBuffer(referenceL, kChunk) && finiteBuffer(referenceR, kChunk);
+            for (int frame = 0; frame < kChunk; ++frame) {
+                const double deltaL = optimizedL[frame] - referenceL[frame];
+                const double deltaR = optimizedR[frame] - referenceR[frame];
+                differenceEnergy += deltaL * deltaL + deltaR * deltaR;
+                referenceEnergy +=
+                    double(referenceL[frame]) * referenceL[frame] +
+                    double(referenceR[frame]) * referenceR[frame];
+            }
+        }
+        const double relativeError = std::sqrt(
+            differenceEnergy / std::max(1e-18, referenceEnergy));
+        check(outputsFinite && relativeError < 0.025,
+              "256-sample high-polyphony refresh remains within 2.5% RMS in all registers");
+    }
+
     // During pitch glide, the optimized voice must match the fast-refresh
     // reference because both paths deliberately use the 32-sample cadence.
     PianoVoice glideOptimized, glideReference;

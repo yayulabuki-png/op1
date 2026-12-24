@@ -517,6 +517,16 @@ private:
             }
         }
 
+        // At high polyphony, reduce repeated scalar sin/cos refresh work.
+        // Gliding voices automatically return to 32-sample refreshes inside
+        // PianoVoice::render, independent of this steady-state setting.
+        const int voiceRefreshPeriod = activeVoices >= 64 ? 256 : 96;
+        for (int job = 0; job < activeVoices; ++job) {
+            voices[static_cast<size_t>(
+                activeVoiceIndices[static_cast<size_t>(job)])]
+                .setRealtimeOscillatorRefreshPeriod(voiceRefreshPeriod);
+        }
+
         int laneCount = 1;
         if (parallelRenderingEnabled && renderWorkerCount > 1 &&
             activeVoices >= kParallelVoiceThreshold &&

@@ -30,6 +30,11 @@ public:
     double glide = 1.0, glideTime = 0.0, glideAge = 0.0;
     double detune = 1.0;
 
+    void setRealtimeOscillatorRefreshPeriod(int samples) noexcept {
+        oscillatorRefreshPeriodSamples =
+            std::clamp(samples, kChunk, kChunk * 8);
+    }
+
     void prepare(double rate) {
         (void)dsp::avx2FmaActive(); // Resolve CPU dispatch before audio rendering.
         PianoModel::preload();
