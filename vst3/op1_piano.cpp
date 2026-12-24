@@ -19,7 +19,7 @@
 #include <cmath>
 #include <cstdint>
 #include <filesystem>
-###include <mutex>
+#include <mutex>
 #include <vector>
 #include <string>
 #include <cstring>
@@ -680,8 +680,8 @@ private:
 // namespace so the editor can talk to the matching processor instance.
 class FmvstPianoView final : public FObject, public IPlugView {
 public:
-    FmvstPianoView(FmvstPiano* processor, IEditController* controller)
-        : processor_(processor), controller_(controller) {
+    FmvstPianoView(FmvstPiano* processor)
+        : processor_(processor) {
         rect_ = {0, 0, kEditorWidth, kEditorHeight};
     }
 
@@ -948,17 +948,17 @@ private:
     }
 
     void syncParameters() {
-        if (controller_ == nullptr)
+        if (processor_ == nullptr)
             return;
         for (auto& slider : sliders_) {
             const int value = static_cast<int>(std::lround(
-                std::clamp(controller_->getParamNormalized(slider.parameter),
+                std::clamp(processor_->getParamNormalized(slider.parameter),
                            0.0, 1.0) * 100.0));
             if (slider.track != nullptr)
                 SendMessageW(slider.track, TBM_SETPOS, TRUE, value);
             updateSliderValue(slider, value);
         }
-        const bool soft = controller_->getParamNormalized(kSoftPedalId) >= 0.5;
+        const bool soft = processor_->getParamNormalized(kSoftPedalId) >= 0.5;
         if (softButton_ != nullptr)
             SendMessageW(softButton_, BM_SETCHECK, soft ? BST_CHECKED : BST_UNCHECKED, 0);
     }
@@ -972,12 +972,13 @@ private:
     }
 
     void performParameterEdit(ParamID id, double value) {
-        if (controller_ == nullptr)
+        if (processor_ == nullptr)
             return;
         const double normalized = std::clamp(value, 0.0, 1.0);
-        controller_->beginEdit(id);
-        controller_->performEdit(id, normalized);
-        controller_->endEdit(id);
+        processor_->beginEdit(id);
+        processor_->setParamNormalized(id, normalized);
+        processor_->performEdit(id, normalized);
+        processor_->endEdit(id);
     }
 
     void showPopupMenu(bool presets) {
@@ -1492,7 +1493,6 @@ private:
     }
 
     FmvstPiano* processor_ = nullptr;
-    IEditController* controller_ = nullptr;
     IPlugFrame* frame_ = nullptr;
     HWND hwnd_ = nullptr;
     HWND presetsButton_ = nullptr;
@@ -1516,7 +1516,7 @@ private:
 IPlugView* PLUGIN_API FmvstPiano::createView(FIDString name) {
     if (name == nullptr || std::strcmp(name, ViewType::kEditor) != 0)
         return nullptr;
-    return new FmvstPianoView(this, static_cast<IEditController*>(this));
+    return new FmvstPianoView(this);
 }
 
 
