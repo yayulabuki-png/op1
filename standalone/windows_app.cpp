@@ -525,26 +525,23 @@ private:
             ? std::chrono::steady_clock::now()
             : std::chrono::steady_clock::time_point{};
         if (laneCount > 1) {
-            // Reserve an equal initial share for the real-time callback before
-            // waking the sleeping workers. This guarantees the audio thread
-            // participates even when worker wake-up wins the next job claim.
+            // Reserve a fixed, equal share for the real-time callback. Publish
+            // the remaining range and wake workers before rendering that share,
+            // so worker startup overlaps the callback's own DSP work.
             const int mainQuota =
                 (activeVoices + laneCount - 1) / laneCount;
             std::fill_n(mainLane.left.data(), frames, 0.0f);
             std::fill_n(mainLane.right.data(), frames, 0.0f);
             mainLane.processedVoiceJobs = 0;
+            nextVoiceIndex.store(mainQuota, std::memory_order_relaxed);
+            for (int laneIndex = 1; laneIndex < laneCount; ++laneIndex)
+                SetEvent(renderLanes[static_cast<size_t>(laneIndex)].workEvent);
+
+            // Keep the callback's workload bounded; worker lanes dynamically
+            // share the remaining jobs without letting the callback steal them.
             renderVoiceJobRange(0, mainQuota, frames,
                                 mainLane.left.data(), mainLane.right.data(),
                                 mainLane.processedVoiceJobs);
-            nextVoiceIndex.store(mainQuota, std::memory_order_relaxed);
-
-            // The callback now has useful DSP work in progress; wake workers
-            // and let every lane, including the callback, pull remaining jobs.
-            for (int laneIndex = 1; laneIndex < laneCount; ++laneIndex)
-                SetEvent(renderLanes[static_cast<size_t>(laneIndex)].workEvent);
-            renderVoiceJobsClaimRemaining(
-                frames, activeVoices, mainLane.left.data(), mainLane.right.data(),
-                mainLane.processedVoiceJobs);
         } else {
             // Serial fallback avoids atomic job claims altogether.
             renderVoiceJobsSerial(frames, activeVoices,
@@ -3211,7 +3208,8 @@ public:
                 std::printf("  render_lane_%d=%.3f ms, voice_jobs=%d\n", lane,
                             laneMilliseconds[static_cast<size_t>(lane)], laneJobs);
             }
-            if (processedVoiceJobs != kVoiceCount)
+            if (processedVoiceJobs != kVoiceCount ||
+                parallelRenderer->laneVoiceJobsForTesting(0) == 0)
                 return false;
 
             // Verify that a sparse, non-contiguous set of active voice slots is
@@ -3282,7 +3280,8 @@ public:
                     fullPoolJobs += fullPoolRenderer->laneVoiceJobsForTesting(lane);
                 if (fullPoolRenderer->renderWorkerCountForTesting() != 16 ||
                     fullPoolRenderer->activeVoiceCountForTesting() != kVoiceCount ||
-                    fullPoolJobs != kVoiceCount)
+                    fullPoolJobs != kVoiceCount ||
+                    fullPoolRenderer->laneVoiceJobsForTesting(0) == 0)
                     return false;
                 std::printf(
                     "16-lane worker pool stress: lanes=%d, voice_jobs=%d\\n",
