@@ -52,6 +52,14 @@ public:
         count = used = blocks = 0;
         samplesSinceOscillatorRefresh = 0;
         phaseCorrectionSamples = 0;
+        // Keep the correction interval near 5.33 ms at every host sample
+        // rate (256 samples at 48 kHz, 512 at 96 kHz, and so on). This
+        // preserves a time-based phase-error bound without multiplying
+        // trigonometric work at higher sample rates.
+        const int correctionChunks = std::max(
+            1, int(std::ceil(sr * double(kPhaseCorrectionPeriodSamples) /
+                             (48000.0 * kChunk))));
+        phaseCorrectionPeriodSamples = correctionChunks * kChunk;
 #if defined(FMVST_ENABLE_TEST_HOOKS)
         maxPhaseCorrectionError = 0.0;
 #endif
@@ -86,6 +94,10 @@ public:
 
     double maxPhaseCorrectionErrorForTesting() const {
         return maxPhaseCorrectionError;
+    }
+
+    int phaseCorrectionPeriodSamplesForTesting() const {
+        return phaseCorrectionPeriodSamples;
     }
 
     void setOscillatorRefreshPeriodForTesting(int samples) {
@@ -437,7 +449,7 @@ public:
         // rebasing bounds accumulated phase and unit-circle radius error without
         // adding trigonometric work to every audio block.
         phaseCorrectionSamples += n;
-        if (phaseCorrectionSamples >= kPhaseCorrectionPeriodSamples) {
+        if (phaseCorrectionSamples >= phaseCorrectionPeriodSamples) {
             constexpr double twoPi = 6.283185307179586476925286766559;
             for (int i = 0; i < count; ++i) {
                 const double exactPhase = std::remainder(
@@ -553,6 +565,7 @@ private:
     int count = 0, used = 0, blocks = 0;
     int samplesSinceOscillatorRefresh = 0;
     int phaseCorrectionSamples = 0;
+    int phaseCorrectionPeriodSamples = kPhaseCorrectionPeriodSamples;
     int oscillatorRefreshPeriodSamples = kOscillatorRefreshPeriodSamples;
 #if defined(FMVST_ENABLE_TEST_HOOKS)
     double maxPhaseCorrectionError = 0.0;
