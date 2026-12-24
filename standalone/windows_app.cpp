@@ -198,6 +198,21 @@ public:
         return parallelRenderBlocks.load(std::memory_order_relaxed);
     }
 
+    uint64_t lastDispatchNanosecondsForTesting() const noexcept {
+        return lastDispatchNanoseconds.load(std::memory_order_relaxed);
+    }
+
+    uint64_t lastEffectsNanosecondsForTesting() const noexcept {
+        return lastEffectsNanoseconds.load(std::memory_order_relaxed);
+    }
+
+    uint64_t laneNanosecondsForTesting(int lane) const noexcept {
+        if (lane < 0 || lane >= renderWorkerCount)
+            return 0;
+        return renderLanes[static_cast<size_t>(lane)].lastRenderNanoseconds.load(
+            std::memory_order_relaxed);
+    }
+
     void setParallelRenderingForTesting(bool enabled) noexcept {
         parallelRenderingEnabled = enabled;
     }
@@ -217,6 +232,8 @@ public:
             float right[kRenderDispatchFrames] {};
             renderVoices(count, left, right);
 
+            // Profile only the stateful post-voice DSP in the test report.
+            const auto effectsStart = std::chrono::steady_clock::now();
             // Stateful sympathetic/reverb processing remains serialized and
             // is advanced in the original 32-frame DSP-sized segments.
             int effectOffset = 0;
@@ -256,6 +273,10 @@ public:
                 }
                 effectOffset += effectFrames;
             }
+            lastEffectsNanoseconds.store(
+                static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
+                    std::chrono::steady_clock::now() - effectsStart).count()),
+                std::memory_order_relaxed);
 
             offset += count;
         }
@@ -272,6 +293,7 @@ private:
         HANDLE workEvent = nullptr;
         HANDLE doneEvent = nullptr;
         std::thread thread;
+        std::atomic<uint64_t> lastRenderNanoseconds {0};
         int firstVoice = 0;
         int voiceStride = 1;
         int frameCount = 0;
@@ -365,8 +387,13 @@ private:
                 stopRenderWorkersFlag.load(std::memory_order_acquire))
                 break;
 
+            const auto renderStart = std::chrono::steady_clock::now();
             renderVoiceRange(lane.firstVoice, lane.voiceStride, lane.frameCount,
                              lane.left.data(), lane.right.data());
+            lane.lastRenderNanoseconds.store(
+                static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
+                    std::chrono::steady_clock::now() - renderStart).count()),
+                std::memory_order_relaxed);
             SetEvent(lane.doneEvent);
         }
 
@@ -401,6 +428,7 @@ private:
     }
 
     void renderVoices(int frames, float* mixLeft, float* mixRight) noexcept {
+        const auto dispatchStart = std::chrono::steady_clock::now();
         int activeVoices = 0;
         for (const auto& voice : voices)
             activeVoices += voice.active ? 1 : 0;
@@ -423,8 +451,13 @@ private:
         }
 
         auto& mainLane = renderLanes[0];
+        const auto mainLaneStart = std::chrono::steady_clock::now();
         renderVoiceRange(0, laneCount, frames,
                          mainLane.left.data(), mainLane.right.data());
+        mainLane.lastRenderNanoseconds.store(
+            static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
+                std::chrono::steady_clock::now() - mainLaneStart).count()),
+            std::memory_order_relaxed);
 
         if (laneCount > 1) {
             HANDLE completedEvents[kMaxRenderWorkers - 1] {};
@@ -454,6 +487,10 @@ private:
             mixLeft[frame] = left;
             mixRight[frame] = right;
         }
+        lastDispatchNanoseconds.store(
+            static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
+                std::chrono::steady_clock::now() - dispatchStart).count()),
+            std::memory_order_relaxed);
     }
 
     void applyQueuedCommands() {
@@ -578,6 +615,8 @@ private:
     std::array<RenderLane, kMaxRenderWorkers> renderLanes {};
     std::atomic<bool> stopRenderWorkersFlag {false};
     std::atomic<uint64_t> parallelRenderBlocks {0};
+    std::atomic<uint64_t> lastDispatchNanoseconds {0};
+    std::atomic<uint64_t> lastEffectsNanoseconds {0};
     int renderWorkerCount = 1;
     bool parallelRenderingEnabled = true;
     std::array<float, 16> sustain {};
@@ -2981,6 +3020,9 @@ public:
             int maximumPcmDelta = 0;
             double serialMilliseconds = 0.0;
             double parallelMilliseconds = 0.0;
+            double parallelDispatchMilliseconds = 0.0;
+            double parallelEffectsMilliseconds = 0.0;
+            std::array<double, 8> laneMilliseconds {};
 
             // Even at maximum polyphony, a small callback stays serial so
             // worker wake-up and barrier costs cannot dominate tiny buffers.
@@ -3009,6 +3051,15 @@ public:
                 parallelRenderer->renderPcm16(parallelPcm.data(), kDefaultWasapiFrames);
                 parallelMilliseconds += std::chrono::duration<double, std::milli>(
                     std::chrono::steady_clock::now() - parallelStart).count();
+                parallelDispatchMilliseconds +=
+                    parallelRenderer->lastDispatchNanosecondsForTesting() / 1.0e6;
+                parallelEffectsMilliseconds +=
+                    parallelRenderer->lastEffectsNanosecondsForTesting() / 1.0e6;
+                for (int lane = 0;
+                     lane < parallelRenderer->renderWorkerCountForTesting(); ++lane) {
+                    laneMilliseconds[static_cast<size_t>(lane)] +=
+                        parallelRenderer->laneNanosecondsForTesting(lane) / 1.0e6;
+                }
 
                 for (size_t sample = 0; sample < serialPcm.size(); ++sample) {
                     const int delta = std::abs(
@@ -3037,11 +3088,65 @@ public:
 
             std::printf(
                 "128-voice multicore parity: render_lanes=%d, parallel_blocks=%llu, "
-                "max_pcm_delta=%d, serial=%.3f ms, parallel=%.3f ms\n",
+                "max_pcm_delta=%d, serial=%.3f ms, parallel=%.3f ms, "
+                "dispatch=%.3f ms, effects=%.3f ms\n",
                 parallelRenderer->renderWorkerCountForTesting(),
                 static_cast<unsigned long long>(
                     parallelRenderer->parallelBlocksForTesting()),
-                maximumPcmDelta, serialMilliseconds, parallelMilliseconds);
+                maximumPcmDelta, serialMilliseconds, parallelMilliseconds,
+                parallelDispatchMilliseconds, parallelEffectsMilliseconds);
+            for (int lane = 0;
+                 lane < parallelRenderer->renderWorkerCountForTesting(); ++lane) {
+                std::printf("  render_lane_%d=%.3f ms\n", lane,
+                            laneMilliseconds[static_cast<size_t>(lane)]);
+            }
+
+            // Sustained 128-note benchmark: collect per-callback latency over
+            // 128 consecutive 96 kHz / 256-frame blocks and report tail latency.
+            CommandQueue sustainedQueue;
+            auto sustainedRenderer =
+                std::make_unique<PianoRenderer>(sustainedQueue);
+            sustainedRenderer->prepare(kDefaultWasapiRate);
+            for (int voice = 0; voice < kVoiceCount; ++voice) {
+                const int channel = voice / 88;
+                const int note = 21 + (voice % 88);
+                sustainedQueue.push({kNoteOn, channel, note, 92, 0.0f});
+            }
+
+            constexpr int sustainedBlockCount = 128;
+            std::vector<double> callbackMilliseconds;
+            callbackMilliseconds.reserve(sustainedBlockCount);
+            std::array<short, kDefaultWasapiFrames * 2> sustainedPcm {};
+            double sustainedTotalMilliseconds = 0.0;
+            double sustainedMaximumMilliseconds = 0.0;
+            for (int block = 0; block < sustainedBlockCount; ++block) {
+                const auto blockStart = std::chrono::steady_clock::now();
+                sustainedRenderer->renderPcm16(
+                    sustainedPcm.data(), kDefaultWasapiFrames);
+                const double elapsed = std::chrono::duration<double, std::milli>(
+                    std::chrono::steady_clock::now() - blockStart).count();
+                callbackMilliseconds.push_back(elapsed);
+                sustainedTotalMilliseconds += elapsed;
+                sustainedMaximumMilliseconds = std::max(
+                    sustainedMaximumMilliseconds, elapsed);
+            }
+            if (sustainedRenderer->activeVoiceCountForTesting() != kVoiceCount)
+                return false;
+            std::sort(callbackMilliseconds.begin(), callbackMilliseconds.end());
+            const double p95Milliseconds = callbackMilliseconds[
+                static_cast<size_t>(std::ceil(0.95 * callbackMilliseconds.size()) - 1)];
+            const double deadlineMilliseconds =
+                1000.0 * kDefaultWasapiFrames / kDefaultWasapiRate;
+            const size_t deadlineMisses = static_cast<size_t>(std::count_if(
+                callbackMilliseconds.begin(), callbackMilliseconds.end(),
+                [deadlineMilliseconds](double ms) { return ms > deadlineMilliseconds; }));
+            std::printf(
+                "128-voice sustained: blocks=%d, mean=%.3f ms, p95=%.3f ms, "
+                "max=%.3f ms, deadline=%.3f ms, misses=%zu\n",
+                sustainedBlockCount,
+                sustainedTotalMilliseconds / sustainedBlockCount,
+                p95Milliseconds, sustainedMaximumMilliseconds,
+                deadlineMilliseconds, deadlineMisses);
         }
         return true;
     }
