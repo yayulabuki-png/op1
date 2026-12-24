@@ -98,6 +98,8 @@ class PresetWriterTests(unittest.TestCase):
             self.assertEqual(factory_body_modes, 1)
             self.assertEqual(payload[offset + 8:offset + 8 + name_length], b"Test Tone")
             self.assertGreater(report["preset_bytes"], 1000)
+            self.assertEqual(report["preset_file"], "measured.fmpreset")
+            self.assertNotIn(str(directory), output.with_suffix(".fmpreset.json").read_text(encoding="utf-8"))
             self.assertFalse(report["contains_pcm_audio"])
             self.assertTrue(output.with_suffix(".fmpreset.json").is_file())
 
