@@ -2,6 +2,7 @@
 
 The .fmpreset payload contains only scalar acoustic model parameters. It does
 not contain source audio, sample chunks, or Kontakt instrument content.
+Version 3 replaces the fixed four-layer index with actual MIDI velocity values.
 """
 from __future__ import annotations
 
@@ -18,10 +19,12 @@ import numpy as np
 from . import MIN_PARTIAL_FREQUENCY_RATIO, MAX_PARTIAL_FREQUENCY_RATIO
 
 LEGACY_MAGIC = b"FMVSTP1\0"
-MAGIC = b"FMVSTP2\0"
-VERSION = 2
+MAGIC = b"FMVSTP3\0"
+VERSION = 3
 KEYS = 88
-LAYERS = 4
+LEGACY_LAYERS = 4
+VELOCITY_CENTERS = (16, 48, 80, 112)
+MAX_VELOCITY_PROFILES = 127
 PARTIALS = 128
 ENVELOPE_POINTS = 27
 PARTIAL_POINTS = 22
@@ -76,12 +79,28 @@ def write_preset(measurements, output: Path, preset_name: str,
         raise ValueError("no audio profiles were measured")
     keyed = {}
     for item in measurements:
-        key = (int(item["midi"]), int(item["layer"]))
-        if not (21 <= key[0] <= 108 and 1 <= key[1] <= 4):
-            raise ValueError(f"profile outside the 88-key/four-layer map: {key}")
+        midi = int(item["midi"])
+        layer = int(item.get("layer", 1))
+        if not 1 <= layer <= LEGACY_LAYERS:
+            raise ValueError(f"invalid compatibility layer: {layer}")
+        velocity = int(item.get("velocity", VELOCITY_CENTERS[layer - 1]))
+        if not (21 <= midi <= 108 and 1 <= velocity <= 127):
+            raise ValueError(
+                f"profile outside the 88-key/1-127 velocity map: {(midi, velocity)}"
+            )
+        key = (midi, velocity)
         if key in keyed:
-            raise ValueError(f"duplicate MIDI/layer profile: {key}")
+            raise ValueError(f"duplicate MIDI/velocity profile: {key}")
         keyed[key] = item
+
+    profiles_per_key = {}
+    for midi, _velocity in keyed:
+        profiles_per_key[midi] = profiles_per_key.get(midi, 0) + 1
+    max_profiles_per_key = max(profiles_per_key.values(), default=0)
+    if max_profiles_per_key > MAX_VELOCITY_PROFILES:
+        raise ValueError("too many velocity profiles for one MIDI key")
+    velocity_values = sorted({velocity for _midi, velocity in keyed})
+    min_profiles_per_key = min(profiles_per_key.values(), default=0)
 
     if body_metadata and len(body_metadata.get("body_mode_hz", [])) == BODY_MODES:
         body_modes = [float(v) for v in body_metadata["body_mode_hz"]]
@@ -117,7 +136,7 @@ def write_preset(measurements, output: Path, preset_name: str,
     output.parent.mkdir(parents=True, exist_ok=True)
     with output.open("wb") as stream:
         stream.write(MAGIC)
-        for value in (VERSION, KEYS, LAYERS, PARTIALS, ENVELOPE_POINTS,
+        for value in (VERSION, KEYS, max_profiles_per_key, PARTIALS, ENVELOPE_POINTS,
                       PARTIAL_POINTS, NOISE_BANDS, BODY_MODES, len(keyed)):
             _u32(stream, value)
         _u32(stream, len(label_bytes))
@@ -127,9 +146,9 @@ def write_preset(measurements, output: Path, preset_name: str,
         _fixed_floats(stream, body_modes, BODY_MODES, "body-mode frequencies")
         _fixed_floats(stream, body_tau, BODY_MODES, "body-mode decay")
 
-        for (midi, layer), item in sorted(keyed.items()):
+        for (midi, velocity), item in sorted(keyed.items()):
             _u32(stream, midi)
-            _u32(stream, layer - 1)
+            _u32(stream, velocity)
             scalar = (
                 item["pitch_cents"], item["inharmonicity"], item["attack"],
                 item["decay_t20"], item["sample_rms"], item["sustain_gain"],
@@ -186,7 +205,9 @@ def write_preset(measurements, output: Path, preset_name: str,
 
     digest = hashlib.sha256(output.read_bytes()).hexdigest()
     key_coverage = len({midi for midi, _ in keyed})
-    layers_covered = sorted({layer for _, layer in keyed})
+    velocity_profiles_per_key = {
+        str(midi): count for midi, count in sorted(profiles_per_key.items())
+    }
     profile_quality = []
     for item in measurements:
         partials = [p for p in item.get("partials", []) if p is not None]
@@ -200,7 +221,8 @@ def write_preset(measurements, output: Path, preset_name: str,
         ]
         profile_quality.append({
             "midi": int(item["midi"]),
-            "layer": int(item["layer"]),
+            "layer": int(item.get("layer", 1)),
+            "velocity": int(item.get("velocity", VELOCITY_CENTERS[int(item.get("layer", 1)) - 1])),
             "sample_rate_hz": int(item.get("sample_rate", 0)),
             "sample_subtype": str(item.get("subtype", "unknown")),
             "channels": int(item.get("channels", 0)),
@@ -254,8 +276,11 @@ def write_preset(measurements, output: Path, preset_name: str,
         recommendations.append("Some notes are shorter than one second; longer natural tails improve decay and resonance estimation.")
     if key_coverage < 44:
         recommendations.append("Measure more keys across the keyboard, especially bass, middle, and treble registers.")
-    if len(layers_covered) < 4:
-        recommendations.append("Add additional velocity layers for more natural dynamic timbre changes.")
+    if min_profiles_per_key < 10:
+        recommendations.append(
+            "This library contains fewer than 10 measured velocity profiles on at least one key; "
+            "capture more velocity levels for finer dynamic timbre transitions."
+        )
     if any(p["partial_frequency_ratios_outside_0_90_1_10"] > 0
            for p in profile_quality):
         recommendations.append("Some samples contain strongly inharmonic partials; check that their high-order resonances are intentional and that the note mapping is correct.")
@@ -271,8 +296,14 @@ def write_preset(measurements, output: Path, preset_name: str,
         "source_audio_profiles": len(keyed),
         "key_coverage_count": key_coverage,
         "key_coverage_percent": round(100.0 * key_coverage / KEYS, 2),
-        "profile_coverage_percent": round(100.0 * len(keyed) / (KEYS * LAYERS), 2),
-        "velocity_layers_covered": layers_covered,
+        "profile_coverage_percent": round(
+            100.0 * len(keyed) / (KEYS * max_profiles_per_key), 2
+        ) if max_profiles_per_key else 0.0,
+        "max_velocity_profiles_per_key": max_profiles_per_key,
+        "min_velocity_profiles_per_key": min_profiles_per_key,
+        "velocity_profiles_per_key": velocity_profiles_per_key,
+        "velocity_values_covered": velocity_values,
+        "velocity_layers_covered": len(velocity_values),
         "covered_midi_range": [min(k[0] for k in keyed), max(k[0] for k in keyed)],
         "measurement_quality": {
             "median_partial_detection_ratio": float(np.median(detection_ratios)) if detection_ratios else 0.0,

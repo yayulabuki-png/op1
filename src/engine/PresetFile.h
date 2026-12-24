@@ -29,12 +29,20 @@ inline constexpr float kMinPartialFrequencyRatio = 0.25f;
 inline constexpr float kMaxPartialFrequencyRatio = 65.0f;
 
 struct RuntimePresetBank {
+    struct VelocityProfile {
+        std::uint8_t midi = 21;
+        std::uint8_t velocity = 1;
+        pianodata::Note note {};
+    };
     std::vector<pianodata::Note> notes;
     std::array<bool, pianodata::kKeys * pianodata::kLayers> measuredProfiles {};
+    std::vector<VelocityProfile> velocityProfiles;
+    std::array<std::vector<size_t>, pianodata::kKeys> velocityProfileIndices {};
     std::array<float, pianodata::kBodyModes> bodyHz {};
     std::array<float, pianodata::kBodyModes> bodyTau {};
     float referenceRms = pianodata::kReferenceRms;
     bool factoryBodyModes = true;
+    bool variableVelocityProfiles = false;
 };
 
 class RuntimePresetStore {
@@ -81,10 +89,68 @@ public:
         }
 
         const pianodata::Note& note(int key, int layer) const noexcept {
-            if (bank_ == nullptr)
+            if (bank_ == nullptr || bank_->variableVelocityProfiles)
                 return pianodata::kNotes[key][layer];
             return bank_->notes[static_cast<size_t>(
                 key * pianodata::kLayers + layer)];
+        }
+
+        struct VelocitySelection {
+            const pianodata::Note* lower = nullptr;
+            const pianodata::Note* upper = nullptr;
+            float fraction = 0.0f;
+        };
+
+        VelocitySelection velocitySelection(int key, int velocity) const noexcept {
+            key = std::clamp(key, 0, pianodata::kKeys - 1);
+            velocity = std::clamp(velocity, 1, 127);
+            if (bank_ != nullptr && bank_->variableVelocityProfiles) {
+                const auto& indices = bank_->velocityProfileIndices[
+                    static_cast<size_t>(key)];
+                if (!indices.empty()) {
+                    const auto upper = std::lower_bound(
+                        indices.begin(), indices.end(), velocity,
+                        [this](size_t index, int value) {
+                            return bank_->velocityProfiles[index].velocity < value;
+                        });
+                    if (upper == indices.begin()) {
+                        const auto& profile = bank_->velocityProfiles[*upper];
+                        return {&profile.note, &profile.note, 0.0f};
+                    }
+                    if (upper == indices.end()) {
+                        const auto& profile = bank_->velocityProfiles[indices.back()];
+                        return {&profile.note, &profile.note, 0.0f};
+                    }
+                    const auto& high = bank_->velocityProfiles[*upper];
+                    if (high.velocity == velocity)
+                        return {&high.note, &high.note, 0.0f};
+                    const auto& low = bank_->velocityProfiles[*(upper - 1)];
+                    const float span = float(high.velocity - low.velocity);
+                    const float fraction = span > 0.0f
+                        ? std::clamp((velocity - low.velocity) / span, 0.0f, 1.0f)
+                        : 0.0f;
+                    return {&low.note, &high.note, fraction};
+                }
+            }
+
+            int lower = 0, upper = 0;
+            float fraction = 0.0f;
+            if (velocity < 24) {
+                lower = upper = 0;
+            } else if (velocity < 40) {
+                lower = 0; upper = 1; fraction = (velocity - 24) / 16.0f;
+            } else if (velocity < 56) {
+                lower = upper = 1;
+            } else if (velocity < 72) {
+                lower = 1; upper = 2; fraction = (velocity - 56) / 16.0f;
+            } else if (velocity < 88) {
+                lower = upper = 2;
+            } else if (velocity < 104) {
+                lower = 2; upper = 3; fraction = (velocity - 88) / 16.0f;
+            } else {
+                lower = upper = 3;
+            }
+            return {&note(key, lower), &note(key, upper), fraction};
         }
 
         float bodyModeHz(int index) const noexcept {
@@ -102,9 +168,18 @@ public:
         const pianodata::Note& sympatheticNote(int key) const noexcept {
             if (bank_ == nullptr)
                 return pianodata::kNotes[key][2];
-            // Prefer the velocity-80 layer; when a custom library has a sparse
-            // map, use the nearest measured layer rather than unrelated factory
-            // tuning/decay for this key.
+            if (bank_->variableVelocityProfiles) {
+                const auto& indices = bank_->velocityProfileIndices[
+                    static_cast<size_t>(std::clamp(key, 0, pianodata::kKeys - 1))];
+                if (indices.empty())
+                    return pianodata::kNotes[key][2];
+                const size_t closest = *std::min_element(
+                    indices.begin(), indices.end(), [this](size_t a, size_t b) {
+                        return std::abs(int(bank_->velocityProfiles[a].velocity) - 80) <
+                               std::abs(int(bank_->velocityProfiles[b].velocity) - 80);
+                    });
+                return bank_->velocityProfiles[closest].note;
+            }
             constexpr int preference[] = {2, 1, 3, 0};
             for (int layer : preference) {
                 const size_t index = static_cast<size_t>(
@@ -191,8 +266,8 @@ private:
         bytes.clear();
         std::error_code sizeError;
         const auto fileSize = std::filesystem::file_size(path, sizeError);
-        if (sizeError || fileSize == 0 || fileSize > 32u * 1024u * 1024u) {
-            setError(error, "The measured preset file is unavailable, empty, or exceeds 32 MiB.");
+        if (sizeError || fileSize == 0 || fileSize > 256u * 1024u * 1024u) {
+            setError(error, "The measured preset file is unavailable, empty, or exceeds 256 MiB.");
             return false;
         }
         std::ifstream input(path, std::ios::binary);
@@ -223,7 +298,7 @@ private:
     }
 
     bool loadMemory(const void* bytes, size_t size, std::string* error) {
-        if (bytes == nullptr || size == 0 || size > 32u * 1024u * 1024u) {
+        if (bytes == nullptr || size == 0 || size > 256u * 1024u * 1024u) {
             setError(error, "The measured preset data is empty or too large.");
             return false;
         }
@@ -238,11 +313,14 @@ private:
         input.read(magic, sizeof(magic));
         static constexpr char expectedV1[8] = {'F','M','V','S','T','P','1','\0'};
         static constexpr char expectedV2[8] = {'F','M','V','S','T','P','2','\0'};
+        static constexpr char expectedV3[8] = {'F','M','V','S','T','P','3','\0'};
         const bool magicV1 = input && std::memcmp(
             magic, expectedV1, sizeof(magic)) == 0;
         const bool magicV2 = input && std::memcmp(
             magic, expectedV2, sizeof(magic)) == 0;
-        if (!magicV1 && !magicV2) {
+        const bool magicV3 = input && std::memcmp(
+            magic, expectedV3, sizeof(magic)) == 0;
+        if (!magicV1 && !magicV2 && !magicV3) {
             setError(error, "This is not a supported Fmvst .fmpreset file.");
             return false;
         }
@@ -263,16 +341,23 @@ private:
         const std::uint32_t noiseBands = header[6];
         const std::uint32_t bodyModes = header[7];
         const std::uint32_t profileCount = header[8];
-        if (((version == 1) != magicV1) ||
-            (version != 1 && version != 2) || keyCount != pianodata::kKeys ||
-            layerCount != pianodata::kLayers ||
+        const bool signatureMatches =
+            (version == 1 && magicV1) ||
+            (version == 2 && magicV2) ||
+            (version == 3 && magicV3);
+        const bool velocityDimensionsValid = version == 3
+            ? (layerCount >= 1 && layerCount <= 127 &&
+               profileCount <= pianodata::kKeys * layerCount)
+            : (layerCount == pianodata::kLayers &&
+               profileCount <= pianodata::kKeys * pianodata::kLayers);
+        if (!signatureMatches || (version < 1 || version > 3) ||
+            keyCount != pianodata::kKeys || !velocityDimensionsValid ||
             partialCount != pianodata::kPartials ||
             envelopePoints != pianodata::kEnvelopePoints ||
             partialPoints != pianodata::kPartialPoints ||
             noiseBands != pianodata::kNoiseBands ||
             bodyModes != pianodata::kBodyModes ||
-            profileCount == 0 ||
-            profileCount > pianodata::kKeys * pianodata::kLayers) {
+            profileCount == 0) {
             setError(error, "The preset version or measurement dimensions are incompatible.");
             return false;
         }
@@ -301,32 +386,31 @@ private:
             std::this_thread::yield();
 
         auto bank = std::make_unique<RuntimePresetBank>();
+        bank->factoryBodyModes = factoryBodyModes != 0;
+        bank->referenceRms = pianodata::kReferenceRms;
+        bank->variableVelocityProfiles = version == 3;
         try {
-            // Keep the large 88-key/four-layer parameter bank off the stack and
-            // out of generated fixed-array constructors in every translation
-            // unit. Only the loaded preset owns this allocation.
-            bank->notes.resize(pianodata::kKeys * pianodata::kLayers);
+            if (bank->variableVelocityProfiles) {
+                bank->velocityProfiles.reserve(profileCount);
+            } else {
+                bank->notes.resize(pianodata::kKeys * pianodata::kLayers);
+                for (int key = 0; key < pianodata::kKeys; ++key) {
+                    for (int layer = 0; layer < pianodata::kLayers; ++layer) {
+                        auto& destination = bank->notes[static_cast<size_t>(
+                            key * pianodata::kLayers + layer)];
+                        destination = pianodata::kNotes[key][layer];
+                        if (!bank->factoryBodyModes) {
+                            std::fill(std::begin(destination.bodyAmp),
+                                      std::end(destination.bodyAmp), 0.0f);
+                            std::fill(std::begin(destination.bodyPan),
+                                      std::end(destination.bodyPan), 0.0f);
+                        }
+                    }
+                }
+            }
         } catch (...) {
             setError(error, "Could not allocate memory for the measured preset bank.");
             return false;
-        }
-        bank->factoryBodyModes = factoryBodyModes != 0;
-        bank->referenceRms = pianodata::kReferenceRms;
-        for (int key = 0; key < pianodata::kKeys; ++key) {
-            for (int layer = 0; layer < pianodata::kLayers; ++layer) {
-                auto& destination = bank->notes[static_cast<size_t>(
-                    key * pianodata::kLayers + layer)];
-                destination = pianodata::kNotes[key][layer];
-                // A custom global body-mode set cannot be paired with factory
-                // note excitations. Unmeasured profiles keep their factory
-                // partial/noise model but leave the custom body bank unexcited.
-                if (!bank->factoryBodyModes) {
-                    std::fill(std::begin(destination.bodyAmp),
-                              std::end(destination.bodyAmp), 0.0f);
-                    std::fill(std::begin(destination.bodyPan),
-                              std::end(destination.bodyPan), 0.0f);
-                }
-            }
         }
 
         float referenceRms = 0.0f;
@@ -350,29 +434,56 @@ private:
             }
         }
 
-        // Version 1 presets used the former 32x ceiling. Keep their
-        // historical interpretation while version 2 carries the expanded
-        // 65x range. Older plug-ins reject v2 rather than silently truncating it.
         const float maximumPartialFrequencyRatio = version == 1
             ? 32.0f : kMaxPartialFrequencyRatio;
 
-        std::array<bool, pianodata::kKeys * pianodata::kLayers> seen {};
+        std::array<bool, pianodata::kKeys * pianodata::kLayers> seenLegacy {};
+        std::array<std::array<bool, 128>, pianodata::kKeys> seenVelocity {};
+        std::array<unsigned int, pianodata::kKeys> profilesPerKey {};
         for (std::uint32_t profile = 0; profile < profileCount; ++profile) {
-            std::uint32_t midi = 0, layer = 0;
-            if (!readU32(input, midi) || !readU32(input, layer) ||
-                midi < 21 || midi > 108 || layer >= pianodata::kLayers) {
-                setError(error, "The preset contains an invalid key/layer record.");
+            std::uint32_t midi = 0, layerOrVelocity = 0;
+            if (!readU32(input, midi) || !readU32(input, layerOrVelocity) ||
+                midi < 21 || midi > 108) {
+                setError(error, "The preset contains an invalid key/velocity record.");
                 return false;
             }
             const size_t keyIndex = static_cast<size_t>(midi - 21);
-            const size_t recordIndex = keyIndex * pianodata::kLayers + layer;
-            if (seen[recordIndex]) {
-                setError(error, "The preset contains a duplicate key/layer record.");
-                return false;
+            pianodata::Note* notePointer = nullptr;
+            if (version == 3) {
+                if (layerOrVelocity < 1 || layerOrVelocity > 127 ||
+                    seenVelocity[keyIndex][layerOrVelocity]) {
+                    setError(error, "The preset contains an invalid or duplicate MIDI/velocity profile.");
+                    return false;
+                }
+                seenVelocity[keyIndex][layerOrVelocity] = true;
+                ++profilesPerKey[keyIndex];
+                if (profilesPerKey[keyIndex] > layerCount) {
+                    setError(error, "A key contains more velocity profiles than declared in the header.");
+                    return false;
+                }
+                bank->velocityProfiles.emplace_back();
+                auto& record = bank->velocityProfiles.back();
+                record.midi = static_cast<std::uint8_t>(midi);
+                record.velocity = static_cast<std::uint8_t>(layerOrVelocity);
+                bank->velocityProfileIndices[keyIndex].push_back(
+                    bank->velocityProfiles.size() - 1);
+                notePointer = &record.note;
+            } else {
+                if (layerOrVelocity >= pianodata::kLayers) {
+                    setError(error, "The preset contains an invalid key/layer record.");
+                    return false;
+                }
+                const size_t recordIndex =
+                    keyIndex * pianodata::kLayers + layerOrVelocity;
+                if (seenLegacy[recordIndex]) {
+                    setError(error, "The preset contains a duplicate key/layer record.");
+                    return false;
+                }
+                seenLegacy[recordIndex] = true;
+                bank->measuredProfiles[recordIndex] = true;
+                notePointer = &bank->notes[recordIndex];
             }
-            seen[recordIndex] = true;
-            bank->measuredProfiles[recordIndex] = true;
-            auto& note = bank->notes[recordIndex];
+            auto& note = *notePointer;
             float* scalarFields[] = {
                 &note.cents, &note.inharmonicity, &note.attack, &note.decayT20,
                 &note.rms, &note.sustainGain, &note.stereoCorr, &note.stereoWidthDb
@@ -475,6 +586,16 @@ private:
             note.rms = std::clamp(note.rms, 1e-6f, 4.0f);
             note.stereoCorr = std::clamp(note.stereoCorr, -1.0f, 1.0f);
             note.stereoWidthDb = std::clamp(note.stereoWidthDb, -48.0f, 24.0f);
+        }
+
+        if (version == 3) {
+            for (auto& indices : bank->velocityProfileIndices) {
+                std::sort(indices.begin(), indices.end(),
+                    [&bank](size_t a, size_t b) {
+                        return bank->velocityProfiles[a].velocity <
+                               bank->velocityProfiles[b].velocity;
+                    });
+            }
         }
 
         if (input.peek() != std::char_traits<char>::eof()) {

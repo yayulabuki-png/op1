@@ -18,6 +18,18 @@ inline double safeCutoff(double hz, double rate, double fallback) {
     const double limit = std::max(20.0, rate * 0.45);
     return std::clamp(finiteOr(hz, fallback), 20.0, limit);
 }
+
+// Four-point Catmull-Rom interpolation for continuously modulated delay taps.
+// Unlike linear interpolation it has a continuous first derivative and
+// substantially reduces high-frequency loss and zipper-like sidebands.
+inline float cubicHermite(float y0, float y1, float y2, float y3,
+                          float fraction) noexcept {
+    const float t = std::clamp(fraction, 0.0f, 1.0f);
+    const float c1 = 0.5f * (y2 - y0);
+    const float c2 = y0 - 2.5f * y1 + 2.0f * y2 - 0.5f * y3;
+    const float c3 = 0.5f * (y3 - y0) + 1.5f * (y1 - y2);
+    return ((c3 * t + c2) * t + c1) * t + y1;
+}
 } // namespace detail
 
 class Chorus {
@@ -59,8 +71,13 @@ private:
         while (p >= n) p -= n;
         const int i = static_cast<int>(p);
         const float f = static_cast<float>(p - i);
-        return buf[static_cast<size_t>(i)] * (1.f - f)
-             + buf[static_cast<size_t>((i + 1) % n)] * f;
+        const auto at = [this, n](int index) noexcept -> float {
+            index %= n;
+            if (index < 0) index += n;
+            return buf[static_cast<size_t>(index)];
+        };
+        return detail::cubicHermite(
+            at(i - 1), at(i), at(i + 1), at(i + 2), f);
     }
 
     std::vector<float> buf;
@@ -109,8 +126,13 @@ private:
         const int i = static_cast<int>(p);
         const float f = static_cast<float>(p - i);
         const auto& channel = buf[static_cast<size_t>(c)];
-        return channel[static_cast<size_t>(i)] * (1.f - f)
-             + channel[static_cast<size_t>((i + 1) % n)] * f;
+        const auto at = [&channel, n](int index) noexcept -> float {
+            index %= n;
+            if (index < 0) index += n;
+            return channel[static_cast<size_t>(index)];
+        };
+        return detail::cubicHermite(
+            at(i - 1), at(i), at(i + 1), at(i + 2), f);
     }
 
     std::vector<float> buf[2];

@@ -1,7 +1,7 @@
 """Command-line worker for the standalone measurement menu.
 
 Input names can use the Meta Piano convention (INSPiano_Vel01_C3_01.wav) or
-the user can provide a CSV mapping with columns: file,midi,layer.
+a user CSV with file,midi and either velocity (1-127) or legacy layer (1-4).
 The analyzer accepts WAV/AIFF audio that Kontakt has exported/decompressed.
 """
 from __future__ import annotations
@@ -26,6 +26,7 @@ SUPPORTED = {".wav", ".aif", ".aiff"}
 NOTE_PC = {"C": 0, "Cs": 1, "D": 2, "Ds": 3, "E": 4, "F": 5,
            "Fs": 6, "G": 7, "Gs": 8, "A": 9, "As": 10, "B": 11}
 NOTE_NAMES = ("C", "Cs", "D", "Ds", "E", "F", "Fs", "G", "Gs", "A", "As", "B")
+VELOCITY_CENTERS = {1: 16, 2: 48, 3: 80, 4: 112}
 
 def canonical_filename(midi: int, layer: int) -> str:
     if not 21 <= midi <= 108 or not 1 <= layer <= 4:
@@ -46,6 +47,22 @@ def normalize_layer(value: int) -> int:
         return 4
     raise ValueError(f"invalid velocity/layer value: {value}")
 
+
+def normalize_velocity(value: int) -> int:
+    value = int(value)
+    if not 1 <= value <= 127:
+        raise ValueError(f"velocity must be in the MIDI range 1-127: {value}")
+    return value
+
+
+def velocity_from_layer(layer: int) -> int:
+    return VELOCITY_CENTERS[normalize_layer(layer)]
+
+
+def nearest_legacy_layer(velocity: int) -> int:
+    velocity = normalize_velocity(velocity)
+    return min(VELOCITY_CENTERS, key=lambda layer: abs(VELOCITY_CENTERS[layer] - velocity))
+
 def parse_note_token(token: str) -> int:
     match = re.fullmatch(r"(Cs|Ds|Fs|Gs|As|[A-G])(-?\d+)", token, re.IGNORECASE)
     if not match:
@@ -59,24 +76,31 @@ def infer_mapping(path: Path):
         # The source parser uses the Meta Piano .wav naming convention;
         # normalize the extension so the same stem also works for .aif/.aiff.
         midi, layer = analysis.parse_filename(path.stem + ".wav")
-        return midi, layer
+        return midi, velocity_from_layer(layer)
     except ValueError:
         pass
     stem = path.stem
-    match = re.fullmatch(r"(.+?)[._-](?:v|vel|layer)(\d+)", stem, re.IGNORECASE)
+    match = re.fullmatch(r"(.+?)[._-](v|vel|layer)(\d+)", stem, re.IGNORECASE)
     if match:
-        left, right = match.groups()
+        left, kind, raw_value = match.groups()
         try:
             midi = int(left) if left.isdigit() else parse_note_token(left)
-            return midi, normalize_layer(int(right))
+            value = int(raw_value)
+            velocity = velocity_from_layer(value) if kind.lower() == "layer" else normalize_velocity(value)
+            return midi, velocity
         except ValueError:
             pass
-    match = re.fullmatch(r"(?:midi)?(\d+)[._-](?:v|vel|layer)(\d+)", stem, re.IGNORECASE)
+    match = re.fullmatch(r"(?:midi)?(\d+)[._-](v|vel|layer)(\d+)", stem, re.IGNORECASE)
     if match:
-        return int(match.group(1)), normalize_layer(int(match.group(2)))
+        raw_midi, kind, raw_value = match.groups()
+        value = int(raw_value)
+        velocity = velocity_from_layer(value) if kind.lower() == "layer" else (
+            velocity_from_layer(value) if 1 <= value <= 4 else normalize_velocity(value)
+        )
+        return int(raw_midi), velocity
     raise ValueError(
         f"{path.name}: cannot infer key/velocity; provide mapping CSV "
-        "with columns file,midi,layer"
+        "with columns file,midi,velocity"
     )
 
 def load_mapping(root: Path, mapping_file: Optional[Path]):
@@ -85,9 +109,12 @@ def load_mapping(root: Path, mapping_file: Optional[Path]):
     result = {}
     with mapping_file.open("r", encoding="utf-8-sig", newline="") as stream:
         reader = csv.DictReader(stream)
-        required = {"file", "midi", "layer"}
-        if not reader.fieldnames or not required.issubset(set(reader.fieldnames)):
-            raise ValueError("mapping CSV requires columns: file,midi,layer")
+        required = {"file", "midi"}
+        if (not reader.fieldnames or not required.issubset(set(reader.fieldnames)) or
+                not ({"velocity", "layer"} & set(reader.fieldnames))):
+            raise ValueError(
+                "mapping CSV requires file,midi and either velocity or layer"
+            )
         for row in reader:
             source_name = (row.get("file") or "").strip()
             if not source_name:
@@ -101,12 +128,16 @@ def load_mapping(root: Path, mapping_file: Optional[Path]):
             else:
                 key = str(source).replace("\\", "/").lower()
             midi = int(row["midi"])
-            layer = normalize_layer(int(row["layer"]))
+            raw_velocity = (row.get("velocity") or "").strip()
+            if raw_velocity:
+                velocity = normalize_velocity(int(raw_velocity))
+            else:
+                velocity = velocity_from_layer(int(row["layer"]))
             if not 21 <= midi <= 108:
                 raise ValueError(f"MIDI out of range in mapping CSV: {midi}")
             if key in result:
                 raise ValueError(f"duplicate mapping entry: {source_name}")
-            result[key] = (midi, layer)
+            result[key] = (midi, velocity)
     return result
 
 def discover_profiles(root: Path, mapping_file: Optional[Path]):
@@ -121,19 +152,19 @@ def discover_profiles(root: Path, mapping_file: Optional[Path]):
                 assigned = mapping.get(key) or mapping.get(path.name.lower())
                 if assigned is None:
                     continue
-                midi, layer = assigned
+                midi, velocity = assigned
             else:
-                midi, layer = infer_mapping(path)
-            profiles.append((path, midi, layer))
+                midi, velocity = infer_mapping(path)
+            profiles.append((path, midi, velocity))
         except Exception as exc:
             errors.append(str(exc))
     if errors:
         raise ValueError("\n".join(errors[:30]))
     if not profiles:
         raise ValueError("no mapped WAV/AIFF profiles found in the selected folder")
-    keys = [(midi, layer) for _, midi, layer in profiles]
+    keys = [(midi, velocity) for _, midi, velocity in profiles]
     if len(keys) != len(set(keys)):
-        raise ValueError("more than one audio file maps to the same MIDI/layer profile")
+        raise ValueError("more than one note recording maps to the same MIDI/velocity profile")
     return profiles
 
 def measure_folder(input_dir: Path, output: Path, preset_name: str,
@@ -143,13 +174,15 @@ def measure_folder(input_dir: Path, output: Path, preset_name: str,
     measurements = []
     failures = []
     source_hashes = {}
-    for path, midi, layer in profiles:
+    for path, midi, velocity in profiles:
         try:
             payload = path.read_bytes()
+            layer = nearest_legacy_layer(velocity)
             canonical = canonical_filename(midi, layer)
             item = analysis.analyze_wav(canonical, payload, strict_format=False)
             item["midi"] = midi
             item["layer"] = layer
+            item["velocity"] = velocity
             item["file"] = str(path.relative_to(root))
             measurements.append(item)
             source_hashes[item["file"]] = hashlib.sha256(payload).hexdigest()

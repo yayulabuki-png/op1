@@ -129,6 +129,44 @@ bool writePreset(const std::filesystem::path& path, float cents,
     return output.good();
 }
 
+
+bool writeDynamicVelocityPreset(const std::filesystem::path& path) {
+    std::ofstream output(path, std::ios::binary | std::ios::trunc);
+    if (!output)
+        return false;
+    const char magic[8] = {'F','M','V','S','T','P','3','\0'};
+    output.write(magic, sizeof(magic));
+    for (std::uint32_t value : {
+            3u, 88u, 10u, 128u, 27u, 22u, 10u, 24u, 10u})
+        writeU32(output, value);
+    const std::string name = "Ten velocity profile test";
+    writeU32(output, static_cast<std::uint32_t>(name.size()));
+    writeU32(output, 1u);
+    output.write(name.data(), static_cast<std::streamsize>(name.size()));
+    writeFloat(output, fmvst::pianodata::kReferenceRms);
+    for (float value : fmvst::pianodata::kBodyHz)
+        writeFloat(output, value);
+    for (float value : fmvst::pianodata::kBodyTau)
+        writeFloat(output, value);
+
+    constexpr std::uint32_t velocities[10] = {
+        8u, 20u, 32u, 44u, 56u, 68u, 80u, 92u, 104u, 116u
+    };
+    for (std::uint32_t velocity : velocities) {
+        writeU32(output, 60u);
+        writeU32(output, velocity);
+        auto custom = fmvst::pianodata::kNotes[39][2];
+        custom.cents = 0.1f * float(velocity);
+        custom.inharmonicity = 0.06f;
+        custom.partial[12].ratio[10] = 64.006f;
+        custom.partial[13].ratio[10] = 0.40f;
+        custom.partial[14].ratio[10] = 70.0f;
+        writeNote(output, custom);
+    }
+    output.close();
+    return output.good();
+}
+
 bool near(float a, float b, float epsilon = 1e-4f) {
     return std::fabs(a - b) <= epsilon;
 }
@@ -170,12 +208,14 @@ int main() {
     const auto invalidPath = temp / "fmvst-measured-preset-invalid.fmpreset";
     const auto aliasPath = temp / "fmvst-measured-preset-alias-sweep.fmpreset";
     const auto legacyPath = temp / "fmvst-measured-preset-v1-legacy.fmpreset";
+    const auto dynamicPath = temp / "fmvst-measured-preset-ten-velocity.fmpreset";
 
     constexpr float expectedA = 7.25f;
     constexpr float expectedB = -4.50f;
     if (!writePreset(pathA, expectedA) || !writePreset(pathB, expectedB) ||
         !writePreset(aliasPath, 0.0f, true) ||
-        !writePreset(legacyPath, 0.0f, false, 1)) {
+        !writePreset(legacyPath, 0.0f, false, 1) ||
+        !writeDynamicVelocityPreset(dynamicPath)) {
         std::cerr << "Could not write measured preset fixtures.\n";
         return 1;
     }
@@ -218,6 +258,25 @@ int main() {
             return 4;
         }
     }
+    RuntimePresetStore dynamicStore;
+    {
+        PianoModel::PresetScope scope(dynamicStore);
+        if (!PianoModel::loadPresetFromFile(dynamicPath, &error)) {
+            std::cerr << "Ten-velocity v3 preset did not load: " << error << "\\n";
+            return 14;
+        }
+        const auto exact = PianoModel::lookup(60, 80);
+        const auto blended = PianoModel::lookup(60, 86);
+        const auto top = PianoModel::lookup(60, 116);
+        if (!near(exact.cents, 8.0f) || !near(blended.cents, 8.6f) ||
+            !near(top.cents, 11.6f) ||
+            !near(exact.partial[12].ratio[10], 64.006f) ||
+            !near(exact.partial[14].ratio[10], 65.0f)) {
+            std::cerr << "Variable velocity profile lookup/interpolation failed.\\n";
+            return 15;
+        }
+    }
+
     if (!near(PianoModel::lookup(60, 80).cents, factoryCents)) {
         std::cerr << "A plug-in instance changed the standalone factory bank.\n";
         return 5;
