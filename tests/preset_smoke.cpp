@@ -98,6 +98,7 @@ bool writePreset(const std::filesystem::path& path, float cents,
     // the previous 0.90..1.10 clamp silently discarded this information.
     custom.partial[12].ratio[10] = 64.006f;
     custom.partial[13].ratio[10] = 0.40f;
+    custom.partial[14].ratio[10] = 70.0f;
     if (aliasSweep) {
         custom.inharmonicity = 0.06f;
         for (auto& band : custom.noise)
