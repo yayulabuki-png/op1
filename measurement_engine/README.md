@@ -10,7 +10,7 @@ contain measured synthesis parameters only (no PCM audio).
 - Supports WAV, AIFF and AIF audio readable by SoundFile/libsndfile.
 - Prefer dry, isolated, unlooped single-note recordings with the full attack
   and decay. Stereo is recommended; mono is accepted.
-- Use 44.1 kHz or 48 kHz or higher. Analysis uses the source sample rate.
+- Supports 22.05–192 kHz mono/stereo input; 44.1 or 48 kHz dry recordings are recommended. Analysis uses the source sample rate.
 - For useful keyboard coverage, provide multiple keys and up to four velocity
   layers per key.
 - Filenames may use the Meta Piano convention
