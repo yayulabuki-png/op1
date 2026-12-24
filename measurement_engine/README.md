@@ -70,3 +70,33 @@ keep factory tuning, partial, envelope and noise parameters. If a custom preset
 uses a different global body-mode set, body excitation is disabled for those
 unmeasured pairs rather than applying factory excitation coefficients to
 incompatible custom mode frequencies.
+
+## High-precision sample analysis
+
+The measurement worker reads source audio as float64 and keeps the file's
+native sample rate (22.05–192 kHz). It supports mono and stereo WAV/AIFF.
+For stereo input, the analysis signal is selected from mid, side, left, and
+right according to measured energy. This avoids losing a valid signal when
+left/right happen to be close to opposite polarity. Left/right channels are
+still analyzed separately for stereo balance, width, and residual-noise pan.
+
+The stable fundamental and each detected stable partial are refined from the
+coarse FFT peak with a bounded time-domain DFT search. Partial-frequency
+correction is propagated through the measured time trajectory, while direct
+complex-DFT phase estimation records the initial sine phase at note onset.
+The JSON report includes source subtype, channel choice, RMS per channel,
+clipping fraction, DC offset, spectral centroid/flatness, FFT-bin spacing,
+frequency-refinement statistics, partial coverage, and decay-fit coverage.
+Capture warnings are advisory and do not change the established 2x precision
+regression requirements.
+
+For best results, capture isolated monophonic notes at every intended key and
+velocity layer, with unprocessed attack and complete natural decay. The current
+synthesis target remains a pitched 88-key/four-layer model with 128 partial
+slots, ten residual-noise bands, and 24 resonant body modes. It does not infer
+missing keys/layers, separate arbitrary polyphonic mixes, or reconstruct
+unknown room/microphone processing exactly. Multichannel surround sources
+must be rendered or downmixed to a documented mono/stereo source before
+measurement. A source file's high bit depth alone cannot recover information
+that was not captured; the worker reports clipping, channel, and fit warnings
+so questionable source material is not presented as a complete measurement.
