@@ -306,7 +306,7 @@ private:
     static constexpr int kParallelVoiceThreshold = 24;
     static constexpr int kParallelFrameThreshold = 128;
     static constexpr int kVoicesPerRenderLane = 8;
-    static constexpr int kVoiceClaimBatch = 2;
+    static constexpr int kVoiceClaimBatch = 4;
 
     struct RenderLane {
         std::array<float, kRenderDispatchFrames> left {};

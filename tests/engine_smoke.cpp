@@ -434,8 +434,9 @@ int main() {
           voice.measuredStereoWidthCorrection() <= 1.8f,
           "additive stereo width is calibrated within safe bounds");
 
-    // The 32-frame DSP kernel remains unchanged, but expensive frequency and
-    // stereo coefficient refreshes run once per 64 audio samples.
+    // The 32-frame DSP kernel remains unchanged. Steady-state oscillator
+    // frequency/stereo coefficients refresh every 96 samples; pitch glide
+    // temporarily returns to the original 32-sample update cadence.
     PianoVoice cadenceVoice;
     cadenceVoice.prepare(48000.0);
     cadenceVoice.start(0, 60, 96, tone, 31);
@@ -449,18 +450,22 @@ int main() {
     cadenceVoice.render(cadenceLeft, cadenceRight, kChunk);
     check(cadenceVoice.oscillatorFrequencyUpdateCountForTesting() ==
               initialFrequencyUpdates,
-          "oscillator coefficients are reused for the second 32-frame block");
+          "oscillator coefficients are reused through the second 32-frame block");
+    cadenceVoice.render(cadenceLeft, cadenceRight, kChunk);
+    check(cadenceVoice.oscillatorFrequencyUpdateCountForTesting() ==
+              initialFrequencyUpdates,
+          "oscillator coefficients are reused through the third 32-frame block");
     cadenceVoice.render(cadenceLeft, cadenceRight, kChunk);
     check(cadenceVoice.oscillatorFrequencyUpdateCountForTesting() ==
               initialFrequencyUpdates + 1,
-          "oscillator coefficients refresh after 64 audio samples");
+          "oscillator coefficients refresh after 96 audio samples");
 
-    // Compare the optimized 64-sample refresh against a 32-sample reference
+    // Compare the optimized 96-sample refresh against a 32-sample reference
     // at the target 96 kHz rate to bound the audible trajectory difference.
-    PianoVoice refresh64Voice, refresh32Reference;
-    refresh64Voice.prepare(96000.0);
+    PianoVoice refresh96Voice, refresh32Reference;
+    refresh96Voice.prepare(96000.0);
     refresh32Reference.prepare(96000.0);
-    refresh64Voice.start(0, 60, 112, tone, 313);
+    refresh96Voice.start(0, 60, 112, tone, 313);
     refresh32Reference.start(0, 60, 112, tone, 313);
     refresh32Reference.setOscillatorRefreshPeriodForTesting(32);
     double refreshDifferenceEnergy = 0.0;
@@ -470,7 +475,7 @@ int main() {
     for (int block = 0; block < kRefreshComparisonBlocks; ++block) {
         float optimizedL[kChunk] = {}, optimizedR[kChunk] = {};
         float referenceL[kChunk] = {}, referenceR[kChunk] = {};
-        refresh64Voice.render(optimizedL, optimizedR, kChunk);
+        refresh96Voice.render(optimizedL, optimizedR, kChunk);
         refresh32Reference.render(referenceL, referenceR, kChunk);
         refreshOutputsFinite = refreshOutputsFinite &&
             finiteBuffer(optimizedL, kChunk) && finiteBuffer(optimizedR, kChunk) &&
@@ -487,7 +492,38 @@ int main() {
     const double refreshRelativeError = std::sqrt(
         refreshDifferenceEnergy / std::max(1e-18, refreshReferenceEnergy));
     check(refreshOutputsFinite && refreshRelativeError < 0.025,
-          "64-sample oscillator refresh stays within 2.5% relative RMS of 32-sample reference");
+          "96-sample oscillator refresh stays within 2.5% relative RMS of 32-sample reference");
+
+    // During pitch glide, the optimized voice must match the fast-refresh
+    // reference because both paths deliberately use the 32-sample cadence.
+    PianoVoice glideOptimized, glideReference;
+    glideOptimized.prepare(96000.0);
+    glideReference.prepare(96000.0);
+    glideOptimized.start(0, 67, 112, tone, 314);
+    glideReference.start(0, 67, 112, tone, 314);
+    glideReference.setOscillatorRefreshPeriodForTesting(32);
+    glideOptimized.setGlide(1.5, 0.05);
+    glideReference.setGlide(1.5, 0.05);
+    double glideDifferenceEnergy = 0.0;
+    double glideReferenceEnergy = 0.0;
+    for (int block = 0; block < 96; ++block) {
+        float optimizedL[kChunk] = {}, optimizedR[kChunk] = {};
+        float referenceL[kChunk] = {}, referenceR[kChunk] = {};
+        glideOptimized.render(optimizedL, optimizedR, kChunk);
+        glideReference.render(referenceL, referenceR, kChunk);
+        for (int frame = 0; frame < kChunk; ++frame) {
+            const double deltaL = optimizedL[frame] - referenceL[frame];
+            const double deltaR = optimizedR[frame] - referenceR[frame];
+            glideDifferenceEnergy += deltaL * deltaL + deltaR * deltaR;
+            glideReferenceEnergy +=
+                double(referenceL[frame]) * referenceL[frame] +
+                double(referenceR[frame]) * referenceR[frame];
+        }
+    }
+    const double glideRelativeError = std::sqrt(
+        glideDifferenceEnergy / std::max(1e-18, glideReferenceEnergy));
+    check(glideRelativeError < 1e-6,
+          "pitch glide retains bit-near-identical 32-sample oscillator refresh");
 
     float peak = 0;
     for (int block = 0; block < 24; ++block) {

@@ -20,7 +20,7 @@ public:
     // Measured pitch/stereo trajectories are smooth; refresh expensive
     // oscillator sin/cos coefficients at 64-sample intervals, while keeping
     // the audio/envelope/noise kernels at their native 32-sample granularity.
-    static constexpr int kOscillatorRefreshPeriodSamples = 64;
+    static constexpr int kOscillatorRefreshPeriodSamples = 96;
 
     bool active = false, held = false, sustained = false, dying = false;
     int channel = 0, note = 0;
@@ -322,7 +322,11 @@ public:
         if (!held && !sustained && !damping && note < 90)
             beginDamper();
 
-        if (samplesSinceOscillatorRefresh >= oscillatorRefreshPeriodSamples) {
+        // During a pitch glide retain the faster 32-sample update cadence;
+        // use the longer steady-state cadence only when pitch is stationary.
+        const int refreshPeriod = (glideTime > 0.0 && glideAge < glideTime)
+            ? kChunk : oscillatorRefreshPeriodSamples;
+        if (samplesSinceOscillatorRefresh >= refreshPeriod) {
             const int elapsedSamples = samplesSinceOscillatorRefresh;
             samplesSinceOscillatorRefresh = 0;
             updateGlide(elapsedSamples);
