@@ -155,6 +155,37 @@ class StrongInharmonicSampleTests(unittest.TestCase):
                 partial["stable_ratio"], expected_ratio, delta=0.0015
             )
 
+    def test_stiffness_estimate_uses_third_partial_when_second_is_missing(self):
+        sample_rate = 96000
+        duration = 2.4
+        time = np.arange(int(sample_rate * duration), dtype=np.float64) / sample_rate
+        fundamental = 220.0
+        stiffness = 0.0015
+        signal = 0.9 * np.sin(2.0 * np.pi * fundamental * time + 0.2)
+        # Deliberately omit the second partial. A sufficiently clear third
+        # partial remains within the narrow low-B bootstrap search window.
+        for harmonic in range(3, 11):
+            frequency = fundamental * harmonic * np.sqrt(
+                1.0 + stiffness * (harmonic * harmonic - 1)
+            )
+            amplitude = 0.72 / (harmonic ** 1.1)
+            signal += amplitude * np.sin(
+                2.0 * np.pi * frequency * time + 0.17 * harmonic
+            ) * np.exp(-time / (1.8 / (1.0 + 0.03 * harmonic)))
+
+        stream = io.BytesIO()
+        sf.write(stream, signal, sample_rate, format="WAV", subtype="DOUBLE")
+        measured = MEASUREMENT.analyze_wav(
+            "INSPiano_Vel03_A3_01.wav", stream.getvalue(), strict_format=False
+        )
+        self.assertAlmostEqual(measured["inharmonicity"], stiffness, delta=0.0004)
+        self.assertIsNotNone(measured["partials"][2])
+        self.assertAlmostEqual(
+            measured["partials"][2]["stable_ratio"],
+            np.sqrt(1.0 + stiffness * (3 * 3 - 1)),
+            delta=0.002,
+        )
+
     def test_high_order_ratio_above_32_is_measured_below_nyquist(self):
         sample_rate = 192000
         duration = 2.4
