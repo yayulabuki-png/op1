@@ -637,8 +637,15 @@ def analyze_wav(name: str, payload: bytes, strict_format: bool = True):
                 phase_stop_s = min(
                     len(mono) / float(sr), window_start_s + partial_window
                 )
+                phase_frequency = refine_frequency_peak(
+                    mono, sr, window_start_s, phase_stop_s, phz,
+                    search_hz=max(
+                        2.0 / max(phase_stop_s - window_start_s, 0.03), 0.5
+                    ),
+                )
                 p["phase"] = phase_at_frequency(
-                    mono, sr, window_start_s, phase_stop_s, phz, onset_s
+                    mono, sr, window_start_s, phase_stop_s,
+                    phase_frequency, onset_s
                 )
             if left_profile is not None and right_profile is not None:
                 left_peak = peak_in_band(left_profile[0], left_profile[1], phz, max(4.0, phz * 0.025))
