@@ -23,6 +23,11 @@
 namespace fmvst {
 namespace detail {
 
+// Covers the stiff-string model ceiling (B=0.25) through partial 128,
+// whose theoretical frequency ratio is approximately 64.006.
+inline constexpr float kMinPartialFrequencyRatio = 0.25f;
+inline constexpr float kMaxPartialFrequencyRatio = 65.0f;
+
 struct RuntimePresetBank {
     std::vector<pianodata::Note> notes;
     std::array<bool, pianodata::kKeys * pianodata::kLayers> measuredProfiles {};
@@ -432,7 +437,8 @@ private:
                         setError(error, "A partial frequency curve is truncated or invalid.");
                         return false;
                     }
-                    value = std::clamp(value, 0.25f, 32.00f);
+                    value = std::clamp(value, kMinPartialFrequencyRatio,
+                                       kMaxPartialFrequencyRatio);
                 }
                 for (float& value : partial.stereo) {
                     if (!readFloat(input, value)) {
