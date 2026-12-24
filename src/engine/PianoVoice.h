@@ -52,7 +52,9 @@ public:
         count = used = blocks = 0;
         samplesSinceOscillatorRefresh = 0;
         phaseCorrectionSamples = 0;
+#if defined(FMVST_ENABLE_TEST_HOOKS)
         maxPhaseCorrectionError = 0.0;
+#endif
         oscillatorRefreshPeriodSamples = kOscillatorRefreshPeriodSamples;
 #if defined(FMVST_ENABLE_TEST_HOOKS)
         oscillatorFrequencyUpdateCount = 0;
@@ -138,8 +140,8 @@ public:
         activePartialCount = 0;
         samplesSinceOscillatorRefresh = 0;
         phaseCorrectionSamples = 0;
-        maxPhaseCorrectionError = 0.0;
 #if defined(FMVST_ENABLE_TEST_HOOKS)
+        maxPhaseCorrectionError = 0.0;
         oscillatorFrequencyUpdateCount = 0;
 #endif
         oscillatorFrequenciesFrozen = false;
