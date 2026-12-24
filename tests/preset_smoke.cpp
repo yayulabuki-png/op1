@@ -92,6 +92,10 @@ bool writePreset(const std::filesystem::path& path, float cents) {
     writeU32(output, layer);
     auto custom = fmvst::pianodata::kNotes[midi - 21][layer];
     custom.cents = cents;
+    // Prove that high-inharmonicity partial ratios survive binary loading;
+    // the previous 0.90..1.10 clamp silently discarded this information.
+    custom.partial[12].ratio[10] = 1.25f;
+    custom.partial[13].ratio[10] = 0.75f;
     writeNote(output, custom);
     output.close();
     return output.good();
@@ -106,6 +110,12 @@ bool hasCents(float expected) {
     const float sympatheticCents =
         fmvst::PianoModel::sympatheticParameters(60).cents;
     return near(noteCents, expected) && near(sympatheticCents, expected);
+}
+
+bool hasExtendedRatios() {
+    const auto measured = fmvst::PianoModel::lookup(60, 80);
+    return near(measured.partial[12].ratio[10], 1.25f) &&
+           near(measured.partial[13].ratio[10], 0.75f);
 }
 
 } // namespace
@@ -135,7 +145,8 @@ int main() {
     std::string error;
     {
         PianoModel::PresetScope scope(instanceA);
-        if (!PianoModel::loadPresetFromFile(pathA, &error) || !hasCents(expectedA)) {
+        if (!PianoModel::loadPresetFromFile(pathA, &error) ||
+            !hasCents(expectedA) || !hasExtendedRatios()) {
             std::cerr << "Instance A preset did not load: " << error << "\n";
             return 2;
         }
