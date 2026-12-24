@@ -30,6 +30,7 @@
 #include <iterator>
 #include <fstream>
 #include <filesystem>
+#include <iterator>
 #include <mutex>
 #include <sstream>
 #include <limits>
@@ -1271,8 +1272,6 @@ private:
                 ? std::filesystem::current_path() : executablePath.parent_path();
             const std::filesystem::path script =
                 appDirectory / L"measurement_engine" / L"cli.py";
-            const std::filesystem::path bodyModes =
-                appDirectory / L"MetaPianoBodyModes.json";
             const std::filesystem::path logPath =
                 appDirectory / L"measurement-engine.log";
 
@@ -1305,8 +1304,6 @@ private:
                 command += L" --name " + quoteProcessArgument(outputCopy.stem().wstring());
                 if (useMapping)
                     command += L" --mapping " + quoteProcessArgument(mappingCopy.wstring());
-                if (std::filesystem::exists(bodyModes))
-                    command += L" --body-modes " + quoteProcessArgument(bodyModes.wstring());
 
                 std::vector<wchar_t> mutableCommand(command.begin(), command.end());
                 mutableCommand.push_back(L'\0');
