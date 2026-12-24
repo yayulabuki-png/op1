@@ -468,22 +468,27 @@ private:
             }
         }
 
-        strings.update([this](int note) {
-            // The global damper lift follows the deepest channel pedal; a held
-            // key lifts its own damper fully, while half-pedalled released notes
-            // preserve their channel's continuous lift amount.
-            float lift = 0.f;
-            for (float pedal : sustain)
-                lift = std::max(lift, pedal);
-            for (const auto& voice : voices) {
-                if (!voice.active || voice.note != note)
-                    continue;
-                if (voice.held)
-                    return 1.f;
-                if (voice.sustained)
-                    lift = std::max(lift, voice.sustainPedalAmount());
-            }
-            return lift;
+        // Resolve global pedal lift and per-key held/sustained overrides once.
+        std::array<float, Sympathetic::kStrings> damperLift {};
+        float globalLift = 0.f;
+        for (float pedal : sustain)
+            globalLift = std::max(globalLift, pedal);
+        damperLift.fill(globalLift);
+        for (const auto& voice : voices) {
+            if (!voice.active || voice.note < Sympathetic::kLowest ||
+                voice.note >= Sympathetic::kLowest + Sympathetic::kStrings)
+                continue;
+            float& lift = damperLift[static_cast<size_t>(
+                voice.note - Sympathetic::kLowest)];
+            if (voice.held)
+                lift = 1.f;
+            else if (voice.sustained)
+                lift = std::max(lift, voice.sustainPedalAmount());
+        }
+        strings.update([&damperLift](int note) {
+            const int index = note - Sympathetic::kLowest;
+            return index >= 0 && index < Sympathetic::kStrings
+                ? damperLift[static_cast<size_t>(index)] : 0.f;
         });
         strings.process(tone.resonance * 3.6f, left, right, samples);
 
