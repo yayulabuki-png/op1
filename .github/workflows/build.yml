@@ -74,13 +74,157 @@ jobs:
         shell: pwsh
         run: ./build/Release/piano_dsp_benchmark.exe
 
-      - name: Run standalone renderer self-test
+      - name: Run standalone renderer self-test and write telemetry report
         shell: pwsh
         run: |
-          $testProcess = Start-Process -FilePath 'build/Release/fmvst_standalone.exe' -ArgumentList '--self-test' -Wait -PassThru -NoNewWindow
-          if ($testProcess.ExitCode -ne 0) {
-            throw "Standalone renderer self-test failed with exit code $($testProcess.ExitCode)."
+          $log = 'renderer-self-test.log'
+          $report = 'renderer-stress-report.json'
+          foreach ($path in @($log, $report)) {
+            if (Test-Path -LiteralPath $path) {
+              Remove-Item -LiteralPath $path -Force
+            }
           }
+
+          $errorLog = 'renderer-self-test-error.log'
+          $rendererProcess = Start-Process -FilePath 'build/Release/fmvst_standalone.exe' -ArgumentList '--self-test' -Wait -PassThru -RedirectStandardOutput $log -RedirectStandardError $errorLog
+          if ($rendererProcess.ExitCode -ne 0) {
+            $errorText = if (Test-Path -LiteralPath $errorLog) {
+              Get-Content -LiteralPath $errorLog -Raw
+            } else {
+              ''
+            }
+            throw "Standalone renderer self-test failed with exit code $($rendererProcess.ExitCode). $errorText"
+          }
+
+          $logText = ''
+          if (Test-Path -LiteralPath $log) {
+            $logText += Get-Content -LiteralPath $log -Raw
+          }
+          if (Test-Path -LiteralPath $errorLog) {
+            $logText += "`n" + (Get-Content -LiteralPath $errorLog -Raw)
+          }
+          $number = '[0-9]+(?:\.[0-9]+)?'
+          $bufferPattern = "128-voice buffer jitter: frames=(?<frames>\d+), internal_dispatches=(?<dispatches>\d+), mean=(?<mean>$number) ms, p95=(?<p95>$number) ms, max=(?<max>$number) ms, deadline=(?<deadline>$number) ms, misses=(?<misses>\d+), clipped_samples=(?<clipped>\d+)"
+          $bufferMatches = [regex]::Matches($logText, $bufferPattern)
+          if ($bufferMatches.Count -ne 3) {
+            throw "Expected 3 callback-size telemetry records (256/512/1024 frames), found $($bufferMatches.Count). See $log."
+          }
+
+          $culture = [System.Globalization.CultureInfo]::InvariantCulture
+          $bufferScenarios = @()
+          foreach ($match in $bufferMatches) {
+            $frames = [int]::Parse($match.Groups['frames'].Value, $culture)
+            $misses = [int]::Parse($match.Groups['misses'].Value, $culture)
+            $bufferScenarios += [ordered]@{
+              scenario = '128 simultaneous voices'
+              sample_rate_hz = 96000
+              callback_frames = $frames
+              callback_budget_ms = [double]::Parse($match.Groups['deadline'].Value, $culture)
+              measured_blocks = 192
+              internal_dispatches_first_block = [int]::Parse($match.Groups['dispatches'].Value, $culture)
+              mean_ms = [double]::Parse($match.Groups['mean'].Value, $culture)
+              p95_ms = [double]::Parse($match.Groups['p95'].Value, $culture)
+              max_ms = [double]::Parse($match.Groups['max'].Value, $culture)
+              deadline_misses = $misses
+              deadline_miss_percent = [math]::Round(100.0 * $misses / 192.0, 3)
+              clipped_pcm_samples = [int]::Parse($match.Groups['clipped'].Value, $culture)
+            }
+          }
+
+          $sustainedPattern = "128-voice sustained: blocks=(?<blocks>\d+), mean=(?<mean>$number) ms, p95=(?<p95>$number) ms, max=(?<max>$number) ms, deadline=(?<deadline>$number) ms, misses=(?<misses>\d+)"
+          $sustainedMatch = [regex]::Match($logText, $sustainedPattern)
+          if (!$sustainedMatch.Success) {
+            throw "The 128-voice sustained telemetry record is missing. See $log."
+          }
+          $sustainedBlocks = [int]::Parse($sustainedMatch.Groups['blocks'].Value, $culture)
+          $sustainedMisses = [int]::Parse($sustainedMatch.Groups['misses'].Value, $culture)
+          $sustained = [ordered]@{
+            scenario = '128 simultaneous voices sustained'
+            sample_rate_hz = 96000
+            callback_frames = 256
+            callback_budget_ms = [double]::Parse($sustainedMatch.Groups['deadline'].Value, $culture)
+            measured_blocks = $sustainedBlocks
+            mean_ms = [double]::Parse($sustainedMatch.Groups['mean'].Value, $culture)
+            p95_ms = [double]::Parse($sustainedMatch.Groups['p95'].Value, $culture)
+            max_ms = [double]::Parse($sustainedMatch.Groups['max'].Value, $culture)
+            deadline_misses = $sustainedMisses
+            deadline_miss_percent = [math]::Round(100.0 * $sustainedMisses / [math]::Max(1, $sustainedBlocks), 3)
+          }
+
+          $fullPoolPattern = "128-voice 16-lane 1024-frame jitter: lanes=(?<lanes>\d+), internal_dispatches=(?<dispatches>\d+), mean=(?<mean>$number) ms, p95=(?<p95>$number) ms, max=(?<max>$number) ms, deadline=(?<deadline>$number) ms, misses=(?<misses>\d+), clipped_samples=(?<clipped>\d+)"
+          $fullPoolMatch = [regex]::Match($logText, $fullPoolPattern)
+          if (!$fullPoolMatch.Success) {
+            throw "The forced 16-lane telemetry record is missing. See $log."
+          }
+          $fullPoolMisses = [int]::Parse($fullPoolMatch.Groups['misses'].Value, $culture)
+          $fullPool = [ordered]@{
+            scenario = '128 simultaneous voices forced 16-lane pool'
+            sample_rate_hz = 96000
+            callback_frames = 1024
+            render_lanes = [int]::Parse($fullPoolMatch.Groups['lanes'].Value, $culture)
+            internal_dispatches_first_block = [int]::Parse($fullPoolMatch.Groups['dispatches'].Value, $culture)
+            callback_budget_ms = [double]::Parse($fullPoolMatch.Groups['deadline'].Value, $culture)
+            measured_blocks = 192
+            mean_ms = [double]::Parse($fullPoolMatch.Groups['mean'].Value, $culture)
+            p95_ms = [double]::Parse($fullPoolMatch.Groups['p95'].Value, $culture)
+            max_ms = [double]::Parse($fullPoolMatch.Groups['max'].Value, $culture)
+            deadline_misses = $fullPoolMisses
+            deadline_miss_percent = [math]::Round(100.0 * $fullPoolMisses / 192.0, 3)
+            clipped_pcm_samples = [int]::Parse($fullPoolMatch.Groups['clipped'].Value, $culture)
+          }
+
+          $cpuNames = @(Get-CimInstance -ClassName Win32_Processor -ErrorAction SilentlyContinue |
+            ForEach-Object { $_.Name.Trim() } | Select-Object -Unique)
+          $os = Get-CimInstance -ClassName Win32_OperatingSystem -ErrorAction SilentlyContinue
+          $reportData = [ordered]@{
+            schema_version = 1
+            report_type = 'synthetic_renderer_stress_telemetry'
+            interpretation = 'Offline renderer timings from a hosted Windows CI runner. Telemetry only: not a physical WASAPI/ASIO callback measurement, not round-trip latency, and not a hard real-time pass/fail gate.'
+            gates = [ordered]@{
+              renderer_correctness_self_test = 'pass'
+              callback_deadline_compliance = 'telemetry_only'
+              pcm_clipping = 'telemetry_only'
+            }
+            environment = [ordered]@{
+              repository = $env:GITHUB_REPOSITORY
+              commit = $env:GITHUB_SHA
+              workflow = $env:GITHUB_WORKFLOW
+              workflow_run_id = $env:GITHUB_RUN_ID
+              workflow_run_url = "$env:GITHUB_SERVER_URL/$env:GITHUB_REPOSITORY/actions/runs/$env:GITHUB_RUN_ID"
+              event = $env:GITHUB_EVENT_NAME
+              runner_name = $env:RUNNER_NAME
+              operating_system = if ($os) { $os.Caption } else { 'unknown' }
+              cpu_models = $cpuNames
+              logical_processors = [Environment]::ProcessorCount
+            }
+            workload = [ordered]@{
+              active_voices = 128
+              note_on_velocity = 92
+              synth_sample_rate_hz = 96000
+              measurement_method = 'steady_clock around offline renderPcm16 calls after warm-up'
+            }
+            callback_scenarios = $bufferScenarios
+            sustained_256_frame_scenario = $sustained
+            forced_16_lane_scenario = $fullPool
+          }
+          $reportData | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath $report -Encoding utf8
+
+          @(
+            '### 128-voice synthetic renderer stress telemetry'
+            ''
+            '| Frames | Budget (ms) | Mean (ms) | p95 (ms) | Max (ms) | Deadline misses | Clipped PCM samples |'
+            '|---:|---:|---:|---:|---:|---:|---:|'
+          ) | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY
+          foreach ($scenario in $bufferScenarios) {
+            "| $($scenario.callback_frames) | $($scenario.callback_budget_ms) | $($scenario.mean_ms) | $($scenario.p95_ms) | $($scenario.max_ms) | $($scenario.deadline_misses)/$($scenario.measured_blocks) | $($scenario.clipped_pcm_samples) |" |
+              Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY
+          }
+          @(
+            ''
+            'These are offline renderer measurements on a shared hosted runner. Timing and clipping are recorded as telemetry, not used as hard CI gates. They do not prove physical audio-device stability or round-trip latency.'
+            ''
+            'Structured report: renderer-stress-report.json'
+          ) | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY
 
       - name: Run Windows audio backend self-test
         shell: pwsh
@@ -98,6 +242,19 @@ jobs:
           }
           Write-Host 'WASAPI 96 kHz / 256-frame live probe result:'
           Get-Content -LiteralPath $report
+
+      - name: Upload renderer and Windows audio probe telemetry
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-audio-stress-telemetry
+          path: |
+            renderer-stress-report.json
+            renderer-self-test.log
+            renderer-self-test-error.log
+            wasapi-96k-256-probe.txt
+          if-no-files-found: ignore
+          retention-days: 30
 
       - name: Write package build provenance
         shell: pwsh
