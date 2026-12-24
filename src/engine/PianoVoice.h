@@ -21,6 +21,9 @@ public:
     // oscillator sin/cos coefficients at 96-sample intervals in steady state,
     // while retaining 32-sample updates during pitch glide and for audio kernels.
     static constexpr int kOscillatorRefreshPeriodSamples = 96;
+    // Rebase the SIMD float oscillator state from a double-precision phase
+    // accumulator every 256 samples to bound long-note phase/amplitude drift.
+    static constexpr int kPhaseCorrectionPeriodSamples = 256;
 
     bool active = false, held = false, sustained = false, dying = false;
     int channel = 0, note = 0;
@@ -48,6 +51,8 @@ public:
         envelopeCurveSegment = partialCurveSegment = 0;
         count = used = blocks = 0;
         samplesSinceOscillatorRefresh = 0;
+        phaseCorrectionSamples = 0;
+        maxPhaseCorrectionError = 0.0;
         oscillatorRefreshPeriodSamples = kOscillatorRefreshPeriodSamples;
 #if defined(FMVST_ENABLE_TEST_HOOKS)
         oscillatorFrequencyUpdateCount = 0;
@@ -75,6 +80,10 @@ public:
 
     int oscillatorFrequencyUpdateCountForTesting() const {
         return oscillatorFrequencyUpdateCount;
+    }
+
+    double maxPhaseCorrectionErrorForTesting() const {
+        return maxPhaseCorrectionError;
     }
 
     void setOscillatorRefreshPeriodForTesting(int samples) {
@@ -128,6 +137,8 @@ public:
         count = 0;
         activePartialCount = 0;
         samplesSinceOscillatorRefresh = 0;
+        phaseCorrectionSamples = 0;
+        maxPhaseCorrectionError = 0.0;
 #if defined(FMVST_ENABLE_TEST_HOOKS)
         oscillatorFrequencyUpdateCount = 0;
 #endif
@@ -419,6 +430,37 @@ public:
             PianoModel::partials(), used, n, &accum[0][0][0], &accum[1][0][0],
             dsp::kKernelWidth);
 
+        // The SIMD bank keeps its fast float recurrence, while this independent
+        // double phase integrates the exact per-block angular increment. Periodic
+        // rebasing bounds accumulated phase and unit-circle radius error without
+        // adding trigonometric work to every audio block.
+        phaseCorrectionSamples += n;
+        if (phaseCorrectionSamples >= kPhaseCorrectionPeriodSamples) {
+            constexpr double twoPi = 6.283185307179586476925286766559;
+            for (int i = 0; i < count; ++i) {
+                const double exactPhase = std::remainder(
+                    oscillatorPhase[i] + oscillatorOmega[i] * double(n), twoPi);
+#if defined(FMVST_ENABLE_TEST_HOOKS)
+                const double actualPhase = std::atan2(
+                    double(im[i]), double(re[i]));
+                const double phaseError = std::fabs(std::remainder(
+                    actualPhase - exactPhase, twoPi));
+                maxPhaseCorrectionError = std::max(
+                    maxPhaseCorrectionError, phaseError);
+#endif
+                oscillatorPhase[i] = exactPhase;
+                re[i] = float(std::cos(exactPhase));
+                im[i] = float(std::sin(exactPhase));
+            }
+            phaseCorrectionSamples = 0;
+        } else {
+            constexpr double twoPi = 6.283185307179586476925286766559;
+            for (int i = 0; i < count; ++i) {
+                oscillatorPhase[i] = std::remainder(
+                    oscillatorPhase[i] + oscillatorOmega[i] * double(n), twoPi);
+            }
+        }
+
         // Body modes are additive, so share the oscillator bank's lane
         // accumulators instead of zeroing and reducing a second buffer.
         dsp::renderBodyModes(
@@ -483,6 +525,7 @@ private:
     PianoModel::Interp measured {};
     std::array<float, kOsc> re {}, im {}, cr {}, ci {};
     std::array<double, kOsc> frequencyBase {};
+    std::array<double, kOsc> oscillatorPhase {}, oscillatorOmega {};
     std::array<float, kOsc> baseGain {}, gl {}, gr {}, panScale {};
     std::array<float, PianoModel::partials()> partialDamperState {};
     std::array<float, PianoModel::partials()> partialDamperStep {};
@@ -507,7 +550,11 @@ private:
     long t = 0;
     int count = 0, used = 0, blocks = 0;
     int samplesSinceOscillatorRefresh = 0;
+    int phaseCorrectionSamples = 0;
     int oscillatorRefreshPeriodSamples = kOscillatorRefreshPeriodSamples;
+#if defined(FMVST_ENABLE_TEST_HOOKS)
+    double maxPhaseCorrectionError = 0.0;
+#endif
 #if defined(FMVST_ENABLE_TEST_HOOKS)
     int oscillatorFrequencyUpdateCount = 0;
 #endif
@@ -542,7 +589,7 @@ private:
 
     void clearOscillator(int i) {
         re[i] = im[i] = cr[i] = ci[i] = baseGain[i] = 0.f;
-        frequencyBase[i] = 0.0;
+        frequencyBase[i] = oscillatorPhase[i] = oscillatorOmega[i] = 0.0;
         gl[i] = gr[i] = panScale[i] = 0.f;
         partialIndex[i] = -1;
     }
@@ -559,6 +606,8 @@ private:
         // the base frequency once instead of evaluating exp2() every block.
         frequencyBase[i] = double(harmonic + 1) * f0 *
                            std::exp2(double(split) / 1200.0);
+        oscillatorPhase[i] = double(phase);
+        oscillatorOmega[i] = 0.0;
         re[i] = std::cos(phase);
         im[i] = std::sin(phase);
         baseGain[i] = gain;
@@ -594,6 +643,7 @@ private:
                 continue;
             const double hz = frequencyBase[i] * measuredRatio[harmonic] * glideRatio;
             const double om = hz * radiansPerHz;
+            oscillatorOmega[i] = om;
             cr[i] = float(std::cos(om));
             ci[i] = float(std::sin(om));
             const float pan = std::clamp(
@@ -760,6 +810,8 @@ private:
                 cr[write] = cr[i];
                 ci[write] = ci[i];
                 frequencyBase[write] = frequencyBase[i];
+                oscillatorPhase[write] = oscillatorPhase[i];
+                oscillatorOmega[write] = oscillatorOmega[i];
                 baseGain[write] = baseGain[i];
                 gl[write] = gl[i];
                 gr[write] = gr[i];
