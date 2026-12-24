@@ -156,13 +156,12 @@ def refine_frequency_peak(signal: np.ndarray, sr: int, start_s: float,
                            stop_s: float, initial_hz: float,
                            search_hz: Optional[float] = None,
                            iterations: int = 5) -> float:
-    """Refine one coarse FFT peak by maximizing the windowed time-domain DFT.
+    """Refine a local spectral peak with a bounded, windowed time-domain DFT.
 
-    The FFT/parabolic estimate selects the local peak. A bounded Newton search
-    then maximizes its squared Fourier magnitude using the analytic first and
-    second frequency derivatives. Only the fundamental is refined this way,
-    keeping the offline analysis cost predictable while improving tuning
-    accuracy without changing the measurement file layout.
+    The FFT/parabolic result chooses the local maximum; a safeguarded Newton
+    search then optimizes its squared Fourier magnitude with analytic first and
+    second derivatives. The bounded search prevents adjacent harmonics or
+    nearby unison peaks from stealing the estimate.
     """
     if (not math.isfinite(initial_hz) or initial_hz <= 0.0 or
             not math.isfinite(start_s) or not math.isfinite(stop_s) or
@@ -223,6 +222,30 @@ def refine_frequency_peak(signal: np.ndarray, sr: int, start_s: float,
         frequency = candidate
 
     return frequency
+
+
+def phase_at_frequency(signal: np.ndarray, sr: int, start_s: float,
+                        stop_s: float, frequency_hz: float,
+                        reference_time_s: float) -> float:
+    """Estimate sine-phase at a reference time using a direct complex DFT."""
+    start = max(0, int(start_s * sr))
+    stop = min(len(signal), int(stop_s * sr))
+    if (stop - start < max(32, int(0.030 * sr)) or
+            not math.isfinite(frequency_hz) or frequency_hz <= 0.0):
+        return 0.0
+    segment = np.asarray(signal[start:stop], dtype=np.float64).copy()
+    segment -= float(np.mean(segment))
+    window = np.hanning(len(segment))
+    sample_index = np.arange(len(segment), dtype=np.float64)
+    phasor = np.sum(
+        segment * window *
+        np.exp((-1j * 2.0 * math.pi * frequency_hz / sr) * sample_index)
+    )
+    # The positive-frequency DFT coefficient of a sine is shifted by -pi/2.
+    actual_start_s = start / float(sr)
+    return float(np.angle(phasor) + 0.5 * math.pi -
+                 2.0 * math.pi * frequency_hz *
+                 (actual_start_s - reference_time_s))
 
 
 def two_peak_spread(freqs, amplitude, centre, tolerance):
@@ -305,14 +328,34 @@ def analyze_wav(name: str, payload: bytes, strict_format: bool = True):
             f"{name}: supported analysis sample rates are 22050–192000 Hz, "
             f"got {info.samplerate} Hz"
         )
-    if info.channels < 1:
-        raise ValueError(f"{name}: audio file has no channels")
-    audio, sr = sf.read(io.BytesIO(payload), dtype="float32", always_2d=True)
+    if info.channels < 1 or info.channels > 2:
+        raise ValueError(
+            f"{name}: only mono or stereo audio is supported, got {info.channels} channels"
+        )
+    # Read at float64 precision. A float32 read silently discards useful mantissa
+    # bits from 32-bit floating-point and double-precision source recordings.
+    audio, sr = sf.read(io.BytesIO(payload), dtype="float64", always_2d=True)
     audio = np.asarray(audio, dtype=np.float64)
     left = audio[:, 0]
     right = audio[:, 1] if audio.shape[1] >= 2 else left
-    mono = 0.5 * (left + right)
-    sample_rms = float(np.sqrt(np.mean(mono * mono) + 1e-30))
+    mid = 0.5 * (left + right)
+    side = 0.5 * (left - right)
+    channel_candidates = {
+        "mid": mid,
+        "left": left,
+        "right": right,
+        "side": side,
+    } if info.channels == 2 else {"mono": left}
+    channel_rms = {
+        key: float(np.sqrt(np.mean(value * value) + 1e-30))
+        for key, value in channel_candidates.items()
+    }
+    analysis_channel = max(channel_rms, key=channel_rms.get)
+    # Mid-only analysis can erase a perfectly valid anti-phase stereo sample.
+    # Use the strongest non-clipped representation for pitch/envelope analysis,
+    # while retaining L/R independently for stereo and residual measurements.
+    mono = channel_candidates[analysis_channel]
+    sample_rms = channel_rms[analysis_channel]
     if sample_rms <= 1e-7:
         raise ValueError(f"{name}: silent or near-silent source")
 
@@ -386,7 +429,14 @@ def analyze_wav(name: str, payload: bytes, strict_format: bool = True):
             stable_partials.append(None)
             continue
         phz, pamp, _ = picked
-        ratio = float(phz / target)
+        refined_hz = refine_frequency_peak(
+            mono, sr, stable_start_s, stable_stop_s, phz,
+            search_hz=max(
+                2.0 / max(stable_stop_s - stable_start_s, 0.03), 0.5
+            ),
+        )
+        ratio = float(refined_hz / target)
+        frequency_correction = float(refined_hz / max(phz, 1e-12))
         if left_stable is not None and right_stable is not None:
             lpk = peak_in_band(left_stable[0], left_stable[1], phz, max(4.0, phz * 0.025))
             rpk = peak_in_band(right_stable[0], right_stable[1], phz, max(4.0, phz * 0.025))
@@ -396,7 +446,8 @@ def analyze_wav(name: str, payload: bytes, strict_format: bool = True):
         else:
             stable_stereo = 0.0
         stable_partials.append({
-            "ratio": ratio, "amplitude": pamp / sample_rms,
+            "ratio": ratio, "frequency_correction": frequency_correction,
+            "amplitude": pamp / sample_rms,
             "stereo": float(np.clip(stable_stereo, -0.85, 0.85))
         })
         if h >= 2:
@@ -416,7 +467,21 @@ def analyze_wav(name: str, payload: bytes, strict_format: bool = True):
             continue
         centre = h * f0 * stable_partial["ratio"]
         stable_peak = peak_in_band(freqs, amp, centre, max(4.0, centre * 0.025))
-        beat_cents, unison_level, secondary_index = two_peak_spread(freqs, amp, centre, max(4.0, centre * 0.025))
+        beat_cents, unison_level, secondary_index = two_peak_spread(
+            freqs, amp, centre, max(4.0, centre * 0.025)
+        )
+        if secondary_index is not None:
+            secondary_hz = float(freqs[secondary_index])
+            refined_secondary_hz = refine_frequency_peak(
+                mono, sr, stable_start_s, stable_stop_s, secondary_hz,
+                search_hz=max(
+                    2.0 / max(stable_stop_s - stable_start_s, 0.03), 0.5
+                ),
+            )
+            primary_hz = h * f0 * stable_partial["ratio"]
+            beat_cents = 1200.0 * math.log2(
+                max(refined_secondary_hz, 1e-6) / max(primary_hz, 1e-6)
+            )
         if left_stable is not None and right_stable is not None:
             lpk = peak_in_band(left_stable[0], left_stable[1], centre, max(4.0, centre * 0.025))
             rpk = peak_in_band(right_stable[0], right_stable[1], centre, max(4.0, centre * 0.025))
@@ -429,10 +494,11 @@ def analyze_wav(name: str, payload: bytes, strict_format: bool = True):
         if secondary_index is not None:
             secondary_hz = float(freqs[secondary_index])
             secondary_phase = float(np.angle(np.exp(1j * (
-                stable_phase[secondary_index] -
+                stable_phase[secondary_index] + 0.5 * math.pi -
                 2.0 * math.pi * secondary_hz * (stable_start_s - onset_s)))))
         partials.append({
             "stable_ratio": stable_partial["ratio"],
+            "frequency_correction": stable_partial["frequency_correction"],
             "stable_stereo": stable_partial["stereo"],
             "phase": 0.0,
             "secondary_phase": secondary_phase,
@@ -511,11 +577,19 @@ def analyze_wav(name: str, payload: bytes, strict_format: bool = True):
             frequency_peak = peak_in_band(
                 ff, fa, expected_hz, max(4.0, expected_hz * 0.025))
             measured_hz = frequency_peak[0] if frequency_peak is not None else phz
-            ratio_tracks[h - 1].append(float(measured_hz / (h * f0)))
+            # Carry the high-resolution stable-spectrum correction into every
+            # temporal ratio point. This keeps partial motion while removing
+            # systematic FFT-bin bias from the entire trajectory.
+            ratio_tracks[h - 1].append(float(
+                measured_hz / (h * f0) * p["frequency_correction"]
+            ))
             if time_index == 0:
-                p["phase"] = float(np.angle(np.exp(1j * (
-                    phase_spectrum[picked[2]] -
-                    2.0 * math.pi * phz * (window_start_s - onset_s)))))
+                phase_stop_s = min(
+                    len(mono) / float(sr), window_start_s + partial_window
+                )
+                p["phase"] = phase_at_frequency(
+                    mono, sr, window_start_s, phase_stop_s, phz, onset_s
+                )
             if left_profile is not None and right_profile is not None:
                 left_peak = peak_in_band(left_profile[0], left_profile[1], phz, max(4.0, phz * 0.025))
                 right_peak = peak_in_band(right_profile[0], right_profile[1], phz, max(4.0, phz * 0.025))
@@ -617,21 +691,39 @@ def analyze_wav(name: str, payload: bytes, strict_format: bool = True):
     stereo_corr = 0.0
     if np.std(left) > 1e-12 and np.std(right) > 1e-12:
         stereo_corr = float(np.corrcoef(left, right)[0, 1])
-    mid = 0.5 * (left + right)
-    side = 0.5 * (left - right)
-    stereo_width_db = db(float(np.sqrt(np.mean(side * side) + 1e-30)) /
-                         max(float(np.sqrt(np.mean(mid * mid) + 1e-30)), 1e-15))
+    mid_rms = float(np.sqrt(np.mean(mid * mid) + 1e-30))
+    side_rms = float(np.sqrt(np.mean(side * side) + 1e-30))
+    stereo_width_db = db(side_rms / max(mid_rms, 1e-15))
+    clipping_fraction = float(np.count_nonzero(
+        np.abs(audio) >= (1.0 - 2.0 ** -20)
+    ) / max(audio.size, 1))
+    spectral_power = np.maximum(amp, 1e-30)
+    spectral_centroid = float(np.sum(freqs * spectral_power) /
+                              max(float(np.sum(spectral_power)), 1e-30))
+    spectral_flatness = float(
+        np.exp(np.mean(np.log(spectral_power))) /
+        max(float(np.mean(spectral_power)), 1e-30)
+    )
 
     return {
         "file": Path(name).name,
         "midi": midi, "layer": layer, "sha256": hashlib.sha256(payload).hexdigest(),
         "sample_rate": sr, "subtype": info.subtype, "channels": info.channels,
+        "analysis_channel": analysis_channel,
+        "channel_rms": channel_rms,
+        "mid_side_cancellation_db": db(mid_rms / max(sample_rms, 1e-15)),
+        "dc_offset": float(np.mean(mono)),
+        "clipping_fraction": clipping_fraction,
+        "spectral_centroid_hz": spectral_centroid,
+        "spectral_flatness": spectral_flatness,
+        "frequency_bin_spacing_hz": float(freqs[1] - freqs[0]),
         "stable_fft_window_seconds": stable_window,
         "partial_amplitude_window_seconds": partial_window,
         "frequency_tracking_window_seconds": frequency_window,
         "onset_seconds": onset_s,
         "onset_frame": int(round(onset_s * sr)),
         "duration": len(mono) / float(sr), "sample_rms": sample_rms,
+        "analysis_signal_peak": float(np.max(np.abs(mono))),
         "peak_dbfs": db(float(np.max(np.abs(audio)))),
         "pitch_cents": 1200.0 * math.log2(f0 / f0_expected),
         "partial_detected_count": detected_partial_count,
