@@ -497,10 +497,22 @@ private:
         const auto dispatchStart = profilingEnabled
             ? std::chrono::steady_clock::now()
             : std::chrono::steady_clock::time_point{};
+        // First compact active slots in their natural order, then interleave
+        // sixteen pitch-spread groups. Contiguous dynamic claims now contain
+        // voices across the keyboard instead of loading one lane with only
+        // the lowest, most oscillator-dense notes.
         int activeVoices = 0;
         for (int voiceIndex = 0; voiceIndex < kVoiceCount; ++voiceIndex) {
             if (voices[static_cast<size_t>(voiceIndex)].active)
-                activeVoiceIndices[static_cast<size_t>(activeVoices++)] = voiceIndex;
+                activeVoiceIndicesScratch[static_cast<size_t>(activeVoices++)] =
+                    voiceIndex;
+        }
+        int orderedVoiceCount = 0;
+        for (int group = 0; group < kMaxRenderWorkers; ++group) {
+            for (int job = group; job < activeVoices; job += kMaxRenderWorkers) {
+                activeVoiceIndices[static_cast<size_t>(orderedVoiceCount++)] =
+                    activeVoiceIndicesScratch[static_cast<size_t>(job)];
+            }
         }
 
         int laneCount = 1;
@@ -710,6 +722,7 @@ private:
     CommandQueue& commandQueue;
     std::array<Command, 512> commandBatch {};
     std::array<PianoVoice, kVoiceCount> voices {};
+    std::array<int, kVoiceCount> activeVoiceIndicesScratch {};
     std::array<int, kVoiceCount> activeVoiceIndices {};
     std::array<RenderLane, kMaxRenderWorkers> renderLanes {};
     std::atomic<bool> stopRenderWorkersFlag {false};
