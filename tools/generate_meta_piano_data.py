@@ -210,17 +210,33 @@ def decay_fit_t20(env: np.ndarray, step: float, peak_idx: int):
     return float(np.clip(-20.0 / slope, 0.15, 18.0))
 
 
-def analyze_wav(name: str, payload: bytes):
+def analyze_wav(name: str, payload: bytes, strict_format: bool = True):
+    """Measure one isolated note. Strict Meta Piano validation stays enabled by default.
+
+    User-imported WAV/AIFF files may be mono/stereo and use common PCM/float
+    formats and rates. The analysis math uses the file's native sample rate;
+    source audio is never resampled or embedded in the resulting preset.
+    """
     midi, layer = parse_filename(name)
     info = sf.info(io.BytesIO(payload))
-    if info.samplerate != 48000 or info.subtype != "PCM_24" or info.channels != 2:
+    if strict_format and (
+        info.samplerate != 48000 or info.subtype != "PCM_24" or info.channels != 2
+    ):
         raise ValueError(
             f"{name}: expected 48kHz PCM_24 stereo, got "
             f"{info.samplerate}Hz {info.subtype} {info.channels}ch"
         )
+    if info.samplerate < 22050 or info.samplerate > 192000:
+        raise ValueError(
+            f"{name}: supported analysis sample rates are 22050–192000 Hz, "
+            f"got {info.samplerate} Hz"
+        )
+    if info.channels < 1:
+        raise ValueError(f"{name}: audio file has no channels")
     audio, sr = sf.read(io.BytesIO(payload), dtype="float32", always_2d=True)
     audio = np.asarray(audio, dtype=np.float64)
-    left, right = audio[:, 0], audio[:, 1]
+    left = audio[:, 0]
+    right = audio[:, 1] if audio.shape[1] >= 2 else left
     mono = 0.5 * (left + right)
     sample_rms = float(np.sqrt(np.mean(mono * mono) + 1e-30))
     if sample_rms <= 1e-7:
@@ -796,6 +812,8 @@ def main():
     parser.add_argument("--report", type=Path)
     parser.add_argument("--measurements", type=Path,
                         help="optional complete per-key/velocity measurement JSON dataset")
+    parser.add_argument("--body-modes", type=Path,
+                        help="optional compact body-mode reference metadata for the runtime measurement engine")
     args = parser.parse_args()
 
     archive = args.input
@@ -823,6 +841,15 @@ def main():
     result = create_header(measurements, args.output, archive.name)
     result["source_release"] = RELEASE_TAG
     result["source_archive"] = archive.name
+    if args.body_modes:
+        body_metadata = {
+            "body_mode_hz": result["body_modes_hz"],
+            "body_mode_tau_s": result["body_mode_tau_s"],
+            "source_release": RELEASE_TAG,
+        }
+        args.body_modes.parent.mkdir(parents=True, exist_ok=True)
+        args.body_modes.write_text(
+            json.dumps(body_metadata, indent=2), encoding="utf-8")
     result["source_zip_sha256"] = hashlib.sha256(archive.read_bytes()).hexdigest()
     result["sample_sha256"] = {
         f"{m['midi']}-{m['layer']}": m["sha256"] for m in measurements
