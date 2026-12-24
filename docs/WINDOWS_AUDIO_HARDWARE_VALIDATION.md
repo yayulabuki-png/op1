@@ -74,6 +74,18 @@ Run the standalone's `--self-test` on the target PC to exercise the synthetic re
 
 The 128-voice stress fixture creates 128 active voice slots, including notes distributed across MIDI channels. A normal eight-note hardware chord or an ordinary keyboard passage is not equivalent to that load. A full 128-voice device test requires a MIDI event source capable of injecting 128 overlapping note events; record the event generator and routing used. Do not infer 128-voice device stability from the offline test alone.
 
+### Generate a repeatable 128-note MIDI fixture for the VST3 hardware path
+
+Generate a Standard MIDI File without installing extra Python packages:
+
+```powershell
+python tools/generate_128_voice_midi.py --output .\128-voice-stress.mid --duration-bars 300 --velocity 92
+```
+
+The file sends 128 note-ons at the same tick: eight pitches (MIDI 36–43) on each of the sixteen MIDI channels. All 128 matching note-offs are sent after the requested duration. At the file's 120 BPM / 4/4 tempo, 300 bars holds the full 128-note workload for ten minutes.
+
+Import the MIDI file onto a track hosting Fmvst Piano VST3. Configure the DAW to preserve all sixteen MIDI channels and route them to the instrument; do not force every event onto a single channel. Play the full file through the physical output device and record the driver, buffers, underflows, audible artifacts, and loopback result. The fixture exercises the VST3 host's actual audio path, but still does not test the standalone app's separate MIDI-input path.
+
 ## Measurement record
 
 Copy and fill one record for each driver/buffer configuration.
