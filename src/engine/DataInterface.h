@@ -99,7 +99,7 @@ struct PianoModel {
     static SympatheticParameters sympatheticParameters(int note) {
         const int key = std::clamp(note, midi(0), midi(keys() - 1));
         const auto preset = detail::RuntimePresetStore::acquire();
-        const auto& measured = preset.note(key, 2);
+        const auto& measured = preset.sympatheticNote(key);
         SympatheticParameters out;
         out.cents = measured.cents;
         out.inharmonicity = measured.inharmonicity;
