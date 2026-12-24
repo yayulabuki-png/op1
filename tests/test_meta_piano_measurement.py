@@ -184,6 +184,13 @@ class StrongInharmonicSampleTests(unittest.TestCase):
         expected_frequency = fundamental * 80 * expected_ratio
         self.assertLess(expected_frequency, sample_rate * 0.47)
         self.assertAlmostEqual(measured["inharmonicity"], stiffness, delta=0.0005)
+        # For this fixture, exactly the first 80 predicted stiff-string
+        # partials fall below the analyzer's 0.47*sample-rate ceiling.
+        self.assertEqual(measured["partial_searchable_count"], 80)
+        self.assertEqual(
+            measured["partial_detection_ratio"],
+            measured["partial_detected_count"] / 80,
+        )
         self.assertIsNotNone(partial)
         self.assertGreater(partial["stable_ratio"], 32.0)
         self.assertAlmostEqual(
