@@ -13,6 +13,7 @@ import json
 import re
 import sys
 from pathlib import Path
+from typing import Optional
 
 from tools import generate_meta_piano_data as analysis
 from measurement_engine.preset import write_preset
@@ -72,7 +73,7 @@ def infer_mapping(path: Path):
         "with columns file,midi,layer"
     )
 
-def load_mapping(root: Path, mapping_file: Path | None):
+def load_mapping(root: Path, mapping_file: Optional[Path]):
     if mapping_file is None:
         return None
     result = {}
@@ -130,7 +131,7 @@ def discover_profiles(root: Path, mapping_file: Path | None):
     return profiles
 
 def measure_folder(input_dir: Path, output: Path, preset_name: str,
-                   mapping_file: Path | None, body_modes_file: Path | None):
+                   mapping_file: Path | None, body_modes_file: Optional[Path]):
     root = input_dir.resolve()
     profiles = discover_profiles(root, mapping_file)
     measurements = []
@@ -172,8 +173,12 @@ def main(argv=None) -> int:
     parser.add_argument("--body-modes", type=Path)
     args = parser.parse_args(argv)
     try:
+        body_modes = args.body_modes
+        if body_modes is None:
+            bundled_modes = Path(__file__).resolve().parent.parent / "MetaPianoBodyModes.json"
+            body_modes = bundled_modes if bundled_modes.is_file() else None
         report = measure_folder(args.input_dir, args.output, args.name,
-                                args.mapping, args.body_modes)
+                                args.mapping, body_modes)
         print(json.dumps(report, ensure_ascii=False, indent=2))
         return 0
     except Exception as exc:
