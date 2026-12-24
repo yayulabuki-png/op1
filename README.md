@@ -106,9 +106,8 @@ high-order partials and preserves each measured partial-frequency ratio from
 ceiling covers the stiff-string model's theoretical maximum (about 64.006x
 at partial 128 and inharmonicity 0.25); the runtime still omits frequencies
 above its documented audible render limit. The runtime oscillator
-still omits partials above its audible frequency limit. The same-version binary
-parameter layout remains version 1; older plugin builds may clamp these expanded
-values, so use the matching current build for strongly inharmonic presets.
+still omits partials above its audible frequency limit. Version-2 presets are required to preserve ratios above 32.0x; use the
+matching current plug-in build for strongly inharmonic presets.
  It warns about clipped, biased,
 phase-cancelled, short, or weakly measured sources instead of presenting every
 import as a complete model.
