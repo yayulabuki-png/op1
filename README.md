@@ -21,6 +21,40 @@ The standalone currently targets Windows x64. The CI runs its headless renderer 
 
 The standalone renderer supports **128 simultaneous voices**. On multi-core systems it creates up to sixteen persistent render lanes during engine preparation (the audio callback is one lane and up to fifteen worker threads provide the others). At 24 or more active voices and blocks of at least 128 frames, active voice slots are compacted and interleaved across sixteen pitch-spread groups to balance low- and high-register oscillator cost. The callback receives an equal fixed share while remaining jobs are dynamically claimed in eight-voice batches by worker lanes into private mix buffers; this bounds callback work and reduces atomic claim traffic. Steady-state harmonic frequency/stereo coefficients refresh every 96 samples at low polyphony and 128 samples at 64+ active voices, while pitch glides retain the original 32-sample update cadence and the 32-sample synthesis kernels, envelopes, and noise remain unchanged. Smaller blocks and lower voice counts stay on the serial path to avoid worker wake-up overhead. Worker threads request the Windows MMCSS Pro Audio profile where available. The VST3 instrument also supports 128 voices; it renders on the host's processing thread rather than creating a private pool per plug-in instance, avoiding hidden thread oversubscription when the host schedules multiple instances.
 
+## Offline measurement and custom tone presets
+
+The Windows standalone includes separate **Measurement** and **Presets** menus.
+The measurement worker is an offline Python module and never runs inside the
+real-time audio callback or rewrites the factory parameter bank. It accepts
+authorized, isolated WAV/AIFF/AIF note recordings (mono or stereo, 22.05–192 kHz)
+with MIDI/velocity mapping for keys 21–108 and up to four velocity layers.
+Use the included CSV mapping template when filenames do not identify a key and
+layer. Dry, unlooped recordings with the complete attack and natural decay are
+recommended.
+
+To enable measurement in the extracted standalone package, install its
+optional worker dependencies:
+
+```powershell
+py -3 -m pip install -r .\\requirements-measurement.txt
+```
+
+The **Measurement** menu creates a separate `.fmpreset` file containing
+measured synthesis parameters only, not the source PCM recordings. The
+**Presets** menu loads that file or restores the built-in factory piano.
+Sparse presets use factory note profiles for unmeasured key/layer pairs. The
+preset file browser is currently part of the standalone UI; the VST3 target
+does not yet have a custom editor/preset browser.
+
+Kontakt's `.nki`, `.nkm`, `.nkb`, `.nkx`, and `.ncw` containers are not
+parsed directly. For libraries that permit export, use Kontakt's **Collect
+Samples / Batch Compress** feature and choose **Uncompressed WAV / AIF** as
+the destination format. If extraction is restricted or unavailable, render
+isolated notes from Kontakt to WAV/AIFF in a DAW and provide their MIDI/layer
+mapping. Do not bypass library protection. See
+[`measurement_engine/README.md`](measurement_engine/README.md) and
+[`docs/KONTAKT_SAMPLE_MEASUREMENT.md`](docs/KONTAKT_SAMPLE_MEASUREMENT.md).
+
 ## Windows build
 
 Requirements: Visual Studio 2022 C++ workload, CMake 3.25+, Git, and Python 3.8+ with NumPy and SoundFile (`python -m pip install numpy soundfile`). The first configure downloads the pinned Meta Piano v1.0.1 24-bit / 48 kHz WAV release and generates a compact measured parameter bank; keep network access available for that first configure.
