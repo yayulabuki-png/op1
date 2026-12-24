@@ -44,6 +44,7 @@ constexpr int kDefaultAudioRate = 48000;
 constexpr int kDefaultAudioFrames = 512;
 constexpr int kDefaultWasapiRate = 96000;
 constexpr int kDefaultWasapiFrames = 256;
+constexpr int kRenderDispatchFrames = kDefaultWasapiFrames;
 constexpr int kMaximumAudioFrames = 8192;
 constexpr int kMaximumPortAudioFrames = 65536;
 constexpr int kAudioBufferCount = 3;
