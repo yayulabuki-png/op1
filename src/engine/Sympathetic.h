@@ -23,9 +23,9 @@ public:
             ? std::clamp(sustainScale, 0.1, 5.0) : 1.0;
         for (int i = 0; i < kStrings; ++i) {
             const int note = kLowest + i;
-            // Sympathetic strings map directly to integer MIDI keys and use
-            // the fixed velocity-80 layer (index 2). Read its note scalars
-            // directly instead of constructing all 128 partial/noise/body curves.
+            // Sympathetic strings map directly to integer MIDI keys. The model
+            // adapter prefers the measured velocity-80 profile and falls back to
+            // the nearest custom layer before using the factory profile.
             const auto measuredNote = PianoModel::sympatheticParameters(note);
             const double cents = measuredNote.cents;
             const double b = std::clamp(
