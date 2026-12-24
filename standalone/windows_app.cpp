@@ -44,7 +44,9 @@ constexpr int kDefaultAudioRate = 48000;
 constexpr int kDefaultAudioFrames = 512;
 constexpr int kDefaultWasapiRate = 96000;
 constexpr int kDefaultWasapiFrames = 256;
-constexpr int kRenderDispatchFrames = kDefaultWasapiFrames;
+// A normal PortAudio callback (up to 2048 frames) is one render/worker
+// dispatch. Voices still run in fixed 32-frame DSP kernels internally.
+constexpr int kRenderDispatchFrames = 2048;
 constexpr int kMaximumAudioFrames = 8192;
 constexpr int kMaximumPortAudioFrames = 65536;
 constexpr int kAudioBufferCount = 3;
@@ -238,8 +240,8 @@ public:
 
         int offset = 0;
         while (offset < frameCount) {
-            // Dispatch once per 256-frame audio block. Each voice keeps its
-            // existing 32-frame DSP kernel limit inside the worker task.
+            // Dispatch once for the full application callback whenever it is
+            // <= 2048 frames. Each voice retains its 32-frame DSP kernels.
             const int count = std::min(kRenderDispatchFrames, frameCount - offset);
             applyQueuedCommands();
 
@@ -3357,6 +3359,69 @@ public:
                 sustainedTotalMilliseconds / sustainedBlockCount,
                 p95Milliseconds, sustainedMaximumMilliseconds,
                 deadlineMilliseconds, deadlineMisses);
+        }
+
+        // Exercise actual callback sizes used by the UI. A 1024-frame buffer
+        // must trigger one worker dispatch, not four 256-frame dispatches.
+        // Record callback tail latency at each size as well as dispatch count.
+        for (const int callbackFrames : {256, 512, 1024}) {
+            CommandQueue bufferQueue;
+            auto bufferRenderer =
+                std::make_unique<PianoRenderer>(bufferQueue);
+            bufferRenderer->prepare(kDefaultWasapiRate);
+            for (int voice = 0; voice < kVoiceCount; ++voice) {
+                const int channel = voice / 88;
+                const int note = 21 + (voice % 88);
+                bufferQueue.push({kNoteOn, channel, note, 92, 0.0f});
+            }
+
+            std::vector<short> bufferPcm(
+                static_cast<size_t>(callbackFrames) * 2u, 0);
+            constexpr int warmupBlocks = 48;
+            for (int block = 0; block < warmupBlocks; ++block)
+                bufferRenderer->renderPcm16(bufferPcm.data(), callbackFrames);
+
+            const uint64_t dispatchesBefore =
+                bufferRenderer->parallelBlocksForTesting();
+            bufferRenderer->renderPcm16(bufferPcm.data(), callbackFrames);
+            const uint64_t initialDispatches =
+                bufferRenderer->parallelBlocksForTesting() - dispatchesBefore;
+            if (bufferRenderer->renderWorkerCountForTesting() > 1 &&
+                initialDispatches != 1)
+                return false;
+
+            constexpr int measuredBlocks = 192;
+            std::vector<double> callbackTimes;
+            callbackTimes.reserve(measuredBlocks);
+            double callbackTotal = 0.0;
+            double callbackMaximum = 0.0;
+            for (int block = 0; block < measuredBlocks; ++block) {
+                const auto begin = std::chrono::steady_clock::now();
+                bufferRenderer->renderPcm16(bufferPcm.data(), callbackFrames);
+                const double elapsed = std::chrono::duration<double, std::milli>(
+                    std::chrono::steady_clock::now() - begin).count();
+                callbackTimes.push_back(elapsed);
+                callbackTotal += elapsed;
+                callbackMaximum = std::max(callbackMaximum, elapsed);
+            }
+            if (bufferRenderer->activeVoiceCountForTesting() != kVoiceCount)
+                return false;
+            std::sort(callbackTimes.begin(), callbackTimes.end());
+            const double callbackP95 = callbackTimes[static_cast<size_t>(
+                std::ceil(0.95 * callbackTimes.size()) - 1)];
+            const double callbackDeadline =
+                1000.0 * callbackFrames / kDefaultWasapiRate;
+            const size_t callbackMisses = static_cast<size_t>(std::count_if(
+                callbackTimes.begin(), callbackTimes.end(),
+                [callbackDeadline](double ms) { return ms > callbackDeadline; }));
+            std::printf(
+                "128-voice buffer jitter: frames=%d, internal_dispatches=%llu, "
+                "mean=%.3f ms, p95=%.3f ms, max=%.3f ms, deadline=%.3f ms, "
+                "misses=%zu\\n",
+                callbackFrames,
+                static_cast<unsigned long long>(initialDispatches),
+                callbackTotal / measuredBlocks, callbackP95, callbackMaximum,
+                callbackDeadline, callbackMisses);
         }
         return true;
     }
