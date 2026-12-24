@@ -1,0 +1,376 @@
+// Runtime measured-preset loader. The binary format stores model parameters only;
+// the real-time synthesis algorithms and their data layout remain unchanged.
+#pragma once
+
+#include "MetaPianoData.h"
+
+#include <algorithm>
+#include <array>
+#include <atomic>
+#include <cmath>
+#include <cstdint>
+#include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <memory>
+#include <mutex>
+#include <string>
+#include <thread>
+
+namespace fmvst {
+namespace detail {
+
+struct RuntimePresetBank {
+    std::array<pianodata::Note, pianodata::kKeys * pianodata::kLayers> notes {};
+    std::array<float, pianodata::kBodyModes> bodyHz {};
+    std::array<float, pianodata::kBodyModes> bodyTau {};
+    float referenceRms = pianodata::kReferenceRms;
+    bool factoryBodyModes = true;
+};
+
+class RuntimePresetStore {
+    struct Slot {
+        std::unique_ptr<RuntimePresetBank> bank;
+        std::atomic<unsigned int> readers {0};
+    };
+
+public:
+    class ReadView {
+    public:
+        ReadView() noexcept {
+            for (;;) {
+                const int index = activeSlot().load(std::memory_order_acquire);
+                if (index < 0)
+                    return;
+                auto& slot = slots()[static_cast<size_t>(index)];
+                slot.readers.fetch_add(1, std::memory_order_acq_rel);
+                // A writer only fills the inactive slot. Validate the active
+                // index after pinning so a reader that raced a swap never
+                // dereferences a slot that is being prepared.
+                if (activeSlot().load(std::memory_order_acquire) == index &&
+                    slot.bank != nullptr) {
+                    index_ = index;
+                    bank_ = slot.bank.get();
+                    return;
+                }
+                slot.readers.fetch_sub(1, std::memory_order_release);
+            }
+        }
+
+        ReadView(const ReadView&) = delete;
+        ReadView& operator=(const ReadView&) = delete;
+
+        ReadView(ReadView&& other) noexcept
+            : index_(other.index_), bank_(other.bank_) {
+            other.index_ = -1;
+            other.bank_ = nullptr;
+        }
+
+        ~ReadView() {
+            release();
+        }
+
+        const pianodata::Note& note(int key, int layer) const noexcept {
+            if (bank_ == nullptr)
+                return pianodata::kNotes[key][layer];
+            return bank_->notes[static_cast<size_t>(
+                key * pianodata::kLayers + layer)];
+        }
+
+        float bodyModeHz(int index) const noexcept {
+            return bank_ == nullptr ? pianodata::kBodyHz[index] : bank_->bodyHz[index];
+        }
+
+        float bodyModeTau(int index) const noexcept {
+            return bank_ == nullptr ? pianodata::kBodyTau[index] : bank_->bodyTau[index];
+        }
+
+        float referenceRms() const noexcept {
+            return bank_ == nullptr ? pianodata::kReferenceRms : bank_->referenceRms;
+        }
+
+        bool hasPreset() const noexcept { return bank_ != nullptr; }
+
+    private:
+        void release() noexcept {
+            if (index_ >= 0) {
+                slots()[static_cast<size_t>(index_)].readers.fetch_sub(
+                    1, std::memory_order_release);
+                index_ = -1;
+                bank_ = nullptr;
+            }
+        }
+
+        int index_ = -1;
+        const RuntimePresetBank* bank_ = nullptr;
+    };
+
+    static ReadView acquire() noexcept {
+        return ReadView{};
+    }
+
+    static bool load(const std::filesystem::path& path, std::string* error) {
+        std::lock_guard<std::mutex> guard(writerMutex());
+        std::ifstream input(path, std::ios::binary);
+        if (!input) {
+            setError(error, "Could not open the measured preset file.");
+            return false;
+        }
+
+        char magic[8] {};
+        input.read(magic, sizeof(magic));
+        static constexpr char expected[8] = {'F','M','V','S','T','P','1','\0'};
+        if (!input || std::memcmp(magic, expected, sizeof(magic)) != 0) {
+            setError(error, "This is not a supported Fmvst .fmpreset file.");
+            return false;
+        }
+
+        std::uint32_t header[9] {};
+        for (auto& value : header) {
+            if (!readU32(input, value)) {
+                setError(error, "The preset header is truncated.");
+                return false;
+            }
+        }
+        const std::uint32_t version = header[0];
+        const std::uint32_t keyCount = header[1];
+        const std::uint32_t layerCount = header[2];
+        const std::uint32_t partialCount = header[3];
+        const std::uint32_t envelopePoints = header[4];
+        const std::uint32_t partialPoints = header[5];
+        const std::uint32_t noiseBands = header[6];
+        const std::uint32_t bodyModes = header[7];
+        const std::uint32_t profileCount = header[8];
+        if (version != 1 || keyCount != pianodata::kKeys ||
+            layerCount != pianodata::kLayers ||
+            partialCount != pianodata::kPartials ||
+            envelopePoints != pianodata::kEnvelopePoints ||
+            partialPoints != pianodata::kPartialPoints ||
+            noiseBands != pianodata::kNoiseBands ||
+            bodyModes != pianodata::kBodyModes ||
+            profileCount == 0 ||
+            profileCount > pianodata::kKeys * pianodata::kLayers) {
+            setError(error, "The preset version or measurement dimensions are incompatible.");
+            return false;
+        }
+
+        std::uint32_t nameLength = 0;
+        std::uint32_t factoryBodyModes = 0;
+        if (!readU32(input, nameLength) || nameLength > 128 ||
+            !readU32(input, factoryBodyModes) || factoryBodyModes > 1) {
+            setError(error, "The preset metadata is invalid.");
+            return false;
+        }
+        std::string presetName(nameLength, '\0');
+        if (nameLength != 0)
+            input.read(presetName.data(), static_cast<std::streamsize>(nameLength));
+        if (!input) {
+            setError(error, "The preset name is truncated.");
+            return false;
+        }
+
+        const int current = activeSlot().load(std::memory_order_acquire);
+        const int target = current == 0 ? 1 : 0;
+        auto& targetSlot = slots()[static_cast<size_t>(target)];
+        // Wait only on the UI/loader thread. The audio thread never waits for
+        // disk I/O, a mutex, or this slot-reuse barrier.
+        while (targetSlot.readers.load(std::memory_order_acquire) != 0)
+            std::this_thread::yield();
+
+        auto bank = std::make_unique<RuntimePresetBank>();
+        bank->factoryBodyModes = factoryBodyModes != 0;
+        bank->referenceRms = pianodata::kReferenceRms;
+        for (int key = 0; key < pianodata::kKeys; ++key) {
+            for (int layer = 0; layer < pianodata::kLayers; ++layer) {
+                auto& destination = bank->notes[static_cast<size_t>(
+                    key * pianodata::kLayers + layer)];
+                destination = pianodata::kNotes[key][layer];
+                // A custom global body-mode set cannot be paired with factory
+                // note excitations. Unmeasured profiles keep their factory
+                // partial/noise model but leave the custom body bank unexcited.
+                if (!bank->factoryBodyModes) {
+                    std::fill(std::begin(destination.bodyAmp),
+                              std::end(destination.bodyAmp), 0.0f);
+                    std::fill(std::begin(destination.bodyPan),
+                              std::end(destination.bodyPan), 0.0f);
+                }
+            }
+        }
+
+        float referenceRms = 0.0f;
+        if (!readFloat(input, referenceRms) || referenceRms <= 0.0f) {
+            setError(error, "The preset reference level is invalid.");
+            return false;
+        }
+        bank->referenceRms = referenceRms;
+        for (size_t i = 0; i < bank->bodyHz.size(); ++i) {
+            if (!readFloat(input, bank->bodyHz[i]) ||
+                bank->bodyHz[i] < 1.0f || bank->bodyHz[i] >= 22000.0f) {
+                setError(error, "The preset contains an invalid body-mode frequency.");
+                return false;
+            }
+        }
+        for (size_t i = 0; i < bank->bodyTau.size(); ++i) {
+            if (!readFloat(input, bank->bodyTau[i]) ||
+                bank->bodyTau[i] <= 0.0f || bank->bodyTau[i] > 10.0f) {
+                setError(error, "The preset contains an invalid body-mode decay.");
+                return false;
+            }
+        }
+
+        std::array<bool, pianodata::kKeys * pianodata::kLayers> seen {};
+        for (std::uint32_t profile = 0; profile < profileCount; ++profile) {
+            std::uint32_t midi = 0, layer = 0;
+            if (!readU32(input, midi) || !readU32(input, layer) ||
+                midi < 21 || midi > 108 || layer >= pianodata::kLayers) {
+                setError(error, "The preset contains an invalid key/layer record.");
+                return false;
+            }
+            const size_t keyIndex = static_cast<size_t>(midi - 21);
+            const size_t recordIndex = keyIndex * pianodata::kLayers + layer;
+            if (seen[recordIndex]) {
+                setError(error, "The preset contains a duplicate key/layer record.");
+                return false;
+            }
+            seen[recordIndex] = true;
+            auto& note = bank->notes[recordIndex];
+            float* scalarFields[] = {
+                &note.cents, &note.inharmonicity, &note.attack, &note.decayT20,
+                &note.rms, &note.sustainGain, &note.stereoCorr, &note.stereoWidthDb
+            };
+            for (float* value : scalarFields) {
+                if (!readFloat(input, *value)) {
+                    setError(error, "A note profile contains invalid scalar data.");
+                    return false;
+                }
+            }
+            for (float& value : note.envelope)
+                if (!readFloat(input, value)) {
+                    setError(error, "A note envelope is truncated or invalid.");
+                    return false;
+                }
+            for (auto& band : note.noise)
+                for (float& value : band)
+                    if (!readFloat(input, value)) {
+                        setError(error, "A residual-noise band is truncated or invalid.");
+                        return false;
+                    }
+            for (auto& band : note.noisePan)
+                for (float& value : band)
+                    if (!readFloat(input, value)) {
+                        setError(error, "A noise-stereo band is truncated or invalid.");
+                        return false;
+                    }
+            for (float& value : note.bodyAmp)
+                if (!readFloat(input, value)) {
+                    setError(error, "A body excitation profile is truncated or invalid.");
+                    return false;
+                }
+            for (float& value : note.bodyPan)
+                if (!readFloat(input, value)) {
+                    setError(error, "A body stereo profile is truncated or invalid.");
+                    return false;
+                }
+
+            for (auto& partial : note.partial) {
+                float* fields[] = {
+                    &partial.phase, &partial.secondaryPhase, &partial.beatCents,
+                    &partial.unisonLevel, &partial.decayT20
+                };
+                for (float* value : fields)
+                    if (!readFloat(input, *value)) {
+                        setError(error, "A partial scalar is truncated or invalid.");
+                        return false;
+                    }
+                partial.peakAmplitude = 0.0f;
+                for (float& value : partial.amplitude) {
+                    if (!readFloat(input, value)) {
+                        setError(error, "A partial amplitude curve is truncated or invalid.");
+                        return false;
+                    }
+                    partial.peakAmplitude = std::max(partial.peakAmplitude, value);
+                }
+                for (float& value : partial.ratio)
+                    if (!readFloat(input, value)) {
+                        setError(error, "A partial frequency curve is truncated or invalid.");
+                        return false;
+                    }
+                for (float& value : partial.stereo)
+                    if (!readFloat(input, value)) {
+                        setError(error, "A partial stereo curve is truncated or invalid.");
+                        return false;
+                    }
+                std::uint32_t hasAmplitude = 0;
+                if (!readU32(input, hasAmplitude) || hasAmplitude > 1) {
+                    setError(error, "A partial validity flag is invalid.");
+                    return false;
+                }
+                partial.hasAmplitude = hasAmplitude != 0;
+            }
+
+            note.cents = std::clamp(note.cents, -100.0f, 100.0f);
+            note.inharmonicity = std::clamp(note.inharmonicity, 1e-7f, 0.03f);
+            note.attack = std::clamp(note.attack, 0.003f, 0.18f);
+            note.decayT20 = std::clamp(note.decayT20, 0.15f, 18.0f);
+            note.sustainGain = std::clamp(note.sustainGain, 0.5f, 2.0f);
+        }
+
+        if (input.peek() != std::char_traits<char>::eof()) {
+            setError(error, "The preset contains unexpected trailing data.");
+            return false;
+        }
+        targetSlot.bank = std::move(bank);
+        activeSlot().store(target, std::memory_order_release);
+        if (error != nullptr)
+            error->clear();
+        return true;
+    }
+
+    static void reset() noexcept {
+        activeSlot().store(-1, std::memory_order_release);
+    }
+
+private:
+    static bool readU32(std::istream& input, std::uint32_t& value) {
+        unsigned char bytes[4] {};
+        input.read(reinterpret_cast<char*>(bytes), 4);
+        if (!input)
+            return false;
+        value = static_cast<std::uint32_t>(bytes[0]) |
+                (static_cast<std::uint32_t>(bytes[1]) << 8) |
+                (static_cast<std::uint32_t>(bytes[2]) << 16) |
+                (static_cast<std::uint32_t>(bytes[3]) << 24);
+        return true;
+    }
+
+    static bool readFloat(std::istream& input, float& value) {
+        std::uint32_t bits = 0;
+        if (!readU32(input, bits))
+            return false;
+        std::memcpy(&value, &bits, sizeof(value));
+        return std::isfinite(value);
+    }
+
+    static void setError(std::string* error, const char* message) {
+        if (error != nullptr)
+            *error = message;
+    }
+
+    static std::array<Slot, 2>& slots() {
+        static std::array<Slot, 2> value {};
+        return value;
+    }
+
+    static std::atomic<int>& activeSlot() {
+        static std::atomic<int> value {-1};
+        return value;
+    }
+
+    static std::mutex& writerMutex() {
+        static std::mutex value;
+        return value;
+    }
+};
+
+} // namespace detail
+} // namespace fmvst
