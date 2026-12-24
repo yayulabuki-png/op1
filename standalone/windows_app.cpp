@@ -301,6 +301,7 @@ private:
     static constexpr int kParallelVoiceThreshold = 24;
     static constexpr int kParallelFrameThreshold = 128;
     static constexpr int kVoicesPerRenderLane = 8;
+    static constexpr int kVoiceClaimBatch = 2;
 
     struct RenderLane {
         std::array<float, kRenderDispatchFrames> left {};
@@ -310,6 +311,7 @@ private:
         std::thread thread;
         std::atomic<uint64_t> lastRenderNanoseconds {0};
         int frameCount = 0;
+        int activeVoiceCount = 0;
         int processedVoiceJobs = 0;
     };
 
@@ -404,7 +406,8 @@ private:
             const auto renderStart = profilingEnabled
                 ? std::chrono::steady_clock::now()
                 : std::chrono::steady_clock::time_point{};
-            renderVoiceJobs(lane.frameCount, lane.left.data(), lane.right.data(),
+            renderVoiceJobs(lane.frameCount, lane.activeVoiceCount,
+                            lane.left.data(), lane.right.data(),
                             lane.processedVoiceJobs);
             if (profilingEnabled) {
                 lane.lastRenderNanoseconds.store(
@@ -419,36 +422,42 @@ private:
             AvRevertMmThreadCharacteristics(mmcssHandle);
     }
 
-    // Dynamic voice claiming balances notes with different oscillator counts
-    // and decay states. Each lane writes only to its own preallocated mix buffer.
-    void renderVoiceJobs(int frames, float* mixLeft, float* mixRight,
+    // Dynamic batched voice claiming balances notes with different oscillator
+    // counts and decay states. Only active slots enter the job list, and each
+    // lane writes to its own preallocated mix buffer.
+    void renderVoiceJobs(int frames, int activeVoiceCount,
+                         float* mixLeft, float* mixRight,
                          int& processedVoiceJobs) noexcept {
         std::fill_n(mixLeft, frames, 0.0f);
         std::fill_n(mixRight, frames, 0.0f);
         processedVoiceJobs = 0;
         for (;;) {
-            const int voiceIndex =
-                nextVoiceIndex.fetch_add(1, std::memory_order_relaxed);
-            if (voiceIndex >= kVoiceCount)
+            // Claim two adjacent active slots per atomic operation. This halves
+            // contention while retaining small batches for dynamic load balance.
+            const int firstJob =
+                nextVoiceIndex.fetch_add(kVoiceClaimBatch, std::memory_order_relaxed);
+            if (firstJob >= activeVoiceCount)
                 break;
-            ++processedVoiceJobs;
-
-            auto& voice = voices[static_cast<size_t>(voiceIndex)];
-            if (!voice.active)
-                continue;
-
-            for (int blockOffset = 0; blockOffset < frames; blockOffset += kChunk) {
-                const int blockFrames = std::min(kChunk, frames - blockOffset);
-                float voiceLeft[kChunk] {};
-                float voiceRight[kChunk] {};
-                voice.render(voiceLeft, voiceRight, blockFrames);
-                for (int frame = 0; frame < blockFrames; ++frame) {
-                    const int destination = blockOffset + frame;
-                    mixLeft[destination] += voiceLeft[frame] * 0.20f;
-                    mixRight[destination] += voiceRight[frame] * 0.20f;
+            const int lastJob = std::min(firstJob + kVoiceClaimBatch,
+                                         activeVoiceCount);
+            for (int job = firstJob; job < lastJob; ++job) {
+                const int voiceIndex =
+                    activeVoiceIndices[static_cast<size_t>(job)];
+                ++processedVoiceJobs;
+                auto& voice = voices[static_cast<size_t>(voiceIndex)];
+                for (int blockOffset = 0; blockOffset < frames; blockOffset += kChunk) {
+                    const int blockFrames = std::min(kChunk, frames - blockOffset);
+                    float voiceLeft[kChunk] {};
+                    float voiceRight[kChunk] {};
+                    voice.render(voiceLeft, voiceRight, blockFrames);
+                    for (int frame = 0; frame < blockFrames; ++frame) {
+                        const int destination = blockOffset + frame;
+                        mixLeft[destination] += voiceLeft[frame] * 0.20f;
+                        mixRight[destination] += voiceRight[frame] * 0.20f;
+                    }
+                    if (!voice.active)
+                        break;
                 }
-                if (!voice.active)
-                    break;
             }
         }
     }
@@ -458,8 +467,10 @@ private:
             ? std::chrono::steady_clock::now()
             : std::chrono::steady_clock::time_point{};
         int activeVoices = 0;
-        for (const auto& voice : voices)
-            activeVoices += voice.active ? 1 : 0;
+        for (int voiceIndex = 0; voiceIndex < kVoiceCount; ++voiceIndex) {
+            if (voices[static_cast<size_t>(voiceIndex)].active)
+                activeVoiceIndices[static_cast<size_t>(activeVoices++)] = voiceIndex;
+        }
 
         int laneCount = 1;
         if (parallelRenderingEnabled && renderWorkerCount > 1 &&
@@ -477,6 +488,7 @@ private:
         for (int laneIndex = 0; laneIndex < laneCount; ++laneIndex) {
             auto& lane = renderLanes[static_cast<size_t>(laneIndex)];
             lane.frameCount = frames;
+            lane.activeVoiceCount = activeVoices;
             lane.processedVoiceJobs = 0;
             if (laneIndex > 0)
                 SetEvent(lane.workEvent);
@@ -486,7 +498,8 @@ private:
         const auto mainLaneStart = profilingEnabled
             ? std::chrono::steady_clock::now()
             : std::chrono::steady_clock::time_point{};
-        renderVoiceJobs(frames, mainLane.left.data(), mainLane.right.data(),
+        renderVoiceJobs(frames, activeVoices,
+                        mainLane.left.data(), mainLane.right.data(),
                         mainLane.processedVoiceJobs);
         if (profilingEnabled) {
             mainLane.lastRenderNanoseconds.store(
@@ -650,6 +663,7 @@ private:
     CommandQueue& commandQueue;
     std::array<Command, 512> commandBatch {};
     std::array<PianoVoice, kVoiceCount> voices {};
+    std::array<int, kVoiceCount> activeVoiceIndices {};
     std::array<RenderLane, kMaxRenderWorkers> renderLanes {};
     std::atomic<bool> stopRenderWorkersFlag {false};
     std::atomic<uint64_t> parallelRenderBlocks {0};
@@ -3063,7 +3077,7 @@ public:
             double parallelMilliseconds = 0.0;
             double parallelDispatchMilliseconds = 0.0;
             double parallelEffectsMilliseconds = 0.0;
-            std::array<double, 8> laneMilliseconds {};
+            std::array<double, 16> laneMilliseconds {};
 
             // Even at maximum polyphony, a small callback stays serial so
             // worker wake-up and barrier costs cannot dominate tiny buffers.
@@ -3137,6 +3151,8 @@ public:
                 maximumPcmDelta, serialMilliseconds, parallelMilliseconds,
                 parallelDispatchMilliseconds, parallelEffectsMilliseconds);
             int processedVoiceJobs = 0;
+            if (parallelRenderer->renderWorkerCountForTesting() > 16)
+                return false;
             for (int lane = 0;
                  lane < parallelRenderer->renderWorkerCountForTesting(); ++lane) {
                 const int laneJobs = parallelRenderer->laneVoiceJobsForTesting(lane);

@@ -443,7 +443,12 @@ public:
         }
 
         t += n;
-        samplesSinceOscillatorRefresh += n;
+        // Once measured curves and pitch glide are frozen, stop accumulating
+        // the refresh clock so a long-running held note cannot overflow it.
+        if (oscillatorFrequenciesFrozen)
+            samplesSinceOscillatorRefresh = 0;
+        else
+            samplesSinceOscillatorRefresh += n;
         level = std::max(peak, level * 0.90f);
         if (dying && fade <= 0.f) {
             active = false;
