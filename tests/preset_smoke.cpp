@@ -66,15 +66,18 @@ void writeNote(std::ostream& output, const fmvst::pianodata::Note& note) {
 }
 
 bool writePreset(const std::filesystem::path& path, float cents,
-                 bool aliasSweep = false) {
+                 bool aliasSweep = false, std::uint32_t formatVersion = 2) {
     std::ofstream output(path, std::ios::binary | std::ios::trunc);
     if (!output)
         return false;
 
-    const char magic[8] = {'F', 'M', 'V', 'S', 'T', 'P', '1', '\0'};
+    const char magic[8] = {
+        'F', 'M', 'V', 'S', 'T', 'P',
+        static_cast<char>(formatVersion == 1 ? '1' : '2'), '\0'
+    };
     output.write(magic, sizeof(magic));
     for (std::uint32_t value : {
-            1u, 88u, 4u, 128u, 27u, 22u, 10u, 24u, 1u})
+            formatVersion, 88u, 4u, 128u, 27u, 22u, 10u, 24u, 1u})
         writeU32(output, value);
 
     const std::string name = "Preset smoke test";
@@ -96,9 +99,9 @@ bool writePreset(const std::filesystem::path& path, float cents,
     custom.inharmonicity = 0.06f;
     // Prove that high-inharmonicity partial ratios survive binary loading;
     // the previous 0.90..1.10 clamp silently discarded this information.
-    custom.partial[12].ratio[10] = 64.006f;
+    custom.partial[12].ratio[10] = formatVersion == 1 ? 6.55f : 64.006f;
     custom.partial[13].ratio[10] = 0.40f;
-    custom.partial[14].ratio[10] = 70.0f;
+    custom.partial[14].ratio[10] = formatVersion == 1 ? 40.55f : 70.0f;
     if (aliasSweep) {
         custom.inharmonicity = 0.06f;
         for (auto& band : custom.noise)
@@ -148,6 +151,13 @@ bool hasExtendedRatios() {
            near(measured.partial[14].ratio[10], 65.0f);
 }
 
+bool hasLegacyRatios() {
+    const auto measured = fmvst::PianoModel::lookup(60, 80);
+    return near(measured.partial[12].ratio[10], 6.55f) &&
+           near(measured.partial[13].ratio[10], 0.40f) &&
+           near(measured.partial[14].ratio[10], 32.0f);
+}
+
 } // namespace
 
 int main() {
@@ -159,11 +169,13 @@ int main() {
     const auto pathB = temp / "fmvst-measured-preset-instance-b.fmpreset";
     const auto invalidPath = temp / "fmvst-measured-preset-invalid.fmpreset";
     const auto aliasPath = temp / "fmvst-measured-preset-alias-sweep.fmpreset";
+    const auto legacyPath = temp / "fmvst-measured-preset-v1-legacy.fmpreset";
 
     constexpr float expectedA = 7.25f;
     constexpr float expectedB = -4.50f;
     if (!writePreset(pathA, expectedA) || !writePreset(pathB, expectedB) ||
-        !writePreset(aliasPath, 0.0f, true)) {
+        !writePreset(aliasPath, 0.0f, true) ||
+        !writePreset(legacyPath, 0.0f, false, 1)) {
         std::cerr << "Could not write measured preset fixtures.\n";
         return 1;
     }
@@ -181,6 +193,15 @@ int main() {
             !hasCents(expectedA) || !hasExtendedRatios()) {
             std::cerr << "Instance A preset did not load: " << error << "\n";
             return 2;
+        }
+    }
+    RuntimePresetStore legacyStore;
+    {
+        PianoModel::PresetScope scope(legacyStore);
+        if (!PianoModel::loadPresetFromFile(legacyPath, &error) ||
+            !hasLegacyRatios()) {
+            std::cerr << "Legacy v1 preset was not preserved: " << error << "\n";
+            return 13;
         }
     }
     {
