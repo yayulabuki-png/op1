@@ -23,6 +23,7 @@ namespace detail {
 
 struct RuntimePresetBank {
     std::array<pianodata::Note, pianodata::kKeys * pianodata::kLayers> notes {};
+    std::array<bool, pianodata::kKeys * pianodata::kLayers> measuredProfiles {};
     std::array<float, pianodata::kBodyModes> bodyHz {};
     std::array<float, pianodata::kBodyModes> bodyTau {};
     float referenceRms = pianodata::kReferenceRms;
@@ -88,6 +89,22 @@ public:
 
         float referenceRms() const noexcept {
             return bank_ == nullptr ? pianodata::kReferenceRms : bank_->referenceRms;
+        }
+
+        const pianodata::Note& sympatheticNote(int key) const noexcept {
+            if (bank_ == nullptr)
+                return pianodata::kNotes[key][2];
+            // Prefer the velocity-80 layer; when a custom library has a sparse
+            // map, use the nearest measured layer rather than unrelated factory
+            // tuning/decay for this key.
+            constexpr int preference[] = {2, 1, 3, 0};
+            for (int layer : preference) {
+                const size_t index = static_cast<size_t>(
+                    key * pianodata::kLayers + layer);
+                if (bank_->measuredProfiles[index])
+                    return bank_->notes[index];
+            }
+            return pianodata::kNotes[key][2];
         }
 
         bool hasPreset() const noexcept { return bank_ != nullptr; }
@@ -234,6 +251,7 @@ public:
                 return false;
             }
             seen[recordIndex] = true;
+            bank->measuredProfiles[recordIndex] = true;
             auto& note = bank->notes[recordIndex];
             float* scalarFields[] = {
                 &note.cents, &note.inharmonicity, &note.attack, &note.decayT20,
@@ -245,33 +263,43 @@ public:
                     return false;
                 }
             }
-            for (float& value : note.envelope)
+            for (float& value : note.envelope) {
                 if (!readFloat(input, value)) {
                     setError(error, "A note envelope is truncated or invalid.");
                     return false;
                 }
+                value = std::clamp(value, 0.0f, 8.0f);
+            }
             for (auto& band : note.noise)
-                for (float& value : band)
+                for (float& value : band) {
                     if (!readFloat(input, value)) {
                         setError(error, "A residual-noise band is truncated or invalid.");
                         return false;
                     }
+                    value = std::clamp(value, 0.0f, 0.18f);
+                }
             for (auto& band : note.noisePan)
-                for (float& value : band)
+                for (float& value : band) {
                     if (!readFloat(input, value)) {
                         setError(error, "A noise-stereo band is truncated or invalid.");
                         return false;
                     }
-            for (float& value : note.bodyAmp)
+                    value = std::clamp(value, -0.85f, 0.85f);
+                }
+            for (float& value : note.bodyAmp) {
                 if (!readFloat(input, value)) {
                     setError(error, "A body excitation profile is truncated or invalid.");
                     return false;
                 }
-            for (float& value : note.bodyPan)
+                value = std::clamp(value, 0.0f, 0.30f);
+            }
+            for (float& value : note.bodyPan) {
                 if (!readFloat(input, value)) {
                     setError(error, "A body stereo profile is truncated or invalid.");
                     return false;
                 }
+                value = std::clamp(value, -0.85f, 0.85f);
+            }
 
             for (auto& partial : note.partial) {
                 float* fields[] = {
@@ -283,24 +311,35 @@ public:
                         setError(error, "A partial scalar is truncated or invalid.");
                         return false;
                     }
+                partial.phase = std::clamp(partial.phase, -3.141593f, 3.141593f);
+                partial.secondaryPhase = std::clamp(
+                    partial.secondaryPhase, -3.141593f, 3.141593f);
+                partial.beatCents = std::clamp(partial.beatCents, -12.0f, 12.0f);
+                partial.unisonLevel = std::clamp(partial.unisonLevel, 0.0f, 0.95f);
+                partial.decayT20 = std::clamp(partial.decayT20, 0.15f, 18.0f);
                 partial.peakAmplitude = 0.0f;
                 for (float& value : partial.amplitude) {
                     if (!readFloat(input, value)) {
                         setError(error, "A partial amplitude curve is truncated or invalid.");
                         return false;
                     }
+                    value = std::clamp(value, 0.0f, 4.0f);
                     partial.peakAmplitude = std::max(partial.peakAmplitude, value);
                 }
-                for (float& value : partial.ratio)
+                for (float& value : partial.ratio) {
                     if (!readFloat(input, value)) {
                         setError(error, "A partial frequency curve is truncated or invalid.");
                         return false;
                     }
-                for (float& value : partial.stereo)
+                    value = std::clamp(value, 0.90f, 1.10f);
+                }
+                for (float& value : partial.stereo) {
                     if (!readFloat(input, value)) {
                         setError(error, "A partial stereo curve is truncated or invalid.");
                         return false;
                     }
+                    value = std::clamp(value, -0.85f, 0.85f);
+                }
                 std::uint32_t hasAmplitude = 0;
                 if (!readU32(input, hasAmplitude) || hasAmplitude > 1) {
                     setError(error, "A partial validity flag is invalid.");
@@ -314,6 +353,9 @@ public:
             note.attack = std::clamp(note.attack, 0.003f, 0.18f);
             note.decayT20 = std::clamp(note.decayT20, 0.15f, 18.0f);
             note.sustainGain = std::clamp(note.sustainGain, 0.5f, 2.0f);
+            note.rms = std::clamp(note.rms, 1e-6f, 4.0f);
+            note.stereoCorr = std::clamp(note.stereoCorr, -1.0f, 1.0f);
+            note.stereoWidthDb = std::clamp(note.stereoWidthDb, -48.0f, 24.0f);
         }
 
         if (input.peek() != std::char_traits<char>::eof()) {
