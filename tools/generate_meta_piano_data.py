@@ -246,9 +246,10 @@ def phase_at_frequency(signal: np.ndarray, sr: int, start_s: float,
     )
     # The positive-frequency DFT coefficient of a sine is shifted by -pi/2.
     actual_start_s = start / float(sr)
-    return float(np.angle(phasor) + 0.5 * math.pi -
-                 2.0 * math.pi * frequency_hz *
-                 (actual_start_s - reference_time_s))
+    phase = (float(np.angle(phasor)) + 0.5 * math.pi -
+             2.0 * math.pi * frequency_hz *
+             (actual_start_s - reference_time_s))
+    return float(math.atan2(math.sin(phase), math.cos(phase)))
 
 
 def two_peak_spread(freqs, amplitude, centre, tolerance):
