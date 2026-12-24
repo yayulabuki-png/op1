@@ -18,12 +18,13 @@
 #include <string>
 #include <sstream>
 #include <thread>
+#include <vector>
 
 namespace fmvst {
 namespace detail {
 
 struct RuntimePresetBank {
-    std::array<pianodata::Note, pianodata::kKeys * pianodata::kLayers> notes {};
+    std::vector<pianodata::Note> notes;
     std::array<bool, pianodata::kKeys * pianodata::kLayers> measuredProfiles {};
     std::array<float, pianodata::kBodyModes> bodyHz {};
     std::array<float, pianodata::kBodyModes> bodyTau {};
@@ -255,6 +256,15 @@ private:
             std::this_thread::yield();
 
         auto bank = std::make_unique<RuntimePresetBank>();
+        try {
+            // Keep the large 88-key/four-layer parameter bank off the stack and
+            // out of generated fixed-array constructors in every translation
+            // unit. Only the loaded preset owns this allocation.
+            bank->notes.resize(pianodata::kKeys * pianodata::kLayers);
+        } catch (...) {
+            setError(error, "Could not allocate memory for the measured preset bank.");
+            return false;
+        }
         bank->factoryBodyModes = factoryBodyModes != 0;
         bank->referenceRms = pianodata::kReferenceRms;
         for (int key = 0; key < pianodata::kKeys; ++key) {
