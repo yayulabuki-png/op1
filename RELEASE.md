@@ -1,8 +1,13 @@
-# v0.1.0
+# v1.0.0
 
-Fmvst-Piano 첫 공개 소스.
+Fmvst Piano 1.0.0 릴리스 노트.
 
-- 단일 음색 피아노 합성 엔진 (원본 Fmvst 피아노 엔진 고도화)
-- DataInterface로 실측 데이터 교체 가능
-- Linux / Windows / macOS CI 빌드
-- demo → piano.wav
+- Windows x64 독립 실행형 피아노 앱과 VST3 악기 플러그인 제공
+- 88건반 및 4단계 velocity 실측 데이터를 바탕으로 한 순수 합성 피아노 엔진
+- 최대 128개 동시 음성 렌더링 및 멀티코어 독립 실행형 렌더러
+- MIDI 노트 입력, 서스테인 하프 페달(CC64), 소프트 페달(CC67) 지원
+- WASAPI Shared/Exclusive 오디오 출력과 WinMM 호환 백엔드 제공
+- VST3 설치·제거 스크립트, 서드파티 고지 및 빌드 출처 정보 포함
+- Meta Piano WAV는 오프라인 측정에만 사용하며, 재생용 샘플은 포함하지 않음
+
+Windows 공개 바이너리 배포 전 원본 프로젝트의 재배포 권리 확인이 필요합니다.
