@@ -104,10 +104,10 @@ The analyzer estimates low-order stiff-string inharmonicity to locate stretched
 high-order partials and preserves each measured partial-frequency ratio from
 0.25x to 65.0x through the generated data and preset paths. The 65.0x
 ceiling covers the stiff-string model's theoretical maximum (about 64.006x
-at partial 128 and inharmonicity 0.25); the runtime still omits frequencies
-above its documented audible render limit. The runtime oscillator
-still omits partials above its audible frequency limit. Version-2 presets are required to preserve ratios above 32.0x; use the
-matching current plug-in build for strongly inharmonic presets.
+at partial 128 and inharmonicity 0.25). The synthesis engine still omits
+partials above its documented audible render limit. Version-2 presets preserve
+ratios above 32.0x; older plug-in builds reject these files instead of silently
+truncating them, so use the matching current build for strongly inharmonic tones.
  It warns about clipped, biased,
 phase-cancelled, short, or weakly measured sources instead of presenting every
 import as a complete model.
