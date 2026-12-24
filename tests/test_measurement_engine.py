@@ -81,6 +81,18 @@ class PresetWriterTests(unittest.TestCase):
             "body_residual_right": np.zeros(1024),
             "partials": [None] * 128,
         }
+        def partial_fixture(ratio):
+            return {
+                "phase": 0.25, "secondary_phase": -0.15, "beat": 0.0,
+                "unison_level": 0.0, "decay_t20": 1.4,
+                "amplitude": [0.22] * 22, "ratio": [ratio] * 22,
+                "stereo": [0.0] * 22, "stable_ratio": ratio,
+                "frequency_correction": 1.0,
+            }
+
+        item["inharmonicity"] = 0.06
+        item["partials"][12] = partial_fixture(2.75)
+        item["partials"][13] = partial_fixture(0.40)
         body_metadata = {
             "body_mode_hz": [50.0 + 80.0 * i for i in range(24)],
             "body_mode_tau_s": [0.3] * 24,
@@ -95,6 +107,24 @@ class PresetWriterTests(unittest.TestCase):
             self.assertEqual(header, (1, 88, 4, 128, 27, 22, 10, 24, 1))
             offset = 8 + 9 * 4
             name_length, factory_body_modes = struct.unpack_from("<II", payload, offset)
+            note_offset = offset + 8 + name_length + 4 + 2 * 24 * 4
+            self.assertAlmostEqual(
+                struct.unpack_from("<f", payload, note_offset + 4)[0], 0.06, places=6
+            )
+            first_partial_offset = (
+                note_offset + 8 * 4 + 27 * 4 +
+                2 * 10 * 22 * 4 + 2 * 24 * 4
+            )
+            partial_stride = 5 * 4 + 3 * 22 * 4 + 4
+            ratio_offset = first_partial_offset + 5 * 4 + 22 * 4
+            self.assertAlmostEqual(
+                struct.unpack_from("<f", payload, ratio_offset + 12 * partial_stride)[0],
+                2.75, places=6,
+            )
+            self.assertAlmostEqual(
+                struct.unpack_from("<f", payload, ratio_offset + 13 * partial_stride)[0],
+                0.40, places=6,
+            )
             self.assertEqual(factory_body_modes, 1)
             self.assertEqual(payload[offset + 8:offset + 8 + name_length], b"Test Tone")
             self.assertGreater(report["preset_bytes"], 1000)
@@ -105,6 +135,13 @@ class PresetWriterTests(unittest.TestCase):
             self.assertEqual(quality["sample_rate_range_hz"], [0, 0])
             self.assertEqual(quality["profiles"][0]["analysis_channel"], "unknown")
             self.assertEqual(quality["clipped_profile_count"], 0)
+            self.assertAlmostEqual(quality["profiles"][0]["partial_frequency_ratio_max"],
+                                   2.75, places=6)
+            self.assertAlmostEqual(quality["profiles"][0]["partial_frequency_ratio_min"],
+                                   0.40, places=6)
+            self.assertEqual(
+                quality["profiles"][0]["partial_frequency_ratios_outside_0_90_1_10"], 2
+            )
             self.assertTrue(output.with_suffix(".fmpreset.json").is_file())
 
 

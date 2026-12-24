@@ -268,6 +268,38 @@ class ExpandedSamplePrecisionTests(unittest.TestCase):
         self.assertGreaterEqual(measured["clipping_fraction"], 0.0)
 
 
+class NonFrequencyPrecisionTests(unittest.TestCase):
+    def test_attack_decay_and_stereo_width_are_recovered_together(self):
+        sample_rate = 48000
+        duration = 4.0
+        time = np.arange(int(sample_rate * duration), dtype=np.float64) / sample_rate
+        attack_seconds = 0.030
+        decay_seconds = 1.25
+        envelope = ((1.0 - np.exp(-time / attack_seconds)) *
+                    np.exp(-time / decay_seconds))
+        left = 0.72 * envelope * np.sin(
+            2.0 * np.pi * 440.123456789 * time + 0.47
+        )
+        stereo = np.column_stack((left, 0.5 * left))
+        stream = io.BytesIO()
+        sf.write(stream, stereo, sample_rate, format="WAV", subtype="DOUBLE")
+        measured = MEASUREMENT.analyze_wav(
+            "INSPiano_Vel03_A4_01.wav", stream.getvalue(),
+            strict_format=False,
+        )
+        self.assertGreater(measured["attack"], 0.035)
+        self.assertLess(measured["attack"], 0.080)
+        self.assertAlmostEqual(
+            measured["decay_t20"], decay_seconds * np.log(10.0), delta=0.18
+        )
+        self.assertGreater(measured["stereo_corr"], 0.999)
+        self.assertAlmostEqual(
+            measured["stereo_width_db"], 20.0 * np.log10(1.0 / 3.0), delta=0.12
+        )
+        self.assertTrue(np.isfinite(measured["envelope"]).all())
+        self.assertTrue(np.isfinite(measured["partials"][0]["amplitude"]).all())
+
+
 class PartialDecayFitTests(unittest.TestCase):
     def setUp(self):
         self.times = np.asarray(MEASUREMENT.PARTIAL_TIMES, dtype=np.float64)

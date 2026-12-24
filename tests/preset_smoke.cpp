@@ -65,7 +65,8 @@ void writeNote(std::ostream& output, const fmvst::pianodata::Note& note) {
     }
 }
 
-bool writePreset(const std::filesystem::path& path, float cents) {
+bool writePreset(const std::filesystem::path& path, float cents,
+                 bool aliasSweep = false) {
     std::ofstream output(path, std::ios::binary | std::ios::trunc);
     if (!output)
         return false;
@@ -96,6 +97,28 @@ bool writePreset(const std::filesystem::path& path, float cents) {
     // the previous 0.90..1.10 clamp silently discarded this information.
     custom.partial[12].ratio[10] = 2.75f;
     custom.partial[13].ratio[10] = 0.40f;
+    if (aliasSweep) {
+        custom.inharmonicity = 0.06f;
+        for (auto& band : custom.noise)
+            for (float& value : band) value = 0.f;
+        for (auto& band : custom.noisePan)
+            for (float& value : band) value = 0.f;
+        for (float& value : custom.bodyAmp) value = 0.f;
+        for (float& value : custom.bodyPan) value = 0.f;
+        for (auto& partial : custom.partial) {
+            for (float& value : partial.amplitude) value = 0.f;
+            for (float& value : partial.stereo) value = 0.f;
+            partial.hasAmplitude = false;
+            partial.unisonLevel = 0.f;
+        }
+        auto& swept = custom.partial[100];
+        for (float& value : swept.amplitude) value = 0.25f;
+        for (float& value : swept.ratio) value = 0.50f;
+        for (int point = 10; point < 22; ++point)
+            swept.ratio[point] = 4.0f;
+        swept.hasAmplitude = true;
+        swept.unisonLevel = 0.f;
+    }
     writeNote(output, custom);
     output.close();
     return output.good();
@@ -128,10 +151,12 @@ int main() {
     const auto pathA = temp / "fmvst-measured-preset-instance-a.fmpreset";
     const auto pathB = temp / "fmvst-measured-preset-instance-b.fmpreset";
     const auto invalidPath = temp / "fmvst-measured-preset-invalid.fmpreset";
+    const auto aliasPath = temp / "fmvst-measured-preset-alias-sweep.fmpreset";
 
     constexpr float expectedA = 7.25f;
     constexpr float expectedB = -4.50f;
-    if (!writePreset(pathA, expectedA) || !writePreset(pathB, expectedB)) {
+    if (!writePreset(pathA, expectedA) || !writePreset(pathB, expectedB) ||
+        !writePreset(aliasPath, 0.0f, true)) {
         std::cerr << "Could not write measured preset fixtures.\n";
         return 1;
     }
@@ -168,6 +193,41 @@ int main() {
     if (!near(PianoModel::lookup(60, 80).cents, factoryCents)) {
         std::cerr << "A plug-in instance changed the standalone factory bank.\n";
         return 5;
+    }
+
+    // A measured high partial begins in-band and then sweeps above the
+    // render ceiling. It must be audible before the crossing and muted after.
+    RuntimePresetStore aliasStore;
+    {
+        PianoModel::PresetScope scope(aliasStore);
+        if (!PianoModel::loadPresetFromFile(aliasPath, &error)) {
+            std::cerr << "Alias-sweep preset did not load: " << error << "\\n";
+            return 11;
+        }
+        fmvst::PianoVoice sweptVoice;
+        sweptVoice.prepare(48000.0);
+        sweptVoice.start(0, 60, 80, fmvst::PianoTone{}, 1234);
+        float earlyPeak = 0.f, latePeak = 0.f;
+        bool finite = true;
+        const int totalBlocks = static_cast<int>(1.25 * 48000.0 / fmvst::kChunk);
+        const int lateStart = static_cast<int>(1.0 * 48000.0 / fmvst::kChunk);
+        for (int block = 0; block < totalBlocks; ++block) {
+            float left[fmvst::kChunk] = {};
+            float right[fmvst::kChunk] = {};
+            sweptVoice.render(left, right, fmvst::kChunk);
+            for (int i = 0; i < fmvst::kChunk; ++i) {
+                finite = finite && std::isfinite(left[i]) && std::isfinite(right[i]);
+                const float peak = std::max(std::fabs(left[i]), std::fabs(right[i]));
+                if (block < lateStart) earlyPeak = std::max(earlyPeak, peak);
+                else latePeak = std::max(latePeak, peak);
+            }
+        }
+        if (!finite || earlyPeak <= 1e-9f || latePeak >= 1e-9f) {
+            std::cerr << "High-partial sweep failed: early=" << earlyPeak
+                      << " late=" << latePeak << "\\n";
+            return 12;
+        }
+        PianoModel::resetPreset();
     }
 
     {
@@ -228,6 +288,7 @@ int main() {
     std::filesystem::remove(pathA, ignored);
     std::filesystem::remove(pathB, ignored);
     std::filesystem::remove(invalidPath, ignored);
+    std::filesystem::remove(aliasPath, ignored);
     std::cout << "Per-instance preset isolation, memory-state restore, invalid-file rejection, and factory restore passed.\n";
     return 0;
 }
