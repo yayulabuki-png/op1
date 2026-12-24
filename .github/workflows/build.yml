@@ -387,6 +387,7 @@ jobs:
           Copy-Item -LiteralPath 'tools/install_vst3.ps1' -Destination $packageRoot
           Copy-Item -LiteralPath 'tools/uninstall_vst3.ps1' -Destination $packageRoot
           Copy-Item -LiteralPath 'vst3/INSTALL.md' -Destination $packageRoot
+          Copy-Item -LiteralPath 'THIRD_PARTY_NOTICES.md' -Destination $packageRoot
           Copy-Item -LiteralPath 'BUILD-INFO.txt' -Destination (Join-Path $packageRoot 'BUILD-INFO.txt')
           Compress-Archive -Path "$packageRoot/*" -DestinationPath 'Fmvst-Piano-Windows-x64-VST3.zip' -Force
 
@@ -458,6 +459,7 @@ jobs:
             'release-assets/verify-vst3/install_vst3.ps1',
             'release-assets/verify-vst3/uninstall_vst3.ps1',
             'release-assets/verify-vst3/INSTALL.md',
+            'release-assets/verify-vst3/THIRD_PARTY_NOTICES.md',
             'release-assets/verify-vst3/BUILD-INFO.txt'
           )
           foreach ($path in $requiredVst3Files) {
