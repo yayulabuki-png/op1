@@ -202,6 +202,27 @@ class ExpandedSamplePrecisionTests(unittest.TestCase):
                         f"coarse={coarse[0]}, refined={refined}, expected={expected}",
                 )
 
+    def test_analyzer_refines_off_bin_partial_phase_at_note_onset(self):
+        sample_rate = 96000
+        duration = 1.2
+        time = np.arange(int(sample_rate * duration), dtype=np.float64) / sample_rate
+        frequency = 440.123456789
+        initial_phase = 0.731
+        signal = 0.73 * np.sin(
+            2.0 * np.pi * frequency * time + initial_phase
+        ) * np.exp(-time * 0.18)
+        stream = io.BytesIO()
+        sf.write(stream, signal, sample_rate, format="WAV", subtype="DOUBLE")
+        measured = MEASUREMENT.analyze_wav(
+            "INSPiano_Vel03_A4_01.wav",
+            stream.getvalue(),
+            strict_format=False,
+        )
+        expected = initial_phase + 2.0 * np.pi * frequency * measured["onset_seconds"]
+        actual = measured["partials"][0]["phase"]
+        error = abs(np.angle(np.exp(1j * (actual - expected))))
+        self.assertLess(error, 0.01)
+
     def test_direct_dft_phase_recovers_sine_phase_at_reference_time(self):
         sample_rate = 96000
         duration = 0.8
