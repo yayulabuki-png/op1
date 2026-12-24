@@ -2960,11 +2960,13 @@ public:
         {
             CommandQueue serialQueue;
             CommandQueue parallelQueue;
-            PianoRenderer serialRenderer(serialQueue);
-            PianoRenderer parallelRenderer(parallelQueue);
-            serialRenderer.setParallelRenderingForTesting(false);
-            serialRenderer.prepare(kDefaultWasapiRate);
-            parallelRenderer.prepare(kDefaultWasapiRate);
+            // A PianoRenderer owns 128 large voice states; keep the two
+            // comparison instances off the small Windows test-thread stack.
+            auto serialRenderer = std::make_unique<PianoRenderer>(serialQueue);
+            auto parallelRenderer = std::make_unique<PianoRenderer>(parallelQueue);
+            serialRenderer->setParallelRenderingForTesting(false);
+            serialRenderer->prepare(kDefaultWasapiRate);
+            parallelRenderer->prepare(kDefaultWasapiRate);
 
             for (int voice = 0; voice < kVoiceCount; ++voice) {
                 const int channel = voice / 88;
@@ -2984,8 +2986,8 @@ public:
             // worker wake-up and barrier costs cannot dominate tiny buffers.
             std::array<short, 64 * 2> serialSmallPcm {};
             std::array<short, 64 * 2> parallelSmallPcm {};
-            serialRenderer.renderPcm16(serialSmallPcm.data(), 64);
-            parallelRenderer.renderPcm16(parallelSmallPcm.data(), 64);
+            serialRenderer->renderPcm16(serialSmallPcm.data(), 64);
+            parallelRenderer->renderPcm16(parallelSmallPcm.data(), 64);
             for (size_t sample = 0; sample < serialSmallPcm.size(); ++sample) {
                 const int delta = std::abs(
                     static_cast<int>(serialSmallPcm[sample]) -
@@ -2993,18 +2995,18 @@ public:
                 maximumPcmDelta = std::max(maximumPcmDelta, delta);
             }
             if (maximumPcmDelta > 4 ||
-                parallelRenderer.parallelBlocksForTesting() != 0)
+                parallelRenderer->parallelBlocksForTesting() != 0)
                 return false;
 
             constexpr int comparisonBlocks = 4;
             for (int block = 0; block < comparisonBlocks; ++block) {
                 const auto serialStart = std::chrono::steady_clock::now();
-                serialRenderer.renderPcm16(serialPcm.data(), kDefaultWasapiFrames);
+                serialRenderer->renderPcm16(serialPcm.data(), kDefaultWasapiFrames);
                 serialMilliseconds += std::chrono::duration<double, std::milli>(
                     std::chrono::steady_clock::now() - serialStart).count();
 
                 const auto parallelStart = std::chrono::steady_clock::now();
-                parallelRenderer.renderPcm16(parallelPcm.data(), kDefaultWasapiFrames);
+                parallelRenderer->renderPcm16(parallelPcm.data(), kDefaultWasapiFrames);
                 parallelMilliseconds += std::chrono::duration<double, std::milli>(
                     std::chrono::steady_clock::now() - parallelStart).count();
 
@@ -3026,19 +3028,19 @@ public:
                 }
             }
 
-            if (serialRenderer.activeVoiceCountForTesting() != kVoiceCount ||
-                parallelRenderer.activeVoiceCountForTesting() != kVoiceCount ||
+            if (serialRenderer->activeVoiceCountForTesting() != kVoiceCount ||
+                parallelRenderer->activeVoiceCountForTesting() != kVoiceCount ||
                 maximumPcmDelta > 4 ||
-                (parallelRenderer.renderWorkerCountForTesting() > 1 &&
-                 parallelRenderer.parallelBlocksForTesting() == 0))
+                (parallelRenderer->renderWorkerCountForTesting() > 1 &&
+                 parallelRenderer->parallelBlocksForTesting() == 0))
                 return false;
 
             std::printf(
                 "128-voice multicore parity: render_lanes=%d, parallel_blocks=%llu, "
                 "max_pcm_delta=%d, serial=%.3f ms, parallel=%.3f ms\n",
-                parallelRenderer.renderWorkerCountForTesting(),
+                parallelRenderer->renderWorkerCountForTesting(),
                 static_cast<unsigned long long>(
-                    parallelRenderer.parallelBlocksForTesting()),
+                    parallelRenderer->parallelBlocksForTesting()),
                 maximumPcmDelta, serialMilliseconds, parallelMilliseconds);
         }
         return true;
