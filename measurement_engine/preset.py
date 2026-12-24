@@ -11,6 +11,7 @@ import math
 import statistics
 import struct
 from pathlib import Path
+from typing import Optional
 
 import numpy as np
 
@@ -23,6 +24,10 @@ ENVELOPE_POINTS = 27
 PARTIAL_POINTS = 22
 NOISE_BANDS = 10
 BODY_MODES = 24
+ENVELOPE_TIMES = (0.000, 0.005, 0.010, 0.015, 0.020, 0.030, 0.040, 0.055, 0.075,
+                  0.100, 0.140, 0.200, 0.280, 0.400, 0.560, 0.800, 1.200, 1.800,
+                  2.600, 3.800, 5.500, 8.000, 10.0, 12.0, 14.0, 16.0, 18.0)
+BODY_MEASURE_TIME = 0.920
 
 def _f32(stream, value: float) -> None:
     value = float(value)
@@ -45,20 +50,7 @@ def _body_parameters(item, body_modes):
     residual_left = np.asarray(item["body_residual_left"], dtype=np.float64)
     residual_right = np.asarray(item["body_residual_right"], dtype=np.float64)
     envelope_at_mode_time = float(np.interp(
-        0.92, (0.025, 0.045, 0.070, 0.100, 0.140, 0.200, 0.280, 0.380,
-              0.520, 0.700, 0.920, 1.200, 1.550, 2.000, 2.600, 3.300,
-              4.200, 5.300, 6.700, 8.400, 10.500, 13.000),
-        np.interp(
-            np.asarray((0.025, 0.045, 0.070, 0.100, 0.140, 0.200, 0.280, 0.380,
-                        0.520, 0.700, 0.920, 1.200, 1.550, 2.000, 2.600, 3.300,
-                        4.200, 5.300, 6.700, 8.400, 10.500, 13.000)),
-            np.asarray((0.000, 0.005, 0.010, 0.015, 0.020, 0.030, 0.040, 0.055,
-                        0.075, 0.100, 0.140, 0.200, 0.280, 0.400, 0.560, 0.800,
-                        1.200, 1.800, 2.600, 3.800, 5.500, 8.000, 10.0, 12.0,
-                        14.0, 16.0, 18.0)),
-            np.asarray(item["envelope"]),
-        ),
-    ))
+        BODY_MEASURE_TIME, ENVELOPE_TIMES, item["envelope"], left=0.0, right=0.0))
     sample_rms = max(float(item["sample_rms"]), 1e-12)
     body_amp, body_pan = [], []
     for mode in body_modes:
@@ -76,7 +68,7 @@ def _body_parameters(item, body_modes):
     return body_amp, body_pan
 
 def write_preset(measurements, output: Path, preset_name: str,
-                 body_metadata: dict | None = None) -> dict:
+                 body_metadata: Optional[dict] = None) -> dict:
     if not measurements:
         raise ValueError("no audio profiles were measured")
     keyed = {}
@@ -121,6 +113,7 @@ def write_preset(measurements, output: Path, preset_name: str,
                       PARTIAL_POINTS, NOISE_BANDS, BODY_MODES, len(keyed)):
             _u32(stream, value)
         _u32(stream, len(label_bytes))
+        _u32(stream, 1 if body_metadata else 0)
         stream.write(label_bytes)
         _f32(stream, reference_rms)
         _fixed_floats(stream, body_modes, BODY_MODES, "body-mode frequencies")
