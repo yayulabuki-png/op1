@@ -111,6 +111,96 @@ class PrecisionFrequencyRefinementTests(unittest.TestCase):
         )
 
 
+class ExpandedSamplePrecisionTests(unittest.TestCase):
+    def test_refined_partials_remain_accurate_across_native_sample_rates(self):
+        for sample_rate in (44100, 96000, 192000):
+            duration = 1.2
+            time = np.arange(int(sample_rate * duration), dtype=np.float64) / sample_rate
+            for harmonic in (1, 3, 7, 13):
+                expected = 173.27183 * harmonic * np.sqrt(
+                    1.0 + 0.00043 * (harmonic * harmonic - 1)
+                )
+                signal = (
+                    np.sin(2.0 * np.pi * expected * time + 0.31) *
+                    np.exp(-time * 0.35)
+                )
+                window_seconds = 0.6
+                centre = 0.65
+                start = max(0.0, centre - 0.5 * window_seconds)
+                stop = min(duration, centre + 0.5 * window_seconds)
+                first = int(start * sample_rate)
+                last = int(stop * sample_rate)
+                segment = signal[first:last].copy()
+                segment -= float(np.mean(segment))
+                window = np.hanning(len(segment))
+                nfft = max(
+                    MEASUREMENT.FFT_SIZE,
+                    1 << int(np.ceil(np.log2(len(segment)))),
+                )
+                spectrum = np.abs(np.fft.rfft(segment * window, n=nfft))
+                frequencies = np.fft.rfftfreq(nfft, 1.0 / sample_rate)
+                coarse = MEASUREMENT.peak_in_band(
+                    frequencies, spectrum, expected,
+                    max(3.0, expected * 0.018),
+                )
+                self.assertIsNotNone(coarse)
+                refined = MEASUREMENT.refine_frequency_peak(
+                    signal, sample_rate, start, stop, coarse[0],
+                    search_hz=max(2.0 / (stop - start), 0.5),
+                    iterations=6,
+                )
+                self.assertLessEqual(
+                    abs(refined - expected),
+                    max(1e-5, abs(coarse[0] - expected) * 0.5),
+                    msg=f"{sample_rate} Hz, partial {harmonic}: "
+                        f"coarse={coarse[0]}, refined={refined}, expected={expected}",
+                )
+
+    def test_direct_dft_phase_recovers_sine_phase_at_reference_time(self):
+        sample_rate = 96000
+        duration = 0.8
+        time = np.arange(int(sample_rate * duration), dtype=np.float64) / sample_rate
+        frequency = 523.2511306
+        phase_at_zero = 0.731
+        signal = np.sin(2.0 * np.pi * frequency * time + phase_at_zero)
+        start, stop, reference = 0.0713, 0.5213, 0.0197
+        measured = MEASUREMENT.phase_at_frequency(
+            signal, sample_rate, start, stop, frequency, reference
+        )
+        expected = phase_at_zero + 2.0 * np.pi * frequency * reference
+        error = abs(np.angle(np.exp(1j * (measured - expected))))
+        self.assertLess(error, 1e-3)
+
+    def test_antiphase_stereo_does_not_cancel_the_measurement_signal(self):
+        sample_rate = 48000
+        duration = 1.8
+        time = np.arange(int(sample_rate * duration), dtype=np.float64) / sample_rate
+        frequency = 440.123456789
+        mono = (
+            0.62 * np.sin(2.0 * np.pi * frequency * time + 0.27) +
+            0.13 * np.sin(2.0 * np.pi * 2.0007 * frequency * time - 0.4)
+        ) * np.exp(-time * 0.55)
+        stereo = np.column_stack((mono, -mono))
+        stream = io.BytesIO()
+        sf.write(stream, stereo, sample_rate, format="WAV", subtype="DOUBLE")
+        measured = MEASUREMENT.analyze_wav(
+            "INSPiano_Vel03_A4_01.wav", stream.getvalue(),
+            strict_format=False,
+        )
+        self.assertIn(measured["analysis_channel"], ("left", "right", "side"))
+        self.assertGreater(measured["sample_rms"], 0.05)
+        self.assertGreater(measured["partial_detected_count"], 0)
+        self.assertAlmostEqual(
+            measured["sample_rms"],
+            float(np.sqrt(np.mean(mono * mono))),
+            delta=1e-12,
+        )
+        self.assertTrue(np.isfinite(measured["spectral_centroid_hz"]))
+        self.assertTrue(np.isfinite(measured["spectral_flatness"]))
+        self.assertGreater(measured["frequency_bin_spacing_hz"], 0.0)
+        self.assertGreaterEqual(measured["clipping_fraction"], 0.0)
+
+
 class PartialDecayFitTests(unittest.TestCase):
     def setUp(self):
         self.times = np.asarray(MEASUREMENT.PARTIAL_TIMES, dtype=np.float64)
