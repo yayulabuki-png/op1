@@ -589,6 +589,11 @@ def select_body_modes(measurements):
     profiles = [m for m in measurements
                 if 48 <= m["midi"] <= 84 and m["layer"] in (2, 3, 4)]
     if not profiles:
+        # Sparse libraries may contain only one or two velocity layers.
+        profiles = [m for m in measurements if 48 <= m["midi"] <= 84]
+    if not profiles:
+        profiles = list(measurements)
+    if not profiles:
         return list(BODY_FALLBACK)
     reference = np.asarray(profiles[0]["body_freqs"], dtype=np.float64)
     spectra = []
