@@ -325,7 +325,7 @@ struct PianoModel {
                         std::max(0.f, dst.amplitude[point] * invWeightPower));
                     dst.peakAmplitude = std::max(
                         dst.peakAmplitude, dst.amplitude[point]);
-                    dst.ratio[point] = std::clamp(dst.ratio[point] * inv, 0.90f, 1.10f);
+                    dst.ratio[point] = std::clamp(dst.ratio[point] * inv, 0.50f, 2.00f);
                     dst.stereo[point] = std::clamp(dst.stereo[point] * inv, -0.85f, 0.85f);
                 }
             } else {
