@@ -427,7 +427,11 @@ def analyze_wav(name: str, payload: bytes, strict_format: bool = True):
     # two harmonic indices. This estimate then predicts high-order search
     # centres instead of assuming every partial is at h * f0.
     b_values = []
-    for h in range(2, min(16, PARTIAL_COUNT) + 1):
+    # Use only partials 2 and 3 for this initial fit. Their bounded search
+    # intervals do not overlap neighboring harmonic slots; extending the
+    # bootstrap to high orders would let a very stretched low-order partial
+    # be counted again as a neighboring higher harmonic.
+    for h in range(2, min(3, PARTIAL_COUNT) + 1):
         target = h * f0
         bootstrap_tolerance = max(4.0, min(target * 0.24, f0 * 0.48))
         picked = peak_in_band(freqs, amp, target, bootstrap_tolerance)
@@ -440,9 +444,8 @@ def analyze_wav(name: str, payload: bytes, strict_format: bool = True):
             ),
         )
         ratio2 = (refined_hz / target) ** 2
-        denominator = h * h - ratio2
-        candidate = ((ratio2 - 1.0) / denominator
-                     if abs(denominator) > 1e-9 else -1.0)
+        # For f_h = h*f0*sqrt(1 + B*(h*h - 1)), solve directly for B.
+        candidate = (ratio2 - 1.0) / max(h * h - 1.0, 1e-9)
         if 0.0 <= candidate <= 0.25:
             b_values.append(candidate)
     inharmonicity = float(np.clip(
