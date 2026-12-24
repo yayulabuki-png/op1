@@ -92,7 +92,11 @@ class PresetWriterTests(unittest.TestCase):
 
         item["inharmonicity"] = 0.06
         item["partials"][12] = partial_fixture(64.006)
+        # An intentionally out-of-range curve is clipped to the shared cap,
+        # while its report metadata describes the stored 65.0x limit.
         item["partials"][13] = partial_fixture(0.40)
+        item["partials"][14] = partial_fixture(70.0)
+        item["partials"][14]["stable_ratio"] = 65.0
         body_metadata = {
             "body_mode_hz": [50.0 + 80.0 * i for i in range(24)],
             "body_mode_tau_s": [0.3] * 24,
