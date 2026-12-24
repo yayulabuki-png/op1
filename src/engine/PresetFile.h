@@ -165,6 +165,12 @@ public:
         return current().loadMemory(bytes, size, error);
     }
 
+    static bool readFileBytes(const std::filesystem::path& path,
+                              std::vector<char>& bytes,
+                              std::string* error) {
+        return current().readFileBytesInstance(path, bytes, error);
+    }
+
     static void reset() noexcept {
         current().resetInstance();
     }
@@ -174,6 +180,27 @@ public:
     }
 
 private:
+    bool readFileBytesInstance(const std::filesystem::path& path,
+                               std::vector<char>& bytes,
+                               std::string* error) {
+        bytes.clear();
+        std::ifstream input(path, std::ios::binary);
+        if (!input) {
+            setError(error, "Could not open the measured preset file.");
+            return false;
+        }
+        bytes.assign(std::istreambuf_iterator<char>(input),
+                     std::istreambuf_iterator<char>());
+        if (bytes.empty() || bytes.size() > 32u * 1024u * 1024u) {
+            bytes.clear();
+            setError(error, "The measured preset file is empty or exceeds 32 MiB.");
+            return false;
+        }
+        if (error != nullptr)
+            error->clear();
+        return true;
+    }
+
     bool loadFile(const std::filesystem::path& path, std::string* error) {
         std::ifstream input(path, std::ios::binary);
         if (!input) {
