@@ -448,7 +448,12 @@ def analyze_wav(name: str, payload: bytes, strict_format: bool = True):
         ratio2 = (refined_hz / target) ** 2
         # For f_h = h*f0*sqrt(1 + B*(h*h - 1)), solve directly for B.
         candidate = (ratio2 - 1.0) / max(h * h - 1.0, 1e-9)
-        if 0.0 <= candidate <= 0.25:
+        # Keep a small numerical guard above the declared B ceiling:
+        # a source exactly at B=0.25 can estimate a few 1e-8 high after
+        # float-windowing and frequency refinement. The final model value is
+        # still clipped to 0.25 below; this guard only prevents a valid edge
+        # measurement from being discarded in favour of the fallback value.
+        if 0.0 <= candidate <= 0.2505:
             b_values.append(candidate)
     inharmonicity = float(np.clip(
         statistics.median(b_values) if b_values else 0.0002,
