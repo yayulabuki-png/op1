@@ -99,6 +99,11 @@ def write_preset(measurements, output: Path, preset_name: str,
     if any(not math.isfinite(v) or v <= 0.0 or v > 10.0 for v in body_tau):
         raise ValueError("invalid body-mode decay time")
 
+    preserve_factory_body_modes = bool(
+        body_metadata and
+        body_metadata.get("source_release") == "meta-piano-v1.0.1"
+    )
+
     label = preset_name.strip() or "Measured Tone"
     label_bytes = label.encode("utf-8")
     if len(label_bytes) > 128:
@@ -113,7 +118,7 @@ def write_preset(measurements, output: Path, preset_name: str,
                       PARTIAL_POINTS, NOISE_BANDS, BODY_MODES, len(keyed)):
             _u32(stream, value)
         _u32(stream, len(label_bytes))
-        _u32(stream, 1 if body_metadata else 0)
+        _u32(stream, 1 if preserve_factory_body_modes else 0)
         stream.write(label_bytes)
         _f32(stream, reference_rms)
         _fixed_floats(stream, body_modes, BODY_MODES, "body-mode frequencies")
@@ -205,6 +210,7 @@ def write_preset(measurements, output: Path, preset_name: str,
         "format": "Fmvst measured tone preset",
         "format_version": VERSION,
         "preset_name": label,
+        "factory_body_modes": preserve_factory_body_modes,
         "source_audio_profiles": len(keyed),
         "key_coverage_count": key_coverage,
         "key_coverage_percent": round(100.0 * key_coverage / KEYS, 2),
