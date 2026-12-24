@@ -33,7 +33,7 @@ enum ParameterId : ParamID {
     kSoftPedalId  = 1007
 };
 
-constexpr int kVoiceCount = 64;
+constexpr int kVoiceCount = 128;
 constexpr int32 kStateMagic = 0x4F503150; // "OP1P"
 
 struct ParameterCursor {

@@ -1,0 +1,106 @@
+diff --git a/include/pa_win_wasapi.h b/include/pa_win_wasapi.h
+index 0000000..0000000 100644
+--- a/include/pa_win_wasapi.h
++++ b/include/pa_win_wasapi.h
+@@ -82,6 +82,9 @@ typedef enum PaWasapiFlags
+     /* use Passthrough mode for sending encoded audio data in PCM containers to the audio device,
+        refer to Microsoft documentation "Representing Formats for IEC 61937 Transmissions" for more
+        details about data representation and stream configuration */
+     paWinWasapiPassthrough              = (1 << 7),
++
++    /* request the matching IAudioClient3 shared-mode engine period when the format/period is supported */
++    paWinWasapiUseAudioClient3           = (1 << 8),
+ }
+ PaWasapiFlags;
+@@ -105,6 +109,7 @@ PaWasapiFlags;
+ #define paWinWasapiExplicitSampleFormat  (paWinWasapiExplicitSampleFormat)
+ #define paWinWasapiAutoConvert           (paWinWasapiAutoConvert)
+ #define paWinWasapiPassthrough           (paWinWasapiPassthrough)
++#define paWinWasapiUseAudioClient3       (paWinWasapiUseAudioClient3)
+ 
+ 
+ /* Stream state.
+diff --git a/src/hostapi/wasapi/pa_win_wasapi.c b/src/hostapi/wasapi/pa_win_wasapi.c
+index 0000000..0000000 100644
+--- a/src/hostapi/wasapi/pa_win_wasapi.c
++++ b/src/hostapi/wasapi/pa_win_wasapi.c
+@@ -3375,6 +3375,7 @@ static HRESULT CreateAudioClient(const PaDeviceInfo *baseDeviceInfo, PaWasapiStr
+     UINT32 framesPerLatency          = userFramesPerBuffer;
+     IAudioClient *audioClient        = NULL;
+     REFERENCE_TIME eventPeriodicity  = 0;
++    BOOL initializedWithAudioClient3 = FALSE;
+ 
+     // Assume default failure due to some reason
+     (*pa_error) = paInvalidDevice;
+@@ -3420,6 +3421,62 @@ static HRESULT CreateAudioClient(const PaDeviceInfo *baseDeviceInfo, PaWasapiStr
+         }
+     }
+ 
++    /*
++        Windows 10+ can expose a low-latency shared-mode period through
++        IAudioClient3. Use it only for output-only callback streams, and only
++        when the requested format and exact callback period are supported.
++        Otherwise keep the established PortAudio path with AutoConvertPCM.
++    */
++#if defined(__IAudioClient3_INTERFACE_DEFINED__)
++    if (pSub->shareMode == AUDCLNT_SHAREMODE_SHARED &&
++        output && !fullDuplex && !pSub->params.blocking &&
++        userFramesPerBuffer > 0 &&
++        (pSub->params.wasapi_params.flags & paWinWasapiUseAudioClient3))
++    {
++        IAudioClient3 *audioClient3 = NULL;
++        UINT32 defaultPeriod = 0;
++        UINT32 fundamentalPeriod = 0;
++        UINT32 minimumPeriod = 0;
++        UINT32 maximumPeriod = 0;
++
++        if (SUCCEEDED(IAudioClient_QueryInterface(audioClient,
++                &pa_IID_IAudioClient3, (void **)&audioClient3)))
++        {
++            hr = IAudioClient3_GetSharedModeEnginePeriod(
++                audioClient3, &pSub->wavexu.ext.Format,
++                &defaultPeriod, &fundamentalPeriod,
++                &minimumPeriod, &maximumPeriod);
++
++            if (SUCCEEDED(hr) && fundamentalPeriod > 0 &&
++                minimumPeriod > 0 && maximumPeriod >= minimumPeriod &&
++                defaultPeriod >= minimumPeriod && defaultPeriod <= maximumPeriod &&
++                userFramesPerBuffer >= minimumPeriod &&
++                userFramesPerBuffer <= maximumPeriod &&
++                (userFramesPerBuffer % fundamentalPeriod) == 0)
++            {
++                hr = IAudioClient3_InitializeSharedAudioStream(
++                    audioClient3, AUDCLNT_STREAMFLAGS_EVENTCALLBACK,
++                    userFramesPerBuffer, &pSub->wavexu.ext.Format, NULL);
++                if (SUCCEEDED(hr))
++                {
++                    // The Windows shared engine now wakes at the exact
++                    // application block period. Do not pass the legacy
++                    // AUTOCONVERT/SRC flags to InitializeSharedAudioStream.
++                    pSub->streamFlags = AUDCLNT_STREAMFLAGS_EVENTCALLBACK;
++                    pSub->period = MakeHnsPeriod(
++                        userFramesPerBuffer,
++                        pSub->wavexu.ext.Format.nSamplesPerSec);
++                    framesPerLatency = userFramesPerBuffer;
++                    initializedWithAudioClient3 = TRUE;
++                }
++            }
++            IAudioClient3_Release(audioClient3);
++        }
++    }
++#endif
++
++    if (!initializedWithAudioClient3)
++    {
+     // Calculate host buffer size
+     if ((pSub->shareMode != AUDCLNT_SHAREMODE_EXCLUSIVE) &&
+         (!pSub->streamFlags || ((pSub->streamFlags & AUDCLNT_STREAMFLAGS_EVENTCALLBACK) == 0)))
+@@ -3666,7 +3723,8 @@ static HRESULT CreateAudioClient(const PaDeviceInfo *baseDeviceInfo, PaWasapiStr
+             &pSub->wavexu.ext.Format,
+             NULL);
+     }
++    }
+ 
+     // Error has no workaround, fail completely
+     if (FAILED(hr))
+     {

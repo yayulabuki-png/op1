@@ -434,6 +434,150 @@ int main() {
           voice.measuredStereoWidthCorrection() <= 1.8f,
           "additive stereo width is calibrated within safe bounds");
 
+    // The 32-frame DSP kernel remains unchanged. Steady-state oscillator
+    // frequency/stereo coefficients refresh every 96 samples; pitch glide
+    // temporarily returns to the original 32-sample update cadence.
+    PianoVoice cadenceVoice;
+    cadenceVoice.prepare(48000.0);
+    cadenceVoice.start(0, 60, 96, tone, 31);
+    const int initialFrequencyUpdates =
+        cadenceVoice.oscillatorFrequencyUpdateCountForTesting();
+    float cadenceLeft[kChunk] = {}, cadenceRight[kChunk] = {};
+    cadenceVoice.render(cadenceLeft, cadenceRight, kChunk);
+    check(cadenceVoice.oscillatorFrequencyUpdateCountForTesting() ==
+              initialFrequencyUpdates,
+          "oscillator coefficients are reused through the first 32-frame block");
+    cadenceVoice.render(cadenceLeft, cadenceRight, kChunk);
+    check(cadenceVoice.oscillatorFrequencyUpdateCountForTesting() ==
+              initialFrequencyUpdates,
+          "oscillator coefficients are reused through the second 32-frame block");
+    cadenceVoice.render(cadenceLeft, cadenceRight, kChunk);
+    check(cadenceVoice.oscillatorFrequencyUpdateCountForTesting() ==
+              initialFrequencyUpdates,
+          "oscillator coefficients are reused through the third 32-frame block");
+    cadenceVoice.render(cadenceLeft, cadenceRight, kChunk);
+    check(cadenceVoice.oscillatorFrequencyUpdateCountForTesting() ==
+              initialFrequencyUpdates + 1,
+          "oscillator coefficients refresh after 96 audio samples");
+
+    // Compare the optimized 96-sample refresh against a 32-sample reference
+    // at the target 96 kHz rate to bound the audible trajectory difference.
+    PianoVoice refresh96Voice, refresh32Reference;
+    refresh96Voice.prepare(96000.0);
+    refresh32Reference.prepare(96000.0);
+    refresh96Voice.start(0, 60, 112, tone, 313);
+    refresh32Reference.start(0, 60, 112, tone, 313);
+    refresh32Reference.setOscillatorRefreshPeriodForTesting(32);
+    double refreshDifferenceEnergy = 0.0;
+    double refreshReferenceEnergy = 0.0;
+    bool refreshOutputsFinite = true;
+    constexpr int kRefreshComparisonBlocks = 256;
+    for (int block = 0; block < kRefreshComparisonBlocks; ++block) {
+        float optimizedL[kChunk] = {}, optimizedR[kChunk] = {};
+        float referenceL[kChunk] = {}, referenceR[kChunk] = {};
+        refresh96Voice.render(optimizedL, optimizedR, kChunk);
+        refresh32Reference.render(referenceL, referenceR, kChunk);
+        refreshOutputsFinite = refreshOutputsFinite &&
+            finiteBuffer(optimizedL, kChunk) && finiteBuffer(optimizedR, kChunk) &&
+            finiteBuffer(referenceL, kChunk) && finiteBuffer(referenceR, kChunk);
+        for (int frame = 0; frame < kChunk; ++frame) {
+            const double deltaL = optimizedL[frame] - referenceL[frame];
+            const double deltaR = optimizedR[frame] - referenceR[frame];
+            refreshDifferenceEnergy += deltaL * deltaL + deltaR * deltaR;
+            refreshReferenceEnergy +=
+                double(referenceL[frame]) * referenceL[frame] +
+                double(referenceR[frame]) * referenceR[frame];
+        }
+    }
+    const double refreshRelativeError = std::sqrt(
+        refreshDifferenceEnergy / std::max(1e-18, refreshReferenceEnergy));
+    check(refreshOutputsFinite && refreshRelativeError < 0.025,
+          "96-sample oscillator refresh stays within 2.5% relative RMS of 32-sample reference");
+
+    // Probe slower high-polyphony refresh periods against a 32-sample
+    // reference in the bass, middle, and upper registers. Only 128 samples
+    // is enabled by default until longer periods are proven acoustically safe.
+    constexpr std::array<int, 3> refreshTestNotes = {21, 60, 88};
+    constexpr std::array<int, 3> refreshPeriodCandidates = {128, 160, 192};
+    for (const int refreshPeriod : refreshPeriodCandidates) {
+        bool candidatePassesAllRegisters = true;
+        for (const int refreshNote : refreshTestNotes) {
+            auto optimizedVoice = std::make_unique<PianoVoice>();
+            auto referenceVoice = std::make_unique<PianoVoice>();
+            optimizedVoice->prepare(96000.0);
+            referenceVoice->prepare(96000.0);
+            optimizedVoice->start(
+                0, refreshNote, 112, tone, 313 + refreshNote);
+            referenceVoice->start(
+                0, refreshNote, 112, tone, 313 + refreshNote);
+            optimizedVoice->setOscillatorRefreshPeriodForTesting(refreshPeriod);
+            referenceVoice->setOscillatorRefreshPeriodForTesting(32);
+            double differenceEnergy = 0.0;
+            double referenceEnergy = 0.0;
+            bool outputsFinite = true;
+            constexpr int comparisonBlocks = 192;
+            for (int block = 0; block < comparisonBlocks; ++block) {
+                float optimizedL[kChunk] = {}, optimizedR[kChunk] = {};
+                float referenceL[kChunk] = {}, referenceR[kChunk] = {};
+                optimizedVoice->render(optimizedL, optimizedR, kChunk);
+                referenceVoice->render(referenceL, referenceR, kChunk);
+                outputsFinite = outputsFinite &&
+                    finiteBuffer(optimizedL, kChunk) && finiteBuffer(optimizedR, kChunk) &&
+                    finiteBuffer(referenceL, kChunk) && finiteBuffer(referenceR, kChunk);
+                for (int frame = 0; frame < kChunk; ++frame) {
+                    const double deltaL = optimizedL[frame] - referenceL[frame];
+                    const double deltaR = optimizedR[frame] - referenceR[frame];
+                    differenceEnergy += deltaL * deltaL + deltaR * deltaR;
+                    referenceEnergy +=
+                        double(referenceL[frame]) * referenceL[frame] +
+                        double(referenceR[frame]) * referenceR[frame];
+                }
+            }
+            const double relativeError = std::sqrt(
+                differenceEnergy / std::max(1e-18, referenceEnergy));
+            candidatePassesAllRegisters = candidatePassesAllRegisters &&
+                outputsFinite && relativeError < 0.025;
+            std::printf(
+                "oscillator refresh probe: samples=%d, note=%d, relative_rms=%.5f\\n",
+                refreshPeriod, refreshNote, relativeError);
+        }
+        if (refreshPeriod == 128) {
+            check(candidatePassesAllRegisters,
+                  "128-sample high-polyphony refresh remains within 2.5% RMS in all registers");
+        }
+    }
+
+    // During pitch glide, the optimized voice must match the fast-refresh
+    // reference because both paths deliberately use the 32-sample cadence.
+    PianoVoice glideOptimized, glideReference;
+    glideOptimized.prepare(96000.0);
+    glideReference.prepare(96000.0);
+    glideOptimized.start(0, 67, 112, tone, 314);
+    glideReference.start(0, 67, 112, tone, 314);
+    glideReference.setOscillatorRefreshPeriodForTesting(32);
+    glideOptimized.setGlide(1.5, 0.05);
+    glideReference.setGlide(1.5, 0.05);
+    double glideDifferenceEnergy = 0.0;
+    double glideReferenceEnergy = 0.0;
+    for (int block = 0; block < 96; ++block) {
+        float optimizedL[kChunk] = {}, optimizedR[kChunk] = {};
+        float referenceL[kChunk] = {}, referenceR[kChunk] = {};
+        glideOptimized.render(optimizedL, optimizedR, kChunk);
+        glideReference.render(referenceL, referenceR, kChunk);
+        for (int frame = 0; frame < kChunk; ++frame) {
+            const double deltaL = optimizedL[frame] - referenceL[frame];
+            const double deltaR = optimizedR[frame] - referenceR[frame];
+            glideDifferenceEnergy += deltaL * deltaL + deltaR * deltaR;
+            glideReferenceEnergy +=
+                double(referenceL[frame]) * referenceL[frame] +
+                double(referenceR[frame]) * referenceR[frame];
+        }
+    }
+    const double glideRelativeError = std::sqrt(
+        glideDifferenceEnergy / std::max(1e-18, glideReferenceEnergy));
+    check(glideRelativeError < 1e-6,
+          "pitch glide retains bit-near-identical 32-sample oscillator refresh");
+
     float peak = 0;
     for (int block = 0; block < 24; ++block) {
         float left[kChunk] = {}, right[kChunk] = {};

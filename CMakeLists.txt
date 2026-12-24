@@ -5,6 +5,39 @@ set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
 option(FMVST_BUILD_STANDALONE "Build the native Windows standalone piano app" ON)
+option(FMVST_ENABLE_ASIO "Build standalone with the Steinberg ASIO host API (requires ASIO SDK licensing)" OFF)
+
+if(WIN32 AND FMVST_BUILD_STANDALONE)
+  enable_language(C)
+  include(FetchContent)
+  find_package(Git REQUIRED)
+  set(PA_BUILD_SHARED_LIBS OFF CACHE BOOL "" FORCE)
+  set(PA_BUILD_TESTS OFF CACHE BOOL "" FORCE)
+  set(PA_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
+  set(PA_USE_WASAPI ON CACHE BOOL "" FORCE)
+  set(PA_USE_WMME ON CACHE BOOL "" FORCE)
+  set(PA_USE_DS OFF CACHE BOOL "" FORCE)
+  set(PA_USE_WDMKS OFF CACHE BOOL "" FORCE)
+  set(PA_USE_WDMKS_DEVICE_INFO OFF CACHE BOOL "" FORCE)
+  set(PA_USE_ASIO ${FMVST_ENABLE_ASIO} CACHE BOOL "" FORCE)
+
+  FetchContent_Declare(portaudio
+    GIT_REPOSITORY https://github.com/PortAudio/portaudio.git
+    GIT_TAG 628552cae0e9fefc3d035cc86ad93fa7574928cf
+    GIT_SHALLOW FALSE
+    PATCH_COMMAND ${GIT_EXECUTABLE} apply --whitespace=nowarn
+      "${CMAKE_CURRENT_SOURCE_DIR}/cmake/patches/portaudio-wasapi-audioclient3.patch"
+  )
+  FetchContent_MakeAvailable(portaudio)
+  if(MSVC)
+    set_property(TARGET portaudio PROPERTY
+      MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>"
+    )
+  endif()
+  if(FMVST_ENABLE_ASIO)
+    message(STATUS "ASIO enabled: ensure the Steinberg ASIO SDK licensing terms are satisfied before external distribution.")
+  endif()
+endif()
 
 find_package(Python3 3.8 REQUIRED COMPONENTS Interpreter)
 set(FMVST_GENERATED_DATA_DIR "${CMAKE_CURRENT_BINARY_DIR}/generated-data")
@@ -98,7 +131,11 @@ if(WIN32 AND FMVST_BUILD_STANDALONE)
   target_compile_definitions(fmvst_standalone PRIVATE
     UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN
   )
-  target_link_libraries(fmvst_standalone PRIVATE winmm comctl32 user32 gdi32 ${FMVST_STANDALONE_SIMD_TARGET})
+  target_link_libraries(fmvst_standalone PRIVATE
+    winmm comctl32 user32 gdi32 avrt
+    ${FMVST_STANDALONE_SIMD_TARGET}
+    portaudio
+  )
   if(MSVC)
     target_compile_options(fmvst_standalone PRIVATE /O2)
     set_property(TARGET fmvst_standalone PROPERTY
