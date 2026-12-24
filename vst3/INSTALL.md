@@ -33,3 +33,5 @@ Open PowerShell as Administrator in the extracted package folder and run:
 The script removes only `Fmvst Piano.vst3` from the VST3 destination. PowerShell's `-WhatIf` option previews the removal without changing files.
 
 The package targets Windows x64. The included installer and uninstaller scripts can be inspected before execution.
+
+The package also includes `THIRD_PARTY_NOTICES.md`, which records the licenses and pinned upstream revisions for bundled third-party components and the Meta Piano measurement source.
