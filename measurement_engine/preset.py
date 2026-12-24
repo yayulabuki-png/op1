@@ -185,9 +185,33 @@ def write_preset(measurements, output: Path, preset_name: str,
     for item in measurements:
         partials = [p for p in item.get("partials", []) if p is not None]
         decay_fitted = sum(1 for p in partials if p.get("decay_t20_fitted", False))
+        frequency_corrections = [
+            1200.0 * math.log2(max(float(p.get("frequency_correction", 1.0)), 1e-12))
+            for p in partials
+        ]
         profile_quality.append({
             "midi": int(item["midi"]),
             "layer": int(item["layer"]),
+            "sample_rate_hz": int(item.get("sample_rate", 0)),
+            "sample_subtype": str(item.get("subtype", "unknown")),
+            "channels": int(item.get("channels", 0)),
+            "analysis_channel": str(item.get("analysis_channel", "unknown")),
+            "peak_dbfs": float(item.get("peak_dbfs", 0.0)),
+            "clipping_fraction": float(item.get("clipping_fraction", 0.0)),
+            "dc_offset": float(item.get("dc_offset", 0.0)),
+            "spectral_centroid_hz": float(item.get("spectral_centroid_hz", 0.0)),
+            "spectral_flatness": float(item.get("spectral_flatness", 0.0)),
+            "mid_side_cancellation_db": float(item.get("mid_side_cancellation_db", 0.0)),
+            "frequency_bin_spacing_hz": float(item.get("frequency_bin_spacing_hz", 0.0)),
+            "stable_fft_window_seconds": float(item.get("stable_fft_window_seconds", 0.0)),
+            "median_frequency_refinement_cents": (
+                float(statistics.median(frequency_corrections))
+                if frequency_corrections else 0.0
+            ),
+            "max_abs_frequency_refinement_cents": (
+                float(max(abs(value) for value in frequency_corrections))
+                if frequency_corrections else 0.0
+            ),
             "partial_detection_ratio": float(item.get("partial_detection_ratio", 0.0)),
             "partial_detected_count": int(item.get("partial_detected_count", len(partials))),
             "partial_searchable_count": int(item.get("partial_searchable_count", PARTIALS)),
@@ -198,6 +222,14 @@ def write_preset(measurements, output: Path, preset_name: str,
     detection_ratios = [p["partial_detection_ratio"] for p in profile_quality]
     decay_fit_ratios = [p["decay_fit_ratio"] for p in profile_quality]
     recommendations = []
+    if any(p["clipping_fraction"] > 1e-5 for p in profile_quality):
+        recommendations.append("One or more source recordings contain near-full-scale clipping; re-record or lower the input gain before measurement.")
+    if any(p["dc_offset"] > 0.01 for p in profile_quality):
+        recommendations.append("Review source DC offsets; remove hardware or interface bias before capturing precision measurements.")
+    if any(p["mid_side_cancellation_db"] < -12.0 for p in profile_quality):
+        recommendations.append("Some stereo sources have strong mid-channel cancellation; inspect microphone polarity and phase alignment.")
+    if any(p["duration_seconds"] < 1.0 for p in profile_quality):
+        recommendations.append("Some notes are shorter than one second; longer natural tails improve decay and resonance estimation.")
     if key_coverage < 44:
         recommendations.append("Measure more keys across the keyboard, especially bass, middle, and treble registers.")
     if len(layers_covered) < 4:
@@ -220,6 +252,20 @@ def write_preset(measurements, output: Path, preset_name: str,
         "measurement_quality": {
             "median_partial_detection_ratio": float(np.median(detection_ratios)) if detection_ratios else 0.0,
             "median_decay_fit_ratio": float(np.median(decay_fit_ratios)) if decay_fit_ratios else 0.0,
+            "sample_rate_range_hz": [
+                min((p["sample_rate_hz"] for p in profile_quality), default=0),
+                max((p["sample_rate_hz"] for p in profile_quality), default=0),
+            ],
+            "analysis_channel_counts": {
+                channel: sum(1 for p in profile_quality if p["analysis_channel"] == channel)
+                for channel in sorted({p["analysis_channel"] for p in profile_quality})
+            },
+            "clipped_profile_count": sum(
+                1 for p in profile_quality if p["clipping_fraction"] > 1e-5
+            ),
+            "stereo_cancellation_profile_count": sum(
+                1 for p in profile_quality if p["mid_side_cancellation_db"] < -12.0
+            ),
             "profiles": profile_quality,
             "recommendations": recommendations,
         },
