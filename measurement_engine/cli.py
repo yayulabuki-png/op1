@@ -162,8 +162,10 @@ def measure_folder(input_dir: Path, output: Path, preset_name: str,
     if body_modes_file and body_modes_file.is_file():
         body_metadata = json.loads(body_modes_file.read_text(encoding="utf-8"))
     report = write_preset(measurements, output, preset_name, body_metadata)
-    report["input_directory"] = str(root)
-    report["mapping_csv"] = str(mapping_file) if mapping_file else None
+    # Presets may be shared with other machines; keep local absolute paths
+    # out of the sidecar while preserving the useful source filenames/hashes.
+    report["input_folder_name"] = root.name
+    report["mapping_csv"] = mapping_file.name if mapping_file else None
     report["source_sha256"] = source_hashes
     report_path = output.with_suffix(output.suffix + ".json")
     report_path.write_text(json.dumps(report, ensure_ascii=False, indent=2),
