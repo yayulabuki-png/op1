@@ -376,11 +376,12 @@ jobs:
           # as Standalone. Keep it inside Contents/Resources so it follows the
           # installed plug-in and can be found relative to the loaded module.
           $resources = Join-Path $bundle.FullName 'Contents/Resources'
-          New-Item -ItemType Directory -Force -Path $resources | Out-Null
-          Copy-Item -LiteralPath 'measurement_engine' -Destination $resources -Recurse -Force
-          Copy-Item -LiteralPath 'requirements-measurement.txt' -Destination $resources
+          $measurementEngine = Join-Path $resources 'measurement_engine'
           $resourceTools = Join-Path $resources 'tools'
+          New-Item -ItemType Directory -Force -Path $measurementEngine | Out-Null
           New-Item -ItemType Directory -Force -Path $resourceTools | Out-Null
+          Copy-Item -Path 'measurement_engine/*' -Destination $measurementEngine -Recurse -Force
+          Copy-Item -LiteralPath 'requirements-measurement.txt' -Destination $resources
           Copy-Item -LiteralPath 'tools/__init__.py' -Destination $resourceTools
           Copy-Item -LiteralPath 'tools/generate_meta_piano_data.py' -Destination $resourceTools
 
