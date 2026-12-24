@@ -14,6 +14,11 @@ try {
     if (-not (Test-Path -LiteralPath $installed -PathType Container)) {
         throw 'Installer did not create the VST3 bundle.'
     }
+
+    $installedNotices = Join-Path $installed 'THIRD_PARTY_NOTICES.md'
+    if (-not (Test-Path -LiteralPath $installedNotices -PathType Leaf)) {
+        throw 'Installed VST3 bundle does not contain THIRD_PARTY_NOTICES.md.'
+    }
     $installedBinary = Get-ChildItem -LiteralPath (Join-Path $installed 'Contents') -Recurse -File |
         Where-Object { $_.Extension -eq '.vst3' } |
         Select-Object -First 1
