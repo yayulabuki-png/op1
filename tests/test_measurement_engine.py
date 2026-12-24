@@ -101,6 +101,10 @@ class PresetWriterTests(unittest.TestCase):
             self.assertEqual(report["preset_file"], "measured.fmpreset")
             self.assertNotIn(str(directory), output.with_suffix(".fmpreset.json").read_text(encoding="utf-8"))
             self.assertFalse(report["contains_pcm_audio"])
+            quality = report["measurement_quality"]
+            self.assertEqual(quality["sample_rate_range_hz"], [0, 0])
+            self.assertEqual(quality["profiles"][0]["analysis_channel"], "unknown")
+            self.assertEqual(quality["clipped_profile_count"], 0)
             self.assertTrue(output.with_suffix(".fmpreset.json").is_file())
 
 
