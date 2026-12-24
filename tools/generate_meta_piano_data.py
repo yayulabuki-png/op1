@@ -728,9 +728,13 @@ def analyze_wav(name: str, payload: bytes, strict_format: bool = True):
         p["stereo"] = np.clip(np.asarray(stereo_tracks[h], dtype=np.float64), -0.85, 0.85).tolist()
 
     detected_partial_count = sum(1 for partial in partials if partial is not None)
+    # Use the same stiff-string prediction as the actual partial search.
+    # Counting h*f0 here overstates the searchable bank for strongly
+    # inharmonic notes because upper partials can cross the analysis ceiling
+    # much earlier than an integer-harmonic model predicts.
     searchable_partial_count = sum(
         1 for harmonic in range(1, PARTIAL_COUNT + 1)
-        if harmonic * f0 < sr * 0.47
+        if predicted_partial_hz(harmonic) < sr * 0.47
     )
     partial_detection_ratio = (
         detected_partial_count / max(searchable_partial_count, 1)
