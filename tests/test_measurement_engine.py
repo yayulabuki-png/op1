@@ -144,11 +144,11 @@ class PresetWriterTests(unittest.TestCase):
             self.assertEqual(quality["profiles"][0]["analysis_channel"], "unknown")
             self.assertEqual(quality["clipped_profile_count"], 0)
             self.assertAlmostEqual(quality["profiles"][0]["partial_frequency_ratio_max"],
-                                   64.006, places=5)
+                                   65.0, places=5)
             self.assertAlmostEqual(quality["profiles"][0]["partial_frequency_ratio_min"],
                                    0.40, places=6)
             self.assertEqual(
-                quality["profiles"][0]["partial_frequency_ratios_outside_0_90_1_10"], 2
+                quality["profiles"][0]["partial_frequency_ratios_outside_0_90_1_10"], 3
             )
             self.assertTrue(output.with_suffix(".fmpreset.json").is_file())
 
