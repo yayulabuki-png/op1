@@ -236,8 +236,13 @@ private:
         std::lock_guard<std::mutex> guard(writerMutex_);
         char magic[8] {};
         input.read(magic, sizeof(magic));
-        static constexpr char expected[8] = {'F','M','V','S','T','P','1','\0'};
-        if (!input || std::memcmp(magic, expected, sizeof(magic)) != 0) {
+        static constexpr char expectedV1[8] = {'F','M','V','S','T','P','1','\0'};
+        static constexpr char expectedV2[8] = {'F','M','V','S','T','P','2','\0'};
+        const bool magicV1 = input && std::memcmp(
+            magic, expectedV1, sizeof(magic)) == 0;
+        const bool magicV2 = input && std::memcmp(
+            magic, expectedV2, sizeof(magic)) == 0;
+        if (!magicV1 && !magicV2) {
             setError(error, "This is not a supported Fmvst .fmpreset file.");
             return false;
         }
@@ -258,7 +263,8 @@ private:
         const std::uint32_t noiseBands = header[6];
         const std::uint32_t bodyModes = header[7];
         const std::uint32_t profileCount = header[8];
-        if (version != 1 || keyCount != pianodata::kKeys ||
+        if (((version == 1) != magicV1) ||
+            (version != 1 && version != 2) || keyCount != pianodata::kKeys ||
             layerCount != pianodata::kLayers ||
             partialCount != pianodata::kPartials ||
             envelopePoints != pianodata::kEnvelopePoints ||
@@ -343,6 +349,12 @@ private:
                 return false;
             }
         }
+
+        // Version 1 presets used the former 32x ceiling. Keep their
+        // historical interpretation while version 2 carries the expanded
+        // 65x range. Older plug-ins reject v2 rather than silently truncating it.
+        const float maximumPartialFrequencyRatio = version == 1
+            ? 32.0f : kMaxPartialFrequencyRatio;
 
         std::array<bool, pianodata::kKeys * pianodata::kLayers> seen {};
         for (std::uint32_t profile = 0; profile < profileCount; ++profile) {
@@ -438,7 +450,7 @@ private:
                         return false;
                     }
                     value = std::clamp(value, kMinPartialFrequencyRatio,
-                                       kMaxPartialFrequencyRatio);
+                                       maximumPartialFrequencyRatio);
                 }
                 for (float& value : partial.stereo) {
                     if (!readFloat(input, value)) {
