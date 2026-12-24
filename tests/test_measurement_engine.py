@@ -129,6 +129,10 @@ class PresetWriterTests(unittest.TestCase):
                 struct.unpack_from("<f", payload, ratio_offset + 13 * partial_stride)[0],
                 0.40, places=6,
             )
+            self.assertAlmostEqual(
+                struct.unpack_from("<f", payload, ratio_offset + 14 * partial_stride)[0],
+                65.0, places=5,
+            )
             self.assertEqual(factory_body_modes, 1)
             self.assertEqual(payload[offset + 8:offset + 8 + name_length], b"Test Tone")
             self.assertGreater(report["preset_bytes"], 1000)
