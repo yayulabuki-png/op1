@@ -188,7 +188,7 @@ private:
             return false;
         }
         const std::string storage(static_cast<const char*>(bytes), size);
-        std::istringstream input(storage, std::ios::binary);
+        std::istringstream input(storage, std::ios::in | std::ios::binary);
         return loadStream(input, error);
     }
 
