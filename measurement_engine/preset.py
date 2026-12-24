@@ -174,12 +174,49 @@ def write_preset(measurements, output: Path, preset_name: str,
                     _u32(stream, 1 if has_energy else 0)
 
     digest = hashlib.sha256(output.read_bytes()).hexdigest()
+    key_coverage = len({midi for midi, _ in keyed})
+    layers_covered = sorted({layer for _, layer in keyed})
+    profile_quality = []
+    for item in measurements:
+        partials = [p for p in item.get("partials", []) if p is not None]
+        decay_fitted = sum(1 for p in partials if p.get("decay_t20_fitted", False))
+        profile_quality.append({
+            "midi": int(item["midi"]),
+            "layer": int(item["layer"]),
+            "partial_detection_ratio": float(item.get("partial_detection_ratio", 0.0)),
+            "partial_detected_count": int(item.get("partial_detected_count", len(partials))),
+            "partial_searchable_count": int(item.get("partial_searchable_count", PARTIALS)),
+            "decay_fit_ratio": decay_fitted / max(len(partials), 1),
+            "pitch_cents": float(item.get("pitch_cents", 0.0)),
+            "duration_seconds": float(item.get("duration", 0.0)),
+        })
+    detection_ratios = [p["partial_detection_ratio"] for p in profile_quality]
+    decay_fit_ratios = [p["decay_fit_ratio"] for p in profile_quality]
+    recommendations = []
+    if key_coverage < 44:
+        recommendations.append("Measure more keys across the keyboard, especially bass, middle, and treble registers.")
+    if len(layers_covered) < 4:
+        recommendations.append("Add additional velocity layers for more natural dynamic timbre changes.")
+    if detection_ratios and min(detection_ratios) < 0.35:
+        recommendations.append("Review low partial-detection profiles for noise, reverb, short duration, or incorrect key mapping.")
+    if decay_fit_ratios and min(decay_fit_ratios) < 0.25:
+        recommendations.append("Capture longer note tails so more partial decay curves can be measured.")
     report = {
         "format": "Fmvst measured tone preset",
         "format_version": VERSION,
         "preset_name": label,
         "source_audio_profiles": len(keyed),
+        "key_coverage_count": key_coverage,
+        "key_coverage_percent": round(100.0 * key_coverage / KEYS, 2),
+        "profile_coverage_percent": round(100.0 * len(keyed) / (KEYS * LAYERS), 2),
+        "velocity_layers_covered": layers_covered,
         "covered_midi_range": [min(k[0] for k in keyed), max(k[0] for k in keyed)],
+        "measurement_quality": {
+            "median_partial_detection_ratio": float(np.median(detection_ratios)) if detection_ratios else 0.0,
+            "median_decay_fit_ratio": float(np.median(decay_fit_ratios)) if decay_fit_ratios else 0.0,
+            "profiles": profile_quality,
+            "recommendations": recommendations,
+        },
         "source_files": [item["file"] for _, item in sorted(keyed.items())],
         "body_mode_hz": body_modes,
         "body_mode_tau_s": body_tau,
