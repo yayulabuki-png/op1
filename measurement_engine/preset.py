@@ -189,6 +189,9 @@ def write_preset(measurements, output: Path, preset_name: str,
             1200.0 * math.log2(max(float(p.get("frequency_correction", 1.0)), 1e-12))
             for p in partials
         ]
+        partial_frequency_ratios = [
+            float(p.get("stable_ratio", 1.0)) for p in partials
+        ]
         profile_quality.append({
             "midi": int(item["midi"]),
             "layer": int(item["layer"]),
@@ -219,6 +222,17 @@ def write_preset(measurements, output: Path, preset_name: str,
             "partial_searchable_count": int(item.get("partial_searchable_count", PARTIALS)),
             "decay_fit_ratio": decay_fitted / max(len(partials), 1),
             "pitch_cents": float(item.get("pitch_cents", 0.0)),
+            "inharmonicity": float(item.get("inharmonicity", 0.0)),
+            "partial_frequency_ratio_min": (
+                min(partial_frequency_ratios) if partial_frequency_ratios else 1.0
+            ),
+            "partial_frequency_ratio_max": (
+                max(partial_frequency_ratios) if partial_frequency_ratios else 1.0
+            ),
+            "partial_frequency_ratios_outside_0_90_1_10": sum(
+                1 for value in partial_frequency_ratios
+                if value < 0.90 or value > 1.10
+            ),
             "duration_seconds": float(item.get("duration", 0.0)),
         })
     detection_ratios = [p["partial_detection_ratio"] for p in profile_quality]
@@ -236,6 +250,9 @@ def write_preset(measurements, output: Path, preset_name: str,
         recommendations.append("Measure more keys across the keyboard, especially bass, middle, and treble registers.")
     if len(layers_covered) < 4:
         recommendations.append("Add additional velocity layers for more natural dynamic timbre changes.")
+    if any(p["partial_frequency_ratios_outside_0_90_1_10"] > 0
+           for p in profile_quality):
+        recommendations.append("Some samples contain strongly inharmonic partials; check that their high-order resonances are intentional and that the note mapping is correct.")
     if detection_ratios and min(detection_ratios) < 0.35:
         recommendations.append("Review low partial-detection profiles for noise, reverb, short duration, or incorrect key mapping.")
     if decay_fit_ratios and min(decay_fit_ratios) < 0.25:
