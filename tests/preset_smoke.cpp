@@ -6,7 +6,9 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <iterator>
 #include <string>
+#include <vector>
 
 namespace {
 
@@ -99,59 +101,122 @@ bool near(float a, float b, float epsilon = 1e-4f) {
     return std::fabs(a - b) <= epsilon;
 }
 
+bool hasCents(float expected) {
+    const float noteCents = fmvst::PianoModel::lookup(60, 80).cents;
+    const float sympatheticCents =
+        fmvst::PianoModel::sympatheticParameters(60).cents;
+    return near(noteCents, expected) && near(sympatheticCents, expected);
+}
+
 } // namespace
 
 int main() {
     using fmvst::PianoModel;
-    PianoModel::resetPreset();
-    const float factoryCents = PianoModel::lookup(60, 80).cents;
-    const auto path = std::filesystem::temp_directory_path() /
-                      "fmvst-measured-preset-smoke.fmpreset";
-    const auto invalidPath = std::filesystem::temp_directory_path() /
-                             "fmvst-measured-preset-invalid.fmpreset";
+    using fmvst::detail::RuntimePresetStore;
 
-    constexpr float expectedCents = 7.25f;
-    if (!writePreset(path, expectedCents)) {
-        std::cerr << "Could not write preset fixture.\n";
+    const auto temp = std::filesystem::temp_directory_path();
+    const auto pathA = temp / "fmvst-measured-preset-instance-a.fmpreset";
+    const auto pathB = temp / "fmvst-measured-preset-instance-b.fmpreset";
+    const auto invalidPath = temp / "fmvst-measured-preset-invalid.fmpreset";
+
+    constexpr float expectedA = 7.25f;
+    constexpr float expectedB = -4.50f;
+    if (!writePreset(pathA, expectedA) || !writePreset(pathB, expectedB)) {
+        std::cerr << "Could not write measured preset fixtures.\n";
         return 1;
     }
 
-    std::string error;
-    if (!PianoModel::loadPresetFromFile(path, &error)) {
-        std::cerr << "Valid preset rejected: " << error << "\n";
-        return 2;
-    }
+    PianoModel::resetPreset();
+    const float factoryCents = PianoModel::lookup(60, 80).cents;
+    RuntimePresetStore instanceA;
+    RuntimePresetStore instanceB;
+    RuntimePresetStore stateRestore;
 
-    const float loadedCents = PianoModel::lookup(60, 80).cents;
-    const float sympatheticCents = PianoModel::sympatheticParameters(60).cents;
-    if (!near(loadedCents, expectedCents) ||
-        !near(sympatheticCents, expectedCents)) {
-        std::cerr << "Preset did not reach the note and sympathetic model.\n";
-        return 3;
+    std::string error;
+    {
+        PianoModel::PresetScope scope(instanceA);
+        if (!PianoModel::loadPresetFromFile(pathA, &error) || !hasCents(expectedA)) {
+            std::cerr << "Instance A preset did not load: " << error << "\n";
+            return 2;
+        }
+    }
+    {
+        PianoModel::PresetScope scope(instanceB);
+        if (!PianoModel::loadPresetFromFile(pathB, &error) || !hasCents(expectedB)) {
+            std::cerr << "Instance B preset did not load: " << error << "\n";
+            return 3;
+        }
+    }
+    {
+        PianoModel::PresetScope scope(instanceA);
+        if (!hasCents(expectedA)) {
+            std::cerr << "Loading instance B changed instance A.\n";
+            return 4;
+        }
+    }
+    if (!near(PianoModel::lookup(60, 80).cents, factoryCents)) {
+        std::cerr << "A plug-in instance changed the standalone factory bank.\n";
+        return 5;
     }
 
     {
         std::ofstream invalid(invalidPath, std::ios::binary | std::ios::trunc);
         invalid << "not a preset";
     }
-    if (PianoModel::loadPresetFromFile(invalidPath, &error)) {
-        std::cerr << "Invalid preset unexpectedly loaded.\n";
-        return 4;
-    }
-    if (!near(PianoModel::lookup(60, 80).cents, expectedCents)) {
-        std::cerr << "A failed load changed the active preset.\n";
-        return 5;
+    {
+        PianoModel::PresetScope scope(instanceA);
+        if (PianoModel::loadPresetFromFile(invalidPath, &error)) {
+            std::cerr << "Invalid preset unexpectedly loaded.\n";
+            return 6;
+        }
+        if (!hasCents(expectedA)) {
+            std::cerr << "A failed load changed the active instance preset.\n";
+            return 7;
+        }
     }
 
-    PianoModel::resetPreset();
-    if (!near(PianoModel::lookup(60, 80).cents, factoryCents)) {
-        std::cerr << "Factory preset was not restored.\n";
-        return 6;
+    // VST component state restores the same scalar bank from in-memory bytes.
+    std::vector<char> bytes;
+    {
+        std::ifstream input(pathB, std::ios::binary);
+        bytes.assign(std::istreambuf_iterator<char>(input),
+                     std::istreambuf_iterator<char>());
+    }
+    {
+        PianoModel::PresetScope scope(stateRestore);
+        if (bytes.empty() ||
+            !PianoModel::loadPresetFromBytes(bytes.data(), bytes.size(), &error) ||
+            !hasCents(expectedB)) {
+            std::cerr << "In-memory preset state restore failed: " << error << "\n";
+            return 8;
+        }
+    }
+
+    {
+        PianoModel::PresetScope scope(instanceA);
+        PianoModel::resetPreset();
+        if (!near(PianoModel::lookup(60, 80).cents, factoryCents)) {
+            std::cerr << "Instance A factory restore failed.\n";
+            return 9;
+        }
+    }
+    {
+        PianoModel::PresetScope scope(instanceB);
+        if (!hasCents(expectedB)) {
+            std::cerr << "Restoring instance A changed instance B.\n";
+            return 10;
+        }
+        PianoModel::resetPreset();
+    }
+    {
+        PianoModel::PresetScope scope(stateRestore);
+        PianoModel::resetPreset();
     }
 
     std::error_code ignored;
-    std::filesystem::remove(path, ignored);
+    std::filesystem::remove(pathA, ignored);
+    std::filesystem::remove(pathB, ignored);
     std::filesystem::remove(invalidPath, ignored);
-    std::cout << "Measured preset round-trip, invalid-file rejection, and factory restore passed.\n";
+    std::cout << "Per-instance preset isolation, memory-state restore, invalid-file rejection, and factory restore passed.\n";
     return 0;
 }
