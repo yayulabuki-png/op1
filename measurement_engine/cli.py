@@ -56,7 +56,9 @@ def parse_note_token(token: str) -> int:
 
 def infer_mapping(path: Path):
     try:
-        midi, layer = analysis.parse_filename(path.name)
+        # The source parser uses the Meta Piano .wav naming convention;
+        # normalize the extension so the same stem also works for .aif/.aiff.
+        midi, layer = analysis.parse_filename(path.stem + ".wav")
         return midi, layer
     except ValueError:
         pass
