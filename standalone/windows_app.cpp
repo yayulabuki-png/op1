@@ -1,6 +1,9 @@
 // Native Windows standalone piano with WinMM MIDI and selectable Windows audio APIs.
 #include <windows.h>
 #include <windowsx.h>
+#include <commdlg.h>
+#include <shlobj.h>
+#include <objbase.h>
 #include <mmsystem.h>
 #include <commctrl.h>
 #include <avrt.h>
@@ -26,6 +29,8 @@
 #include <memory>
 #include <iterator>
 #include <fstream>
+#include <filesystem>
+#include <mutex>
 #include <sstream>
 #include <limits>
 #include <string>
@@ -56,6 +61,10 @@ constexpr int kSampleRateComboId = 2104;
 constexpr int kBufferSizeComboId = 2105;
 constexpr int kRefreshAudioButtonId = 2110;
 constexpr int kVoiceCount = 128;
+constexpr UINT kMenuMeasureFolder = 41001;
+constexpr UINT kMenuLoadPreset = 41002;
+constexpr UINT kMenuFactoryPreset = 41003;
+constexpr UINT kMeasurementCompleteMessage = WM_APP + 12;
 
 enum ParameterId {
     kBrightness = 1,
@@ -882,6 +891,8 @@ public:
     }
 
     ~App() {
+        if (measurementWorker.joinable())
+            measurementWorker.join();
         stopMidi();
         stopAudio();
         if (portAudioInitialized) {
@@ -894,6 +905,10 @@ public:
         }
         if (backgroundBrush != nullptr)
             DeleteObject(backgroundBrush);
+        if (menuBar != nullptr) {
+            DestroyMenu(menuBar);
+            menuBar = nullptr;
+        }
         for (HGDIOBJ object : {reinterpret_cast<HGDIOBJ>(controlBackgroundBrush),
                                reinterpret_cast<HGDIOBJ>(panelBrush),
                                reinterpret_cast<HGDIOBJ>(accentBrush),
@@ -931,7 +946,7 @@ public:
         constexpr DWORD windowStyle = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU |
                                       WS_MINIMIZEBOX | WS_CLIPCHILDREN;
         RECT windowRect {0, 0, 800, 600};
-        if (!AdjustWindowRectEx(&windowRect, windowStyle, FALSE, 0))
+        if (!AdjustWindowRectEx(&windowRect, windowStyle, TRUE, 0))
             return 2;
         hwnd = CreateWindowExW(
             0, kWindowClass, kWindowTitle, windowStyle,
@@ -941,6 +956,7 @@ public:
             nullptr, nullptr, instance, this);
         if (hwnd == nullptr)
             return 2;
+        createApplicationMenu();
 
         ShowWindow(hwnd, showCommand);
         UpdateWindow(hwnd);
@@ -1027,6 +1043,10 @@ private:
 
             case WM_COMMAND:
                 handleCommand(LOWORD(wParam), HIWORD(wParam));
+                return 0;
+
+            case kMeasurementCompleteMessage:
+                completeMeasurement();
                 return 0;
 
             case WM_LBUTTONDOWN:
@@ -1278,7 +1298,13 @@ private:
     }
 
     void handleCommand(int id, int notification) {
-        if (id == 2101 && notification == CBN_SELCHANGE) {
+        if (id == kMenuMeasureFolder && notification == 0) {
+            beginMeasurementWorkflow();
+        } else if (id == kMenuLoadPreset && notification == 0) {
+            loadMeasuredPresetDialog();
+        } else if (id == kMenuFactoryPreset && notification == 0) {
+            restoreFactoryPreset();
+        } else if (id == 2101 && notification == CBN_SELCHANGE) {
             changeMidiDevice();
         } else if (id == kAudioApiComboId && notification == CBN_SELCHANGE) {
             changeAudioDriver();
@@ -3525,6 +3551,14 @@ public:
 private:
     CommandQueue commands;
     std::unique_ptr<PianoRenderer> renderer;
+    HMENU menuBar = nullptr;
+    std::thread measurementWorker;
+    std::atomic<bool> measurementRunning {false};
+    std::mutex measurementResultMutex;
+    std::filesystem::path measurementOutputPath;
+    std::filesystem::path measurementLogPath;
+    DWORD measurementExitCode = 1;
+    DWORD measurementLaunchError = ERROR_SUCCESS;
     HBRUSH backgroundBrush = nullptr;
     HBRUSH controlBackgroundBrush = nullptr;
     HBRUSH panelBrush = nullptr;
