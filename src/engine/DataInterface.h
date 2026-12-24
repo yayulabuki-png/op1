@@ -111,9 +111,20 @@ struct PianoModel {
         return out;
     }
 
+    using PresetScope = detail::RuntimePresetStore::Scope;
+
     static bool loadPresetFromFile(const std::filesystem::path& path,
                                    std::string* error = nullptr) {
         return detail::RuntimePresetStore::load(path, error);
+    }
+
+    static bool loadPresetFromBytes(const void* bytes, size_t size,
+                                    std::string* error = nullptr) {
+        return detail::RuntimePresetStore::loadBytes(bytes, size, error);
+    }
+
+    static uint64_t presetGeneration() noexcept {
+        return detail::RuntimePresetStore::generation();
     }
 
     static void resetPreset() noexcept {
