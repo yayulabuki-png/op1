@@ -75,11 +75,11 @@ different measured tones without changing one another or the factory piano.
 
 The synthesis engine keeps the existing AVX2/SSE2 float kernels for real-time
 throughput, but each oscillator now has an independent double-precision phase
-and angular-increment tracker. The rendered float oscillator state is rebased
-from that reference every 256 samples, limiting long-note phase drift and
-unit-circle amplitude drift without performing trigonometric corrections on
-every audio block. Pitch glides and the existing measured frequency/stereo
-refresh schedule are retained.
+and angular-increment tracker. The rendered float oscillator state is rebased from that reference
+approximately every 5.33 ms (256 samples at 48 kHz, 512 samples at 96 kHz),
+limiting long-note phase drift and unit-circle amplitude drift without
+performing trigonometric corrections on every audio block. Pitch glides and
+the existing measured frequency/stereo refresh schedule are retained.
 
 The offline measurement engine now refines the FFT-derived fundamental pitch
 with a bounded Newton search over the windowed time-domain Fourier magnitude.
