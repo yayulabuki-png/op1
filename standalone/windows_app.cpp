@@ -180,7 +180,7 @@ public:
         startRenderWorkers();
     }
 
-    // The main audio callback is one render lane. Up to seven persistent
+    // The main audio callback is one render lane. Up to fifteen persistent
     // workers add more lanes on multi-core CPUs; no thread is created from
     // the real-time callback.
     int renderWorkerCountForTesting() const noexcept {
@@ -223,6 +223,10 @@ public:
         parallelRenderingEnabled = enabled;
     }
 
+    void setProfilingEnabledForTesting(bool enabled) noexcept {
+        profilingEnabled = enabled;
+    }
+
     void renderPcm16(short* output, int frameCount) {
         if (output == nullptr || frameCount <= 0)
             return;
@@ -239,7 +243,9 @@ public:
             renderVoices(count, left, right);
 
             // Profile only the stateful post-voice DSP in the test report.
-            const auto effectsStart = std::chrono::steady_clock::now();
+            const auto effectsStart = profilingEnabled
+                ? std::chrono::steady_clock::now()
+                : std::chrono::steady_clock::time_point{};
             // Stateful sympathetic/reverb processing remains serialized and
             // is advanced in the original 32-frame DSP-sized segments.
             int effectOffset = 0;
@@ -279,10 +285,12 @@ public:
                 }
                 effectOffset += effectFrames;
             }
-            lastEffectsNanoseconds.store(
-                static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
-                    std::chrono::steady_clock::now() - effectsStart).count()),
-                std::memory_order_relaxed);
+            if (profilingEnabled) {
+                lastEffectsNanoseconds.store(
+                    static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
+                        std::chrono::steady_clock::now() - effectsStart).count()),
+                    std::memory_order_relaxed);
+            }
 
             offset += count;
         }
@@ -393,13 +401,17 @@ private:
                 stopRenderWorkersFlag.load(std::memory_order_acquire))
                 break;
 
-            const auto renderStart = std::chrono::steady_clock::now();
+            const auto renderStart = profilingEnabled
+                ? std::chrono::steady_clock::now()
+                : std::chrono::steady_clock::time_point{};
             renderVoiceJobs(lane.frameCount, lane.left.data(), lane.right.data(),
                             lane.processedVoiceJobs);
-            lane.lastRenderNanoseconds.store(
-                static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
-                    std::chrono::steady_clock::now() - renderStart).count()),
-                std::memory_order_relaxed);
+            if (profilingEnabled) {
+                lane.lastRenderNanoseconds.store(
+                    static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
+                        std::chrono::steady_clock::now() - renderStart).count()),
+                    std::memory_order_relaxed);
+            }
             SetEvent(lane.doneEvent);
         }
 
@@ -442,7 +454,9 @@ private:
     }
 
     void renderVoices(int frames, float* mixLeft, float* mixRight) noexcept {
-        const auto dispatchStart = std::chrono::steady_clock::now();
+        const auto dispatchStart = profilingEnabled
+            ? std::chrono::steady_clock::now()
+            : std::chrono::steady_clock::time_point{};
         int activeVoices = 0;
         for (const auto& voice : voices)
             activeVoices += voice.active ? 1 : 0;
@@ -469,13 +483,17 @@ private:
         }
 
         auto& mainLane = renderLanes[0];
-        const auto mainLaneStart = std::chrono::steady_clock::now();
+        const auto mainLaneStart = profilingEnabled
+            ? std::chrono::steady_clock::now()
+            : std::chrono::steady_clock::time_point{};
         renderVoiceJobs(frames, mainLane.left.data(), mainLane.right.data(),
                         mainLane.processedVoiceJobs);
-        mainLane.lastRenderNanoseconds.store(
-            static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
-                std::chrono::steady_clock::now() - mainLaneStart).count()),
-            std::memory_order_relaxed);
+        if (profilingEnabled) {
+            mainLane.lastRenderNanoseconds.store(
+                static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
+                    std::chrono::steady_clock::now() - mainLaneStart).count()),
+                std::memory_order_relaxed);
+        }
 
         if (laneCount > 1) {
             HANDLE completedEvents[kMaxRenderWorkers - 1] {};
@@ -505,10 +523,12 @@ private:
             mixLeft[frame] = left;
             mixRight[frame] = right;
         }
-        lastDispatchNanoseconds.store(
-            static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
-                std::chrono::steady_clock::now() - dispatchStart).count()),
-            std::memory_order_relaxed);
+        if (profilingEnabled) {
+            lastDispatchNanoseconds.store(
+                static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
+                    std::chrono::steady_clock::now() - dispatchStart).count()),
+                std::memory_order_relaxed);
+        }
     }
 
     void applyQueuedCommands() {
@@ -638,6 +658,7 @@ private:
     std::atomic<uint64_t> lastEffectsNanoseconds {0};
     int renderWorkerCount = 1;
     bool parallelRenderingEnabled = true;
+    bool profilingEnabled = false;
     std::array<float, 16> sustain {};
     std::array<float, 16> softPedal {};
     PianoTone tone {};
@@ -3023,6 +3044,7 @@ public:
             auto serialRenderer = std::make_unique<PianoRenderer>(serialQueue);
             auto parallelRenderer = std::make_unique<PianoRenderer>(parallelQueue);
             serialRenderer->setParallelRenderingForTesting(false);
+            parallelRenderer->setProfilingEnabledForTesting(true);
             serialRenderer->prepare(kDefaultWasapiRate);
             parallelRenderer->prepare(kDefaultWasapiRate);
 

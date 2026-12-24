@@ -17,6 +17,10 @@ class PianoVoice {
 public:
     static constexpr int kOsc = PianoModel::partials() * 2;
     static constexpr int kBody = PianoModel::bodyModes();
+    // Measured pitch/stereo trajectories are smooth; refresh expensive
+    // oscillator sin/cos coefficients at 64-sample intervals, while keeping
+    // the audio/envelope/noise kernels at their native 32-sample granularity.
+    static constexpr int kOscillatorRefreshPeriodSamples = 64;
 
     bool active = false, held = false, sustained = false, dying = false;
     int channel = 0, note = 0;
@@ -38,6 +42,10 @@ public:
         t = 0;
         envelopeCurveSegment = partialCurveSegment = 0;
         count = used = blocks = 0;
+        samplesSinceOscillatorRefresh = 0;
+#if defined(FMVST_ENABLE_TEST_HOOKS)
+        oscillatorFrequencyUpdateCount = 0;
+#endif
         fade = 1.f;
         fadeStep = 0.f;
         masterGain = 0.f;
@@ -59,10 +67,15 @@ public:
         return oscillatorFrequenciesFrozen;
     }
 
+    int oscillatorFrequencyUpdateCountForTesting() const {
+        return oscillatorFrequencyUpdateCount;
+    }
+
     void setOscillatorBankTimeForTesting(float seconds) {
         if (!std::isfinite(seconds) || seconds < 0.f)
             return;
         t = static_cast<long>(double(seconds) * sr);
+        samplesSinceOscillatorRefresh = 0;
         updateOscillatorFrequencies(seconds);
     }
 
@@ -101,6 +114,10 @@ public:
         envelopeCurveSegment = partialCurveSegment = 0;
         count = 0;
         activePartialCount = 0;
+        samplesSinceOscillatorRefresh = 0;
+#if defined(FMVST_ENABLE_TEST_HOOKS)
+        oscillatorFrequencyUpdateCount = 0;
+#endif
         oscillatorFrequenciesFrozen = false;
         blocks = 0;
         fade = 1.f;
@@ -283,6 +300,7 @@ public:
         glide = target;
         glideTime = duration;
         glideAge = 0.0;
+        samplesSinceOscillatorRefresh = 0;
         oscillatorFrequenciesFrozen = false;
         if (duration <= 0.0) {
             glideCurrent = target;
@@ -296,9 +314,12 @@ public:
         if (!held && !sustained && !damping && note < 90)
             beginDamper();
 
-        updateGlide(n);
-        const float startSeconds = float(double(t) / sr);
-        updateOscillatorFrequencies(startSeconds);
+        if (samplesSinceOscillatorRefresh >= kOscillatorRefreshPeriodSamples) {
+            const int elapsedSamples = samplesSinceOscillatorRefresh;
+            samplesSinceOscillatorRefresh = 0;
+            updateGlide(elapsedSamples);
+            updateOscillatorFrequencies(float(double(t) / sr));
+        }
 
         // Partial envelopes only need to cover the SIMD-aligned active prefix.
         const int partialRenderCount = activePartialCount > 0
@@ -422,6 +443,7 @@ public:
         }
 
         t += n;
+        samplesSinceOscillatorRefresh += n;
         level = std::max(peak, level * 0.90f);
         if (dying && fade <= 0.f) {
             active = false;
@@ -462,6 +484,10 @@ private:
     double f0 = 440.0;
     long t = 0;
     int count = 0, used = 0, blocks = 0;
+    int samplesSinceOscillatorRefresh = 0;
+#if defined(FMVST_ENABLE_TEST_HOOKS)
+    int oscillatorFrequencyUpdateCount = 0;
+#endif
     int envelopeCurveSegment = 0, partialCurveSegment = 0;
     uint32_t rng = 1;
     float fade = 1.f, fadeStep = 0.f, masterGain = 0.f, softAmt = 0.f;
@@ -527,6 +553,9 @@ private:
         // no longer change; later audio blocks can reuse the cached bank.
         if (oscillatorFrequenciesFrozen)
             return;
+#if defined(FMVST_ENABLE_TEST_HOOKS)
+        ++oscillatorFrequencyUpdateCount;
+#endif
         const double glideRatio = std::clamp(glideCurrent, 0.25, 4.0);
         // The unique, ordered harmonic list is built at note start and refreshed
         // after compaction. Avoid scanning duplicate unison oscillator indices

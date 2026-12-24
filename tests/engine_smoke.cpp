@@ -434,6 +434,27 @@ int main() {
           voice.measuredStereoWidthCorrection() <= 1.8f,
           "additive stereo width is calibrated within safe bounds");
 
+    // The 32-frame DSP kernel remains unchanged, but expensive frequency and
+    // stereo coefficient refreshes run once per 64 audio samples.
+    PianoVoice cadenceVoice;
+    cadenceVoice.prepare(48000.0);
+    cadenceVoice.start(0, 60, 96, tone, 31);
+    const int initialFrequencyUpdates =
+        cadenceVoice.oscillatorFrequencyUpdateCountForTesting();
+    float cadenceLeft[kChunk] = {}, cadenceRight[kChunk] = {};
+    cadenceVoice.render(cadenceLeft, cadenceRight, kChunk);
+    check(cadenceVoice.oscillatorFrequencyUpdateCountForTesting() ==
+              initialFrequencyUpdates,
+          "oscillator coefficients are reused through the first 32-frame block");
+    cadenceVoice.render(cadenceLeft, cadenceRight, kChunk);
+    check(cadenceVoice.oscillatorFrequencyUpdateCountForTesting() ==
+              initialFrequencyUpdates,
+          "oscillator coefficients are reused for the second 32-frame block");
+    cadenceVoice.render(cadenceLeft, cadenceRight, kChunk);
+    check(cadenceVoice.oscillatorFrequencyUpdateCountForTesting() ==
+              initialFrequencyUpdates + 1,
+          "oscillator coefficients refresh after 64 audio samples");
+
     float peak = 0;
     for (int block = 0; block < 24; ++block) {
         float left[kChunk] = {}, right[kChunk] = {};
