@@ -213,7 +213,7 @@ jobs:
             ''
             'These are offline renderer measurements on a shared hosted runner. Timing and clipping are recorded as telemetry, not used as hard CI gates. They do not prove physical audio-device stability or round-trip latency.'
             ''
-            "Structured report: `$report`"
+            'Structured report: renderer-stress-report.json'
           ) | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY
 
       - name: Run Windows audio backend self-test
