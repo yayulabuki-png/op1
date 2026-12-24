@@ -317,14 +317,12 @@ public:
                 partial.beatCents = std::clamp(partial.beatCents, -12.0f, 12.0f);
                 partial.unisonLevel = std::clamp(partial.unisonLevel, 0.0f, 0.95f);
                 partial.decayT20 = std::clamp(partial.decayT20, 0.15f, 18.0f);
-                partial.peakAmplitude = 0.0f;
                 for (float& value : partial.amplitude) {
                     if (!readFloat(input, value)) {
                         setError(error, "A partial amplitude curve is truncated or invalid.");
                         return false;
                     }
                     value = std::clamp(value, 0.0f, 4.0f);
-                    partial.peakAmplitude = std::max(partial.peakAmplitude, value);
                 }
                 for (float& value : partial.ratio) {
                     if (!readFloat(input, value)) {
