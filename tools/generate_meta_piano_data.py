@@ -20,6 +20,7 @@ import urllib.request
 import zipfile
 from collections import Counter
 from pathlib import Path
+from typing import Optional
 
 import numpy as np
 import soundfile as sf
