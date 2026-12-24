@@ -790,7 +790,7 @@ public:
             newSize->bottom - newSize->top < kEditorHeight)
             return kResultFalse;
         rect_ = *newSize;
-        MoveWindow(hwnd_, 0, 0, newSize->getWidth(), newSize->getHeight(), TRUE);
+        MoveWindow(hwnd_, 0, 0, newSize->right - newSize->left, newSize->bottom - newSize->top, TRUE);
         layoutControls();
         return kResultOk;
     }
@@ -1358,7 +1358,7 @@ private:
                 ? RGB(76, 202, 177) : RGB(27, 36, 47));
             FillRect(dc, &key, fill);
             DeleteObject(fill);
-            FrameRect(dc, &key, GetStockBrush(BLACK_BRUSH));
+            FrameRect(dc, &key, static_cast<HBRUSH>(GetStockObject(BLACK_BRUSH)));
         }
         SetTextColor(dc, RGB(150, 164, 178));
         SetBkMode(dc, TRANSPARENT);
@@ -1392,8 +1392,10 @@ private:
             keyHeld_[static_cast<size_t>(mouseNote_)] = false;
             mouseNote_ = -1;
         }
-        if (hwnd_ != nullptr)
-            InvalidateRect(hwnd_, &keyboardBounds(), FALSE);
+        if (hwnd_ != nullptr) {
+            RECT bounds = keyboardBounds();
+            InvalidateRect(hwnd_, &bounds, FALSE);
+        }
     }
 
     LRESULT handleMessage(UINT message, WPARAM wParam, LPARAM lParam) {
