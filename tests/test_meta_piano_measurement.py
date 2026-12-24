@@ -113,6 +113,50 @@ class PrecisionFrequencyRefinementTests(unittest.TestCase):
         )
 
 
+class StrongInharmonicSampleTests(unittest.TestCase):
+    def test_stiff_string_prediction_recovers_high_order_partials(self):
+        sample_rate = 96000
+        duration = 2.0
+        time = np.arange(int(sample_rate * duration), dtype=np.float64) / sample_rate
+        midi_note = 57
+        fundamental = 220.0
+        stiffness = 0.006
+        signal = np.zeros_like(time)
+        for harmonic in range(1, 19):
+            frequency = fundamental * harmonic * np.sqrt(
+                1.0 + stiffness * (harmonic * harmonic - 1)
+            )
+            amplitude = 0.75 / (harmonic ** 1.15)
+            decay_seconds = 1.4 / (1.0 + 0.035 * harmonic)
+            signal += amplitude * np.sin(
+                2.0 * np.pi * frequency * time + 0.17 * harmonic
+            ) * np.exp(-time / decay_seconds)
+        stereo = np.column_stack((signal, signal * 0.83))
+        stream = io.BytesIO()
+        sf.write(
+            stream, stereo, sample_rate,
+            format="WAV", subtype="DOUBLE",
+        )
+        measured = MEASUREMENT.analyze_wav(
+            "INSPiano_Vel03_A3_01.wav",
+            stream.getvalue(),
+            strict_format=False,
+        )
+        self.assertAlmostEqual(
+            measured["inharmonicity"], stiffness, delta=0.00025
+        )
+        # The thirteenth partial is far beyond the old +/-2.5% harmonic
+        # search window. It must be found at its measured stiff-string ratio.
+        partial = measured["partials"][12]
+        self.assertIsNotNone(partial)
+        expected_ratio = np.sqrt(
+            1.0 + stiffness * (13 * 13 - 1)
+        )
+        self.assertAlmostEqual(
+            partial["stable_ratio"], expected_ratio, delta=0.001
+        )
+
+
 class ExpandedSamplePrecisionTests(unittest.TestCase):
     def test_refined_partials_remain_accurate_across_native_sample_rates(self):
         for sample_rate in (44100, 96000, 192000):
