@@ -202,6 +202,12 @@ if(BUILD_TESTING)
   )
   target_compile_definitions(piano_engine_tests PRIVATE FMVST_ENABLE_TEST_HOOKS=1)
   target_link_libraries(piano_engine_tests PRIVATE fmvst_simd)
+  if(MSVC)
+    # Engine regression tests keep several large measured-model snapshots and
+    # voice instances alive in one test scope. Reserve sufficient stack for the
+    # Windows test harness; production plug-in/audio-thread stack is unchanged.
+    target_link_options(piano_engine_tests PRIVATE "/STACK:8388608")
+  endif()
   add_test(NAME piano_engine_smoke COMMAND piano_engine_tests)
 
   add_executable(piano_preset_tests tests/preset_smoke.cpp)
@@ -243,5 +249,8 @@ if(BUILD_TESTING)
   )
   target_compile_definitions(piano_engine_fallback_tests PRIVATE FMVST_ENABLE_TEST_HOOKS=1)
   target_link_libraries(piano_engine_fallback_tests PRIVATE fmvst_simd_fallback)
+  if(MSVC)
+    target_link_options(piano_engine_fallback_tests PRIVATE "/STACK:8388608")
+  endif()
   add_test(NAME piano_engine_fallback COMMAND piano_engine_fallback_tests)
 endif()
