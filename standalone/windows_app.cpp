@@ -1142,7 +1142,19 @@ private:
         browse.hwndOwner = owner;
         browse.lpszTitle = L"Choose a folder containing isolated piano-note WAV/AIFF recordings";
         browse.ulFlags = BIF_RETURNONLYFSDIRS | BIF_NEWDIALOGSTYLE | BIF_EDITBOX;
+
+        // SHBrowseForFolderW's new-style dialog requires an initialized COM
+        // apartment. Keep the initialization scoped to this UI-thread dialog
+        // and balance both S_OK and S_FALSE with OleUninitialize.
+        const HRESULT oleResult = OleInitialize(nullptr);
+        if (FAILED(oleResult)) {
+            MessageBoxW(owner,
+                L"The folder picker could not initialize the Windows shell dialog.",
+                L"Fmvst Measurement Engine", MB_OK | MB_ICONERROR);
+            return false;
+        }
         PIDLIST_ABSOLUTE item = SHBrowseForFolderW(&browse);
+        OleUninitialize();
         if (item == nullptr)
             return false;
         wchar_t selected[MAX_PATH] {};
