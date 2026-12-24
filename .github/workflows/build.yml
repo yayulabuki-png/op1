@@ -360,6 +360,7 @@ jobs:
           if ($null -eq $bundle) {
             throw 'VST3 bundle was not produced.'
           }
+          Copy-Item -LiteralPath 'THIRD_PARTY_NOTICES.md' -Destination (Join-Path $bundle.FullName 'THIRD_PARTY_NOTICES.md')
           & tools/test_install_vst3.ps1 -BundlePath $bundle.FullName
 
       - name: Package VST3 with installer scripts
@@ -456,6 +457,7 @@ jobs:
           $vst3Root = 'release-assets/verify-vst3/Fmvst Piano.vst3'
           $requiredVst3Files = @(
             "$vst3Root/Contents/x86_64-win/Fmvst Piano.vst3",
+            "$vst3Root/THIRD_PARTY_NOTICES.md",
             'release-assets/verify-vst3/install_vst3.ps1',
             'release-assets/verify-vst3/uninstall_vst3.ps1',
             'release-assets/verify-vst3/INSTALL.md',
