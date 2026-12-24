@@ -21,15 +21,22 @@ contain measured synthesis parameters only (no PCM audio).
 
 ## Kontakt workflow
 
-Kontakt's NKI/NKM/NKB/NKX/NCW files are Native Instruments formats and are not
-parsed by this module. Open the instrument in Kontakt and use Kontakt's
-supported sample collection / batch conversion workflow to export or
-decompress the underlying samples as WAV/AIFF when the library permits it.
-Then select that exported folder and provide a mapping CSV if its filenames
-do not encode MIDI key and velocity. Some copy-protected libraries cannot be
-batch-converted. For those instruments, render isolated notes from Kontakt to
-WAV/AIFF with a DAW, preserving the key and velocity mapping, then measure
-those renders. Do not attempt to bypass library protection.
+Kontakt's `.nki`, `.nkm`, `.nkb`, `.nkx`, and `.ncw` formats are not read
+directly by this module. In particular, `.ncw` is Kontakt's own lossless audio
+container, not a WAV file with a different extension.
+
+For a library that permits sample export, use Kontakt's **Collect Samples /
+Batch Compress** feature and choose **Uncompressed WAV / AIF** as the destination
+sample format. Then select the exported audio folder below. If a library is
+copy-protected or its license does not permit extraction, this conversion may
+not be available; do not attempt to bypass those restrictions.
+
+An alternative is to load the instrument in Kontakt and render isolated notes
+through Kontakt to WAV/AIFF in a DAW. Keep one file per key/velocity profile,
+preserve the complete attack and natural decay, avoid added effects, and provide
+a mapping CSV when filenames do not identify the MIDI key and layer. This
+rendered-audio path also works when Kontakt's internal sample assets cannot be
+exported, provided you are authorized to render the instrument.
 
 ## Run
 
@@ -42,7 +49,7 @@ python -m pip install numpy soundfile
 Then:
 
 ```powershell
-python -m measurement_engine.cli --input-dir .\kontakt-export --mapping .\sample-map.csv --output .\Presets\Warm-Upright.fmpreset --name "Warm Upright" --body-modes .\MetaPianoBodyModes.json
+python -m measurement_engine.cli --input-dir .\\kontakt-export --mapping .\\sample-map.csv --output .\\Presets\\Warm-Upright.fmpreset --name "Warm Upright" --body-modes .\\MetaPianoBodyModes.json
 ```
 
 When the source filenames follow a supported convention, omit `--mapping`.
@@ -55,10 +62,11 @@ piano remains unchanged and can be restored from the same menu.
 
 `.fmpreset` is a versioned little-endian parameter container. It records the
 measurement dimensions, preset label, body-mode metadata, and sparse
-MIDI/layer profiles. Each note profile contains measured tuning, attack,
-envelope, partial amplitude/frequency/stereo trajectories, residual-noise
-bands, unison phase/split data, decay estimates, and body excitation. The
-Unmeasured note/layer pairs keep factory tuning, partial, envelope and noise
-parameters. If a custom preset uses a different global body-mode set, body
-excitation is disabled for those unmeasured pairs rather than applying factory
-excitation coefficients to incompatible custom mode frequencies.
+MIDI/layer profiles. Each note profile contains measured tuning, partials,
+phase, amplitude/frequency/stereo trajectories, envelopes, residual-noise
+bands, unison phase/split data, decay estimates, and body excitation. It does
+not store the source PCM or Kontakt instrument. The unmeasured note/layer pairs
+keep factory tuning, partial, envelope and noise parameters. If a custom preset
+uses a different global body-mode set, body excitation is disabled for those
+unmeasured pairs rather than applying factory excitation coefficients to
+incompatible custom mode frequencies.
