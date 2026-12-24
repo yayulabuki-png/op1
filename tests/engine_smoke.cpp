@@ -409,7 +409,6 @@ int main() {
         check(std::fabs(directFundamental - fullFundamental) <= 1e-7f,
               "direct fundamental curve interpolation equals full model amplitude");
     }
-    std::fprintf(stderr, "[trace] model lookup and curve checks complete\n");
 
     // Sympathetic setup consumes pitch, stiffness, and decay from the same
     // velocity-80 model. Confirm the single-lookup fields match the legacy
@@ -425,14 +424,12 @@ int main() {
         check(PianoModel::sympatheticT60(note) == expectedT60,
               "sympathetic T60 matches shared measured note decay");
     }
-    std::fprintf(stderr, "[trace] sympathetic parameter lookup checks complete\n");
 
     PianoTone tone;
     PianoVoice voice;
     voice.prepare(48000.0);
     voice.start(0, 60, 96, tone, 1);
     check(voice.active && voice.held && voice.note == 60, "starting a note activates the voice");
-    std::fprintf(stderr, "[trace] first PianoVoice start complete\n");
     check(std::isfinite(voice.measuredStereoWidthCorrection()) &&
           voice.measuredStereoWidthCorrection() >= 0.5f &&
           voice.measuredStereoWidthCorrection() <= 1.8f,
@@ -845,7 +842,6 @@ int main() {
     }
 
 
-    std::fprintf(stderr, "[trace] PianoVoice DSP checks complete\n");
 
     // sympatheticT60() uses the fixed velocity-80 note decay. The scalar
     // path must remain exactly equivalent to the full model lookup for every
@@ -862,9 +858,7 @@ int main() {
     check(Sympathetic::kStrings == 88 && Sympathetic::kLowest == 21,
           "sympathetic resonator bank covers all 88 piano keys");
     Sympathetic sympathetic;
-    std::fprintf(stderr, "[trace] before Sympathetic::prepare\n");
     sympathetic.prepare(0.0, -1.0);
-    std::fprintf(stderr, "[trace] after Sympathetic::prepare\n");
     sympathetic.update([](int note) { return note == 60; });
     float left[kChunk] = {}, right[kChunk] = {};
     left[0] = right[0] = 0.25f;
@@ -937,7 +931,6 @@ int main() {
     }
     check(std::isfinite(effectLeft) && std::isfinite(effectRight), "send effects remain finite after an impulse");
 
-    std::fprintf(stderr, "[trace] Sympathetic process checks complete\n");
     if (failures != 0) { std::fprintf(stderr, "%d engine smoke test(s) failed\n", failures); return 1; }
     std::puts("all engine smoke tests passed");
     return 0;
