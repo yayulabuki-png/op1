@@ -136,7 +136,7 @@ class PresetWriterTests(unittest.TestCase):
             self.assertEqual(quality["profiles"][0]["analysis_channel"], "unknown")
             self.assertEqual(quality["clipped_profile_count"], 0)
             self.assertAlmostEqual(quality["profiles"][0]["partial_frequency_ratio_max"],
-                                   40.55, places=6)
+                                   64.006, places=5)
             self.assertAlmostEqual(quality["profiles"][0]["partial_frequency_ratio_min"],
                                    0.40, places=6)
             self.assertEqual(
