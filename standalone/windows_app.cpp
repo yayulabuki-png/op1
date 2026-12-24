@@ -388,6 +388,8 @@ private:
                 float voiceLeft[kChunk] {};
                 float voiceRight[kChunk] {};
                 voice.render(voiceLeft, voiceRight, blockFrames);
+                if (!voice.active)
+                    break;
                 for (int frame = 0; frame < blockFrames; ++frame) {
                     const int destination = blockOffset + frame;
                     mixLeft[destination] += voiceLeft[frame] * 0.20f;
