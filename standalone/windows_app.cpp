@@ -213,6 +213,12 @@ public:
             std::memory_order_relaxed);
     }
 
+    int laneVoiceJobsForTesting(int lane) const noexcept {
+        if (lane < 0 || lane >= renderWorkerCount)
+            return 0;
+        return renderLanes[static_cast<size_t>(lane)].processedVoiceJobs;
+    }
+
     void setParallelRenderingForTesting(bool enabled) noexcept {
         parallelRenderingEnabled = enabled;
     }
@@ -283,9 +289,10 @@ public:
     }
 
 private:
-    static constexpr int kMaxRenderWorkers = 8;
+    static constexpr int kMaxRenderWorkers = 16;
     static constexpr int kParallelVoiceThreshold = 24;
     static constexpr int kParallelFrameThreshold = 128;
+    static constexpr int kVoicesPerRenderLane = 8;
 
     struct RenderLane {
         std::array<float, kRenderDispatchFrames> left {};
@@ -294,9 +301,8 @@ private:
         HANDLE doneEvent = nullptr;
         std::thread thread;
         std::atomic<uint64_t> lastRenderNanoseconds {0};
-        int firstVoice = 0;
-        int voiceStride = 1;
         int frameCount = 0;
+        int processedVoiceJobs = 0;
     };
 
     void startRenderWorkers() {
@@ -388,8 +394,8 @@ private:
                 break;
 
             const auto renderStart = std::chrono::steady_clock::now();
-            renderVoiceRange(lane.firstVoice, lane.voiceStride, lane.frameCount,
-                             lane.left.data(), lane.right.data());
+            renderVoiceJobs(lane.frameCount, lane.left.data(), lane.right.data(),
+                            lane.processedVoiceJobs);
             lane.lastRenderNanoseconds.store(
                 static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
                     std::chrono::steady_clock::now() - renderStart).count()),
@@ -401,12 +407,20 @@ private:
             AvRevertMmThreadCharacteristics(mmcssHandle);
     }
 
-    void renderVoiceRange(int firstVoice, int voiceStride, int frames,
-                          float* mixLeft, float* mixRight) noexcept {
+    // Dynamic voice claiming balances notes with different oscillator counts
+    // and decay states. Each lane writes only to its own preallocated mix buffer.
+    void renderVoiceJobs(int frames, float* mixLeft, float* mixRight,
+                         int& processedVoiceJobs) noexcept {
         std::fill_n(mixLeft, frames, 0.0f);
         std::fill_n(mixRight, frames, 0.0f);
-        for (int voiceIndex = firstVoice; voiceIndex < kVoiceCount;
-             voiceIndex += voiceStride) {
+        processedVoiceJobs = 0;
+        for (;;) {
+            const int voiceIndex =
+                nextVoiceIndex.fetch_add(1, std::memory_order_relaxed);
+            if (voiceIndex >= kVoiceCount)
+                break;
+            ++processedVoiceJobs;
+
             auto& voice = voices[static_cast<size_t>(voiceIndex)];
             if (!voice.active)
                 continue;
@@ -437,23 +451,27 @@ private:
         if (parallelRenderingEnabled && renderWorkerCount > 1 &&
             activeVoices >= kParallelVoiceThreshold &&
             frames >= kParallelFrameThreshold) {
-            const int usefulLanes = std::max(2, (activeVoices + 15) / 16);
+            const int usefulLanes =
+                std::max(2, (activeVoices + kVoicesPerRenderLane - 1) /
+                                kVoicesPerRenderLane);
             laneCount = std::min(renderWorkerCount, usefulLanes);
         }
 
+        // Reset the lock-free job counter before waking any worker. Each voice
+        // slot is claimed exactly once; the callback thread is also a worker.
+        nextVoiceIndex.store(0, std::memory_order_relaxed);
         for (int laneIndex = 0; laneIndex < laneCount; ++laneIndex) {
             auto& lane = renderLanes[static_cast<size_t>(laneIndex)];
-            lane.firstVoice = laneIndex;
-            lane.voiceStride = laneCount;
             lane.frameCount = frames;
+            lane.processedVoiceJobs = 0;
             if (laneIndex > 0)
                 SetEvent(lane.workEvent);
         }
 
         auto& mainLane = renderLanes[0];
         const auto mainLaneStart = std::chrono::steady_clock::now();
-        renderVoiceRange(0, laneCount, frames,
-                         mainLane.left.data(), mainLane.right.data());
+        renderVoiceJobs(frames, mainLane.left.data(), mainLane.right.data(),
+                        mainLane.processedVoiceJobs);
         mainLane.lastRenderNanoseconds.store(
             static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
                 std::chrono::steady_clock::now() - mainLaneStart).count()),
@@ -615,6 +633,7 @@ private:
     std::array<RenderLane, kMaxRenderWorkers> renderLanes {};
     std::atomic<bool> stopRenderWorkersFlag {false};
     std::atomic<uint64_t> parallelRenderBlocks {0};
+    std::atomic<int> nextVoiceIndex {0};
     std::atomic<uint64_t> lastDispatchNanoseconds {0};
     std::atomic<uint64_t> lastEffectsNanoseconds {0};
     int renderWorkerCount = 1;
@@ -3095,11 +3114,16 @@ public:
                     parallelRenderer->parallelBlocksForTesting()),
                 maximumPcmDelta, serialMilliseconds, parallelMilliseconds,
                 parallelDispatchMilliseconds, parallelEffectsMilliseconds);
+            int processedVoiceJobs = 0;
             for (int lane = 0;
                  lane < parallelRenderer->renderWorkerCountForTesting(); ++lane) {
-                std::printf("  render_lane_%d=%.3f ms\n", lane,
-                            laneMilliseconds[static_cast<size_t>(lane)]);
+                const int laneJobs = parallelRenderer->laneVoiceJobsForTesting(lane);
+                processedVoiceJobs += laneJobs;
+                std::printf("  render_lane_%d=%.3f ms, voice_jobs=%d\n", lane,
+                            laneMilliseconds[static_cast<size_t>(lane)], laneJobs);
             }
+            if (processedVoiceJobs != kVoiceCount)
+                return false;
 
             // Sustained 128-note benchmark: collect per-callback latency over
             // 128 consecutive 96 kHz / 256-frame blocks and report tail latency.
