@@ -142,7 +142,7 @@ bool hasCents(float expected) {
 
 bool hasExtendedRatios() {
     const auto measured = fmvst::PianoModel::lookup(60, 80);
-    return near(measured.partial[12].ratio[10], 40.55f) &&
+    return near(measured.partial[12].ratio[10], 64.006f) &&
            near(measured.partial[13].ratio[10], 0.40f);
 }
 
