@@ -1342,13 +1342,11 @@ private:
 
     void completeMeasurement() {
         std::filesystem::path output;
-        std::filesystem::path log;
         DWORD exitCode = 1;
         DWORD launchError = ERROR_SUCCESS;
         {
             std::lock_guard<std::mutex> guard(measurementResultMutex);
             output = measurementOutputPath;
-            log = measurementLogPath;
             exitCode = measurementExitCode;
             launchError = measurementLaunchError;
         }
@@ -1394,6 +1392,11 @@ private:
     }
 
     void loadMeasuredPresetDialog() {
+        if (measurementRunning.load(std::memory_order_acquire)) {
+            MessageBoxW(hwnd, L"Wait for the measurement to finish before changing presets.",
+                        L"Fmvst Piano", MB_OK | MB_ICONINFORMATION);
+            return;
+        }
         std::filesystem::path input;
         if (!choosePresetInput(input, hwnd))
             return;
@@ -1417,6 +1420,11 @@ private:
     }
 
     void restoreFactoryPreset() {
+        if (measurementRunning.load(std::memory_order_acquire)) {
+            MessageBoxW(hwnd, L"Wait for the measurement to finish before changing presets.",
+                        L"Fmvst Piano", MB_OK | MB_ICONINFORMATION);
+            return;
+        }
         stopAudio();
         PianoModel::resetPreset();
         renderer->prepare(currentAudioRate);
