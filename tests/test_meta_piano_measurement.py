@@ -120,7 +120,7 @@ class StrongInharmonicSampleTests(unittest.TestCase):
         time = np.arange(int(sample_rate * duration), dtype=np.float64) / sample_rate
         midi_note = 57
         fundamental = 220.0
-        stiffness = 0.006
+        stiffness = 0.06
         signal = np.zeros_like(time)
         for harmonic in range(1, 19):
             frequency = fundamental * harmonic * np.sqrt(
