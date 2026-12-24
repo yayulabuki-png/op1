@@ -81,20 +81,45 @@ limiting long-note phase drift and unit-circle amplitude drift without
 performing trigonometric corrections on every audio block. Pitch glides and
 the existing measured frequency/stereo refresh schedule are retained.
 
-The offline measurement engine now refines the FFT-derived fundamental pitch
-with a bounded Newton search over the windowed time-domain Fourier magnitude.
-The search uses analytic first/second frequency derivatives and a monotonic
-line search, and it runs once per note recording rather than for every partial
-and time point. The .fmpreset layout remains version 1 and stores the same
-float32 synthesis parameters for compatibility.
+The offline measurement engine reads source samples as float64 at their
+native rate (22.05–192 kHz), supports mono/stereo WAV and AIFF, and selects
+the strongest of mid, side, left, and right for pitch/envelope analysis so
+anti-phase stereo does not silently cancel the source. It records left/right
+measurements independently for stereo width and residual-noise position.
+The bounded time-domain DFT refinement now applies to the fundamental and
+every detected stable partial; its stable-frequency correction is carried into
+the partial's time-varying frequency trajectory. Initial sine-phase is
+estimated with a direct complex DFT at the onset reference time. The version-1
+preset container remains binary-compatible and continues to store float32
+runtime parameters.
 
-Precision regression targets are explicit: synthetic inharmonic piano tones
-from bass through treble must show at least a 2x reduction in fundamental
-frequency error relative to the previous FFT/parabolic estimate; the synthesis
-test compares the corrected phase-drift bound with a five-second uncorrected
-float recurrence and requires at least a 2x improvement. These are controlled
-numerical regression targets, not a claim that every source recording or
-playback environment has universally halved perceptual error.
+The JSON sidecar reports source sample format/rate, channel RMS and selected
+analysis channel, clipping fraction, DC bias relative to signal level,
+spectral centroid/flatness, FFT-bin spacing, refinement offsets, partial
+coverage, and per-partial decay-fit coverage. It warns about clipped, biased,
+phase-cancelled, short, or weakly measured sources instead of presenting every
+import as a complete model.
+
+Precision regression targets are explicit and unchanged: synthetic inharmonic
+piano tones from bass through treble must show at least a 2x reduction in
+fundamental-frequency error relative to the previous FFT/parabolic estimate;
+multirate partial-frequency estimates and onset-referenced sine phase have
+separate regression coverage; the synthesis test compares the corrected
+phase-drift bound with a five-second uncorrected float recurrence and still
+requires at least a 2x improvement. These are controlled numerical regression
+targets, not a claim that every source recording or playback environment has
+universally halved perceptual error.
+
+The synthesis model remains a pitched 88-key/four-layer instrument with 128
+partial slots, ten residual-noise bands, and 24 resonant body modes. It cannot
+infer missing key/velocity recordings, separate arbitrary polyphonic mixtures,
+or reproduce unknown microphone/room processing exactly. Capture isolated
+notes with the full attack and natural decay for every intended key/layer.
+Mono/stereo source files are supported; multichannel surround audio requires a
+documented downmix or isolated stereo render before measurement. High-resolution
+recording cannot restore harmonics lost to clipping, noisy capture, phase
+cancellation, or missing source material; those limitations remain visible in
+the measurement-quality report.
 
 ## Windows build
 
