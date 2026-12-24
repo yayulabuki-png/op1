@@ -94,9 +94,7 @@ def infer_mapping(path: Path):
     if match:
         raw_midi, kind, raw_value = match.groups()
         value = int(raw_value)
-        velocity = velocity_from_layer(value) if kind.lower() == "layer" else (
-            velocity_from_layer(value) if 1 <= value <= 4 else normalize_velocity(value)
-        )
+        velocity = velocity_from_layer(value) if kind.lower() == "layer" else normalize_velocity(value)
         return int(raw_midi), velocity
     raise ValueError(
         f"{path.name}: cannot infer key/velocity; provide mapping CSV "
@@ -168,8 +166,16 @@ def discover_profiles(root: Path, mapping_file: Optional[Path]):
     return profiles
 
 def measure_folder(input_dir: Path, output: Path, preset_name: str,
-                   mapping_file: Optional[Path], body_modes_file: Optional[Path]):
+                   mapping_file: Optional[Path], body_modes_file: Optional[Path],
+                   manifest_file: Optional[Path] = None):
     root = input_dir.resolve()
+    if manifest_file is not None:
+        if mapping_file is not None:
+            raise ValueError("use either --manifest or --mapping, not both")
+        from measurement_engine.library import measure_library_manifest
+        return measure_library_manifest(
+            root, manifest_file, output, preset_name, body_modes_file
+        )
     profiles = discover_profiles(root, mapping_file)
     measurements = []
     failures = []
@@ -209,6 +215,10 @@ def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description="Measure WAV/AIFF audio into a Fmvst tone preset")
     parser.add_argument("--input-dir", type=Path, required=True)
     parser.add_argument("--mapping", type=Path)
+    parser.add_argument(
+        "--manifest", type=Path,
+        help="JSON library manifest for note, event, and microphone captures",
+    )
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--name", default="Measured Tone")
     parser.add_argument("--body-modes", type=Path)
@@ -216,7 +226,7 @@ def main(argv=None) -> int:
     try:
         body_modes = args.body_modes
         report = measure_folder(args.input_dir, args.output, args.name,
-                                args.mapping, body_modes)
+                                args.mapping, body_modes, args.manifest)
         print(json.dumps(report, ensure_ascii=False, indent=2))
         return 0
     except Exception as exc:

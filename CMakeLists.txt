@@ -234,6 +234,13 @@ if(BUILD_TESTING)
   target_include_directories(piano_effects_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
   add_test(NAME piano_effects_smoke COMMAND piano_effects_tests)
 
+  add_executable(piano_parametric_acoustics_tests tests/parametric_acoustics_smoke.cpp)
+  target_include_directories(piano_parametric_acoustics_tests PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}"
+    "${FMVST_GENERATED_DATA_DIR}"
+  )
+  add_test(NAME piano_parametric_acoustics_smoke COMMAND piano_parametric_acoustics_tests)
+
   # Compile the same dispatcher without AVX2 objects to exercise the portable
   # SSE2/NEON fallback even on CI hosts that support AVX2/FMA3.
   add_library(fmvst_simd_fallback STATIC

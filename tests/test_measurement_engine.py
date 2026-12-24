@@ -48,6 +48,7 @@ class MeasurementMappingTests(unittest.TestCase):
     def test_note_velocity_filename_mapping(self):
         self.assertEqual(infer_mapping(Path("C3_vel80.wav")), (48, 80))
         self.assertEqual(infer_mapping(Path("MIDI60_layer4.wav")), (60, 112))
+        self.assertEqual(infer_mapping(Path("MIDI60_vel3.wav")), (60, 3))
 
     def test_canonical_filename_and_velocity_normalization(self):
         self.assertEqual(canonical_filename(60, 1), "INSPiano_Vel01_C4_01.wav")
