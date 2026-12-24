@@ -19,6 +19,7 @@ import json
 import math
 import re
 import statistics
+import sys
 import urllib.request
 import zipfile
 from collections import Counter
@@ -27,6 +28,15 @@ from typing import Optional
 
 import numpy as np
 import soundfile as sf
+
+# The generator is also launched as a script by CMake. Add the repository or
+# packaged root so the shared measurement-engine constants resolve in both
+# script and module execution modes.
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+from measurement_engine import (
+    MIN_PARTIAL_FREQUENCY_RATIO,
+    MAX_PARTIAL_FREQUENCY_RATIO,
+)
 
 RELEASE_REPO = "facebookincubator/Meta-open-sound"
 RELEASE_TAG = "meta-piano-v1.0.1"
@@ -823,6 +833,16 @@ def fmt(value: float) -> str:
     return text + "f"
 
 
+def partial_frequency_ratios_for_runtime(values):
+    """Clamp generated factory-data ratios to the same limits as .fmpreset."""
+    return [
+        float(np.clip(
+            value, MIN_PARTIAL_FREQUENCY_RATIO, MAX_PARTIAL_FREQUENCY_RATIO
+        ))
+        for value in values
+    ]
+
+
 def partial_curve_has_energy(values) -> bool:
     """Match the generated float curve's runtime energy threshold."""
     energy = np.float32(0.0)
@@ -990,7 +1010,7 @@ def create_header(measurements, output: Path, archive_name: str):
                     )
                 else:
                     amps = [min(4.0, max(0.0, v)) for v in partial["amplitude"]]
-                    ratios = [float(np.clip(v, 0.25, 32.0)) for v in partial["ratio"]]
+                    ratios = partial_frequency_ratios_for_runtime(partial["ratio"])
                     stereos = partial["stereo"]
                     has_amplitude = partial_curve_has_energy(amps)
                     lines.append(
