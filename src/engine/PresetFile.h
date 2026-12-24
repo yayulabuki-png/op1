@@ -432,7 +432,7 @@ private:
                         setError(error, "A partial frequency curve is truncated or invalid.");
                         return false;
                     }
-                    value = std::clamp(value, 0.50f, 2.00f);
+                    value = std::clamp(value, 0.25f, 4.00f);
                 }
                 for (float& value : partial.stereo) {
                     if (!readFloat(input, value)) {
@@ -450,7 +450,7 @@ private:
             }
 
             note.cents = std::clamp(note.cents, -100.0f, 100.0f);
-            note.inharmonicity = std::clamp(note.inharmonicity, 1e-7f, 0.03f);
+            note.inharmonicity = std::clamp(note.inharmonicity, 1e-7f, 0.25f);
             note.attack = std::clamp(note.attack, 0.003f, 0.18f);
             note.decayT20 = std::clamp(note.decayT20, 0.15f, 18.0f);
             note.sustainGain = std::clamp(note.sustainGain, 0.5f, 2.0f);
