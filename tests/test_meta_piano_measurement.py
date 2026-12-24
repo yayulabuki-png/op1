@@ -15,6 +15,17 @@ SPEC.loader.exec_module(MEASUREMENT)
 
 
 class PartialCurveActivityTests(unittest.TestCase):
+    def test_factory_data_ratio_range_matches_measured_preset_range(self):
+        values = MEASUREMENT.partial_frequency_ratios_for_runtime(
+            [0.10, 64.006, 70.0]
+        )
+        self.assertEqual(values[0], MEASUREMENT.MIN_PARTIAL_FREQUENCY_RATIO)
+        self.assertAlmostEqual(values[1], 64.006, places=6)
+        self.assertEqual(values[2], MEASUREMENT.MAX_PARTIAL_FREQUENCY_RATIO)
+        self.assertEqual(
+            MEASUREMENT.MAX_PARTIAL_FREQUENCY_RATIO, 65.0
+        )
+
     def test_zero_and_subthreshold_curves_are_inactive(self):
         self.assertFalse(MEASUREMENT.partial_curve_has_energy(
             np.zeros(len(MEASUREMENT.PARTIAL_TIMES), dtype=np.float64)))
