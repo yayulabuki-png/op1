@@ -99,6 +99,50 @@ jobs:
           Write-Host 'WASAPI 96 kHz / 256-frame live probe result:'
           Get-Content -LiteralPath $report
 
+      - name: Write package build provenance
+        shell: pwsh
+        run: |
+          $projectVersionMatch = [regex]::Match(
+            (Get-Content 'CMakeLists.txt' -Raw),
+            'project\(\s*FmvstPiano\s+VERSION\s+([0-9]+\.[0-9]+\.[0-9]+)')
+          $vstVersionMatch = [regex]::Match(
+            (Get-Content 'vst3/op1_piano.cpp' -Raw),
+            'Instrument\|Synth",\s*"([0-9]+\.[0-9]+\.[0-9]+)"\s*,\s*kVstVersionString')
+          if (!$projectVersionMatch.Success -or !$vstVersionMatch.Success) {
+            throw 'Could not read project or VST3 version metadata for package provenance.'
+          }
+
+          $projectVersion = $projectVersionMatch.Groups[1].Value
+          $vstVersion = $vstVersionMatch.Groups[1].Value
+          $releaseTag = (Get-Content 'RELEASE.md' -TotalCount 1).Trim() -replace '^[#\s]+', ''
+          $releaseVersion = $releaseTag -replace '^v', ''
+          if ($projectVersion -eq $vstVersion -and $projectVersion -eq $releaseVersion) {
+            $versionStatus = "Consistent: CMake=$projectVersion, VST3=$vstVersion, release=$releaseTag"
+          } else {
+            $versionStatus = "MISMATCH: CMake=$projectVersion, VST3=$vstVersion, release=$releaseTag (see issue #37)"
+          }
+
+          $buildBranch = if ($env:GITHUB_HEAD_REF) { $env:GITHUB_HEAD_REF } else { $env:GITHUB_REF_NAME }
+          $buildCommit = (git rev-parse HEAD).Trim()
+          $buildInfo = @(
+            'Fmvst-Piano Windows x64 package build provenance'
+            '==============================================='
+            "Repository: $env:GITHUB_REPOSITORY"
+            "Branch: $buildBranch"
+            "Checked-out commit: $buildCommit"
+            "Event: $env:GITHUB_EVENT_NAME"
+            "Workflow run: $env:GITHUB_RUN_ID"
+            "Workflow URL: $env:GITHUB_SERVER_URL/$env:GITHUB_REPOSITORY/actions/runs/$env:GITHUB_RUN_ID"
+            'Configuration: Windows x64, MSVC, Release'
+            "CMake project version: $projectVersion"
+            "VST3 plug-in version: $vstVersion"
+            "RELEASE.md version: $releaseTag"
+            "Version alignment: $versionStatus"
+            'Binary signature: unsigned'
+            'Redistribution rights: see repository issue #28; this file does not grant redistribution rights.'
+          )
+          $buildInfo | Set-Content -LiteralPath 'BUILD-INFO.txt' -Encoding utf8
+
       - name: Package standalone Windows app
         shell: pwsh
         run: |
@@ -110,7 +154,9 @@ jobs:
           New-Item -ItemType Directory -Path $packageRoot | Out-Null
           Copy-Item -LiteralPath $app.Path -Destination (Join-Path $packageRoot 'Fmvst Piano.exe')
           Copy-Item -LiteralPath 'standalone/README.md' -Destination $packageRoot
+          Copy-Item -LiteralPath 'standalone/INSTALL.md' -Destination $packageRoot
           Copy-Item -LiteralPath 'THIRD_PARTY_NOTICES.md' -Destination $packageRoot
+          Copy-Item -LiteralPath 'BUILD-INFO.txt' -Destination (Join-Path $packageRoot 'BUILD-INFO.txt')
           Compress-Archive -Path "$packageRoot/*" -DestinationPath 'Fmvst-Piano-Standalone-Windows-x64.zip' -Force
 
       - name: Upload standalone Windows app
@@ -183,6 +229,8 @@ jobs:
           Copy-Item -LiteralPath $bundle.FullName -Destination $packageRoot -Recurse
           Copy-Item -LiteralPath 'tools/install_vst3.ps1' -Destination $packageRoot
           Copy-Item -LiteralPath 'tools/uninstall_vst3.ps1' -Destination $packageRoot
+          Copy-Item -LiteralPath 'vst3/INSTALL.md' -Destination $packageRoot
+          Copy-Item -LiteralPath 'BUILD-INFO.txt' -Destination (Join-Path $packageRoot 'BUILD-INFO.txt')
           Compress-Archive -Path "$packageRoot/*" -DestinationPath 'Fmvst-Piano-Windows-x64-VST3.zip' -Force
 
       - name: Upload VST3 package
@@ -251,7 +299,9 @@ jobs:
           $requiredVst3Files = @(
             "$vst3Root/Contents/x86_64-win/Fmvst Piano.vst3",
             'release-assets/verify-vst3/install_vst3.ps1',
-            'release-assets/verify-vst3/uninstall_vst3.ps1'
+            'release-assets/verify-vst3/uninstall_vst3.ps1',
+            'release-assets/verify-vst3/INSTALL.md',
+            'release-assets/verify-vst3/BUILD-INFO.txt'
           )
           foreach ($path in $requiredVst3Files) {
             if (!(Test-Path -LiteralPath $path)) {
@@ -261,6 +311,8 @@ jobs:
           foreach ($path in @(
             'release-assets/verify-standalone/Fmvst Piano.exe',
             'release-assets/verify-standalone/README.md',
+            'release-assets/verify-standalone/INSTALL.md',
+            'release-assets/verify-standalone/BUILD-INFO.txt',
             'release-assets/verify-standalone/THIRD_PARTY_NOTICES.md'
           )) {
             if (!(Test-Path -LiteralPath $path)) {
