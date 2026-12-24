@@ -1292,7 +1292,7 @@ private:
                 startup.cb = sizeof(startup);
                 if (log != INVALID_HANDLE_VALUE) {
                     startup.dwFlags = STARTF_USESTDHANDLES;
-                    startup.hStdInput = GetStdHandle(STD_INPUT_HANDLE);
+                    startup.hStdInput = log; // Measurement CLI never reads stdin; keep all redirected handles valid.
                     startup.hStdOutput = log;
                     startup.hStdError = log;
                 }
