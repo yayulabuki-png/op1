@@ -26,6 +26,10 @@ class MeasurementMappingTests(unittest.TestCase):
         self.assertEqual(normalize_layer(48), 2)
         self.assertEqual(normalize_layer(80), 3)
         self.assertEqual(normalize_layer(112), 4)
+        with self.assertRaises(ValueError):
+            normalize_layer(5)
+        with self.assertRaises(ValueError):
+            normalize_layer(128)
 
 
 class PresetWriterTests(unittest.TestCase):
