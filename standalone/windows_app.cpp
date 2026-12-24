@@ -306,7 +306,7 @@ private:
     static constexpr int kParallelVoiceThreshold = 24;
     static constexpr int kParallelFrameThreshold = 128;
     static constexpr int kVoicesPerRenderLane = 8;
-    static constexpr int kVoiceClaimBatch = 4;
+    static constexpr int kVoiceClaimBatch = 8;
 
     struct RenderLane {
         std::array<float, kRenderDispatchFrames> left {};
@@ -457,8 +457,8 @@ private:
         float* mixLeft, float* mixRight,
         int& processedVoiceJobs) noexcept {
         for (;;) {
-            // Claim four adjacent active slots per atomic operation while
-            // retaining small batches for dynamic load balance.
+            // Claim eight adjacent active slots per atomic operation. The
+            // sixteen-way pitch interleave keeps each batch frequency-balanced.
             const int firstJob =
                 nextVoiceIndex.fetch_add(kVoiceClaimBatch, std::memory_order_relaxed);
             if (firstJob >= activeVoiceCount)
@@ -3221,8 +3221,11 @@ public:
                 std::printf("  render_lane_%d=%.3f ms, voice_jobs=%d\n", lane,
                             laneMilliseconds[static_cast<size_t>(lane)], laneJobs);
             }
+            const int expectedMainLaneJobs =
+                (kVoiceCount + parallelRenderer->renderWorkerCountForTesting() - 1) /
+                parallelRenderer->renderWorkerCountForTesting();
             if (processedVoiceJobs != kVoiceCount ||
-                parallelRenderer->laneVoiceJobsForTesting(0) == 0)
+                parallelRenderer->laneVoiceJobsForTesting(0) != expectedMainLaneJobs)
                 return false;
 
             // Verify that a sparse, non-contiguous set of active voice slots is
@@ -3294,15 +3297,17 @@ public:
                 if (fullPoolRenderer->renderWorkerCountForTesting() != 16 ||
                     fullPoolRenderer->activeVoiceCountForTesting() != kVoiceCount ||
                     fullPoolJobs != kVoiceCount ||
-                    fullPoolRenderer->laneVoiceJobsForTesting(0) == 0)
+                    fullPoolRenderer->laneVoiceJobsForTesting(0) !=
+                        (kVoiceCount + 15) / 16)
                     return false;
                 std::printf(
                     "16-lane worker pool stress: lanes=%d, voice_jobs=%d\\n",
                     fullPoolRenderer->renderWorkerCountForTesting(), fullPoolJobs);
             }
 
-            // Sustained 128-note benchmark: collect per-callback latency over
-            // 128 consecutive 96 kHz / 256-frame blocks and report tail latency.
+            // Sustained 128-note benchmark: warm the renderer, then collect
+            // per-callback latency over 1024 consecutive 96 kHz / 256-frame
+            // blocks for a more stable tail-latency estimate.
             CommandQueue sustainedQueue;
             auto sustainedRenderer =
                 std::make_unique<PianoRenderer>(sustainedQueue);
@@ -3313,10 +3318,15 @@ public:
                 sustainedQueue.push({kNoteOn, channel, note, 92, 0.0f});
             }
 
-            constexpr int sustainedBlockCount = 128;
+            std::array<short, kDefaultWasapiFrames * 2> sustainedPcm {};
+            constexpr int sustainedWarmupBlocks = 64;
+            for (int block = 0; block < sustainedWarmupBlocks; ++block)
+                sustainedRenderer->renderPcm16(
+                    sustainedPcm.data(), kDefaultWasapiFrames);
+
+            constexpr int sustainedBlockCount = 1024;
             std::vector<double> callbackMilliseconds;
             callbackMilliseconds.reserve(sustainedBlockCount);
-            std::array<short, kDefaultWasapiFrames * 2> sustainedPcm {};
             double sustainedTotalMilliseconds = 0.0;
             double sustainedMaximumMilliseconds = 0.0;
             for (int block = 0; block < sustainedBlockCount; ++block) {
