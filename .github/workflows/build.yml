@@ -309,6 +309,8 @@ jobs:
             Remove-Item $packageRoot -Recurse -Force
           }
           New-Item -ItemType Directory -Path $packageRoot | Out-Null
+          New-Item -ItemType Directory -Force -Path (Join-Path $packageRoot 'measurement_engine') | Out-Null
+          New-Item -ItemType Directory -Force -Path (Join-Path $packageRoot 'tools') | Out-Null
           Copy-Item -LiteralPath $app.Path -Destination (Join-Path $packageRoot 'Fmvst Piano.exe')
           Copy-Item -LiteralPath 'standalone/README.md' -Destination $packageRoot
           Copy-Item -LiteralPath 'standalone/INSTALL.md' -Destination $packageRoot
