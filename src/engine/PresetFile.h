@@ -184,16 +184,23 @@ private:
                                std::vector<char>& bytes,
                                std::string* error) {
         bytes.clear();
+        std::error_code sizeError;
+        const auto fileSize = std::filesystem::file_size(path, sizeError);
+        if (sizeError || fileSize == 0 || fileSize > 32u * 1024u * 1024u) {
+            setError(error, "The measured preset file is unavailable, empty, or exceeds 32 MiB.");
+            return false;
+        }
         std::ifstream input(path, std::ios::binary);
         if (!input) {
             setError(error, "Could not open the measured preset file.");
             return false;
         }
+        bytes.reserve(static_cast<size_t>(fileSize));
         bytes.assign(std::istreambuf_iterator<char>(input),
                      std::istreambuf_iterator<char>());
-        if (bytes.empty() || bytes.size() > 32u * 1024u * 1024u) {
+        if (bytes.size() != fileSize) {
             bytes.clear();
-            setError(error, "The measured preset file is empty or exceeds 32 MiB.");
+            setError(error, "The measured preset file changed or could not be read completely.");
             return false;
         }
         if (error != nullptr)
