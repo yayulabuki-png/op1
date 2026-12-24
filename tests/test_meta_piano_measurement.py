@@ -49,6 +49,68 @@ class AdaptiveFftWindowTests(unittest.TestCase):
         self.assertAlmostEqual(measured_peak, 2000.0, delta=25.0)
 
 
+class PrecisionFrequencyRefinementTests(unittest.TestCase):
+    def test_fundamental_frequency_error_is_at_least_halved(self):
+        sample_rate = 48000
+        duration = 2.4
+        time = np.arange(int(sample_rate * duration), dtype=np.float64) / sample_rate
+        old_errors = []
+        refined_errors = []
+
+        # Deterministic inharmonic piano-like tones exercise bass through treble,
+        # with independent partial phases and low-level broadband noise.
+        for midi_note in (36, 48, 60, 72, 84):
+            fundamental = (
+                440.0 * 2.0 ** ((midi_note - 69) / 12.0) *
+                2.0 ** (0.173 / 1200.0)
+            )
+            rng = np.random.default_rng(1000 + midi_note)
+            signal = np.zeros_like(time)
+            for harmonic in range(1, 14):
+                frequency = fundamental * harmonic * np.sqrt(
+                    1.0 + 0.0007 * (harmonic * harmonic - 1)
+                )
+                amplitude = 0.8 / (harmonic ** 1.25)
+                decay = 0.7 / (1.0 + 0.04 * harmonic)
+                phase = rng.uniform(-np.pi, np.pi)
+                signal += amplitude * np.sin(
+                    2.0 * np.pi * frequency * time + phase
+                ) * np.exp(-time / decay)
+            signal += rng.normal(0.0, 1e-4, len(time))
+
+            window = float(np.clip(48.0 / fundamental, 0.24, 1.50))
+            centre = 0.9
+            profile = MEASUREMENT.fft_profile(
+                signal, sample_rate, centre, window
+            )
+            self.assertIsNotNone(profile)
+            freqs, amplitudes = profile[0], profile[1]
+            coarse = MEASUREMENT.peak_in_band(
+                freqs, amplitudes, fundamental,
+                max(4.0, fundamental * 0.075),
+            )
+            self.assertIsNotNone(coarse)
+            old_frequency = coarse[0]
+            stop_s = min(duration, centre + 0.5 * window)
+            refined_frequency = MEASUREMENT.refine_frequency_peak(
+                signal, sample_rate, profile[5], stop_s, old_frequency,
+                search_hz=max(2.0 / (stop_s - profile[5]), 0.5),
+            )
+
+            old_errors.append(abs(old_frequency - fundamental))
+            refined_errors.append(abs(refined_frequency - fundamental))
+
+        self.assertTrue(all(error > 0.0 for error in old_errors))
+        self.assertTrue(all(
+            refined <= old * 0.5 + 1e-9
+            for old, refined in zip(old_errors, refined_errors)
+        ))
+        self.assertLessEqual(
+            float(np.median(refined_errors)),
+            0.5 * float(np.median(old_errors)),
+        )
+
+
 class PartialDecayFitTests(unittest.TestCase):
     def setUp(self):
         self.times = np.asarray(MEASUREMENT.PARTIAL_TIMES, dtype=np.float64)
