@@ -85,14 +85,24 @@ jobs:
             }
           }
 
-          $rendererOutput = & 'build/Release/fmvst_standalone.exe' '--self-test' 2>&1
-          $rendererExitCode = $LASTEXITCODE
-          $rendererOutput | Tee-Object -FilePath $log
-          if ($rendererExitCode -ne 0) {
-            throw "Standalone renderer self-test failed with exit code $rendererExitCode."
+          $errorLog = 'renderer-self-test-error.log'
+          $rendererProcess = Start-Process -FilePath 'build/Release/fmvst_standalone.exe' -ArgumentList '--self-test' -Wait -PassThru -RedirectStandardOutput $log -RedirectStandardError $errorLog
+          if ($rendererProcess.ExitCode -ne 0) {
+            $errorText = if (Test-Path -LiteralPath $errorLog) {
+              Get-Content -LiteralPath $errorLog -Raw
+            } else {
+              ''
+            }
+            throw "Standalone renderer self-test failed with exit code $($rendererProcess.ExitCode). $errorText"
           }
 
-          $logText = Get-Content -LiteralPath $log -Raw
+          $logText = ''
+          if (Test-Path -LiteralPath $log) {
+            $logText += Get-Content -LiteralPath $log -Raw
+          }
+          if (Test-Path -LiteralPath $errorLog) {
+            $logText += "`n" + (Get-Content -LiteralPath $errorLog -Raw)
+          }
           $number = '[0-9]+(?:\.[0-9]+)?'
           $bufferPattern = "128-voice buffer jitter: frames=(?<frames>\d+), internal_dispatches=(?<dispatches>\d+), mean=(?<mean>$number) ms, p95=(?<p95>$number) ms, max=(?<max>$number) ms, deadline=(?<deadline>$number) ms, misses=(?<misses>\d+), clipped_samples=(?<clipped>\d+)"
           $bufferMatches = [regex]::Matches($logText, $bufferPattern)
@@ -241,6 +251,7 @@ jobs:
           path: |
             renderer-stress-report.json
             renderer-self-test.log
+            renderer-self-test-error.log
             wasapi-96k-256-probe.txt
           if-no-files-found: ignore
           retention-days: 30
