@@ -421,14 +421,61 @@ def analyze_wav(name: str, payload: bytes, strict_format: bool = True):
 
     left_stable = fft_profile(left, sr, stable_centre, stable_window)
     right_stable = fft_profile(right, sr, stable_centre, stable_window)
-    stable_partials = []
+    # Estimate stiff-string inharmonicity from the first low-order partials.
+    # Their frequency departures remain within a bounded fraction of the
+    # neighboring-partial spacing, avoiding assignment of one spectral peak to
+    # two harmonic indices. This estimate then predicts high-order search
+    # centres instead of assuming every partial is at h * f0.
     b_values = []
+    for h in range(2, min(16, PARTIAL_COUNT) + 1):
+        target = h * f0
+        bootstrap_tolerance = max(4.0, min(target * 0.20, f0 * 0.42))
+        picked = peak_in_band(freqs, amp, target, bootstrap_tolerance)
+        if picked is None or picked[1] < sample_rms * 0.00015:
+            continue
+        refined_hz = refine_frequency_peak(
+            mono, sr, stable_start_s, stable_stop_s, picked[0],
+            search_hz=max(
+                2.0 / max(stable_stop_s - stable_start_s, 0.03), 0.5
+            ),
+        )
+        ratio2 = (refined_hz / target) ** 2
+        denominator = h * h - ratio2
+        candidate = ((ratio2 - 1.0) / denominator
+                     if abs(denominator) > 1e-9 else -1.0)
+        if 0.0 <= candidate <= 0.03:
+            b_values.append(candidate)
+    inharmonicity = float(np.clip(
+        statistics.median(b_values) if b_values else 0.0002,
+        1e-7, 0.03,
+    ))
+
+    def predicted_partial_hz(harmonic: int) -> float:
+        return (harmonic * f0 *
+                math.sqrt(1.0 + inharmonicity *
+                          (harmonic * harmonic - 1.0)))
+
+    stable_partials = []
     for h in range(1, PARTIAL_COUNT + 1):
         target = h * f0
-        if target >= sr * 0.47:
+        predicted_hz = predicted_partial_hz(h)
+        if predicted_hz >= sr * 0.47:
             stable_partials.append(None)
             continue
-        picked = peak_in_band(freqs, amp, target, max(4.0, target * 0.025))
+        previous_hz = (predicted_partial_hz(h - 1) if h > 1 else 0.0)
+        next_hz = (predicted_partial_hz(h + 1)
+                   if h < PARTIAL_COUNT else predicted_hz +
+                   max(predicted_hz - previous_hz, f0))
+        neighbor_spacing = min(
+            predicted_hz - previous_hz,
+            next_hz - predicted_hz,
+        )
+        search_tolerance = max(
+            4.0, min(predicted_hz * 0.035, neighbor_spacing * 0.42)
+        )
+        picked = peak_in_band(
+            freqs, amp, predicted_hz, search_tolerance
+        )
         if picked is None or picked[1] < sample_rms * 0.00015:
             stable_partials.append(None)
             continue
@@ -442,8 +489,14 @@ def analyze_wav(name: str, payload: bytes, strict_format: bool = True):
         ratio = float(refined_hz / target)
         frequency_correction = float(refined_hz / max(phz, 1e-12))
         if left_stable is not None and right_stable is not None:
-            lpk = peak_in_band(left_stable[0], left_stable[1], phz, max(4.0, phz * 0.025))
-            rpk = peak_in_band(right_stable[0], right_stable[1], phz, max(4.0, phz * 0.025))
+            lpk = peak_in_band(
+                left_stable[0], left_stable[1], phz,
+                max(4.0, phz * 0.025)
+            )
+            rpk = peak_in_band(
+                right_stable[0], right_stable[1], phz,
+                max(4.0, phz * 0.025)
+            )
             la = lpk[1] if lpk else 0.0
             ra = rpk[1] if rpk else 0.0
             stable_stereo = (ra - la) / max(ra + la, 1e-15)
@@ -454,13 +507,6 @@ def analyze_wav(name: str, payload: bytes, strict_format: bool = True):
             "amplitude": pamp / sample_rms,
             "stereo": float(np.clip(stable_stereo, -0.85, 0.85))
         })
-        if h >= 2:
-            ratio2 = ratio * ratio
-            denominator = h * h - ratio2
-            candidate = (ratio2 - 1.0) / denominator if abs(denominator) > 1e-9 else -1.0
-            if 0.0 <= candidate <= 0.03:
-                b_values.append(candidate)
-    inharmonicity = float(statistics.median(b_values)) if b_values else 0.0002
 
     left_stable = fft_profile(left, sr, stable_centre, 0.24)
     right_stable = fft_profile(right, sr, stable_centre, 0.24)
