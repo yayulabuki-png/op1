@@ -802,9 +802,9 @@ public:
 
 private:
     static constexpr int kEditorWidth = 820;
-    static constexpr int kEditorHeight = 560;
+    static constexpr int kEditorHeight = 600;
     static constexpr int kKeyboardLeft = 22;
-    static constexpr int kKeyboardTop = 408;
+    static constexpr int kKeyboardTop = 450;
     static constexpr int kKeyboardWidth = 776;
     static constexpr int kKeyboardHeight = 126;
     static constexpr int kEditorTimer = 0x5F31;
@@ -812,6 +812,7 @@ private:
     static constexpr int kMeasurementButton = 8102;
     static constexpr int kSoftButton = 8103;
     static constexpr int kStatusLabel = 8104;
+    static constexpr int kMicrophoneCombo = 8105;
     static constexpr UINT kLoadPresetCommand = 8201;
     static constexpr UINT kRestoreFactoryCommand = 8202;
     static constexpr UINT kMeasureFolderCommand = 8203;
@@ -897,6 +898,9 @@ private:
                                  SS_LEFT | SS_CENTERIMAGE, 8110);
         statusLabel_ = makeControl(L"STATIC", L"Factory measured piano active",
                                    SS_LEFT | SS_CENTERIMAGE, kStatusLabel);
+        microphoneCombo_ = makeControl(
+            L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP,
+            kMicrophoneCombo);
 
         sliders_ = {{
             {kBrightnessId, L"BRIGHTNESS", nullptr, nullptr, nullptr, 24, 142},
@@ -904,7 +908,8 @@ private:
             {kResonanceId, L"STRING RESONANCE", nullptr, nullptr, nullptr, 24, 222},
             {kSpaceId, L"ROOM", nullptr, nullptr, nullptr, 410, 222},
             {kOutputId, L"OUTPUT", nullptr, nullptr, nullptr, 24, 302},
-            {kSustainId, L"SUSTAIN DEPTH", nullptr, nullptr, nullptr, 410, 302}
+            {kSustainId, L"SUSTAIN DEPTH", nullptr, nullptr, nullptr, 410, 302},
+            {kMicrophoneMixId, L"MICROPHONE BLEND", nullptr, nullptr, nullptr, 24, 382}
         }};
 
         for (auto& slider : sliders_) {
@@ -924,6 +929,7 @@ private:
         if (titleFont_ != nullptr && hwnd_ != nullptr)
             SendMessageW(hostLabel_, WM_SETFONT,
                          reinterpret_cast<WPARAM>(titleFont_), TRUE);
+        refreshMicrophoneProfiles();
     }
 
     void layoutControls() {
@@ -936,6 +942,7 @@ private:
         place(presetsButton_, 22, 18, 116, 30);
         place(measurementButton_, 148, 18, 154, 30);
         place(hostLabel_, 330, 18, 250, 30);
+        place(microphoneCombo_, 590, 18, 208, 220);
         place(statusLabel_, 22, 79, 776, 28);
 
         for (auto& slider : sliders_) {
@@ -950,6 +957,7 @@ private:
     void syncParameters() {
         if (processor_ == nullptr)
             return;
+        refreshMicrophoneProfiles();
         for (auto& slider : sliders_) {
             const int value = static_cast<int>(std::lround(
                 std::clamp(processor_->getParamNormalized(slider.parameter),
@@ -961,6 +969,56 @@ private:
         const bool soft = processor_->getParamNormalized(kSoftPedalId) >= 0.5;
         if (softButton_ != nullptr)
             SendMessageW(softButton_, BM_SETCHECK, soft ? BST_CHECKED : BST_UNCHECKED, 0);
+        if (microphoneCombo_ != nullptr)
+            SendMessageW(microphoneCombo_, CB_SETCURSEL,
+                         processor_->selectedMicrophoneProfileIndex(), 0);
+    }
+
+    void refreshMicrophoneProfiles() {
+        if (processor_ == nullptr || microphoneCombo_ == nullptr)
+            return;
+        const size_t count = processor_->microphoneProfileCount();
+        std::vector<std::wstring> labels;
+        labels.reserve(count);
+        std::wstring signature;
+        for (size_t i = 0; i < count; ++i) {
+            AcousticMicrophoneProfile profile;
+            if (!processor_->microphoneProfileInfo(i, profile))
+                continue;
+            const auto widen = [](const std::string& value) {
+                if (value.empty()) return std::wstring {};
+                const int needed = MultiByteToWideChar(
+                    CP_UTF8, 0, value.data(), static_cast<int>(value.size()),
+                    nullptr, 0);
+                std::wstring result(static_cast<size_t>(std::max(needed, 0)), L'\0');
+                if (needed > 0)
+                    MultiByteToWideChar(CP_UTF8, 0, value.data(),
+                        static_cast<int>(value.size()), result.data(), needed);
+                return result;
+            };
+            std::wstring label = widen(profile.id);
+            if (!profile.type.empty()) label += L" | " + widen(profile.type);
+            if (!profile.position.empty()) label += L" | " + widen(profile.position);
+            if (profile.distanceM > 0.0f) {
+                wchar_t distance[32] {};
+                swprintf_s(distance, L" | %.2fm", profile.distanceM);
+                label += distance;
+            }
+            signature += label;
+            signature.push_back(L'\n');
+            labels.push_back(std::move(label));
+        }
+        if (signature != microphoneSignature_) {
+            SendMessageW(microphoneCombo_, CB_RESETCONTENT, 0, 0);
+            for (const auto& label : labels)
+                SendMessageW(microphoneCombo_, CB_ADDSTRING, 0,
+                             reinterpret_cast<LPARAM>(label.c_str()));
+            microphoneSignature_ = std::move(signature);
+        }
+        const size_t selected = processor_->selectedMicrophoneProfileIndex();
+        SendMessageW(microphoneCombo_, CB_SETCURSEL,
+                     count > 0 ? std::min(selected, count - 1) : -1, 0);
+        EnableWindow(microphoneCombo_, count > 0);
     }
 
     void updateSliderValue(Slider& slider, int value) {
@@ -1442,6 +1500,15 @@ private:
                     const bool checked = SendMessageW(
                         softButton_, BM_GETCHECK, 0, 0) == BST_CHECKED;
                     performParameterEdit(kSoftPedalId, checked ? 1.0 : 0.0);
+                } else if (id == kMicrophoneCombo &&
+                           HIWORD(wParam) == CBN_SELCHANGE) {
+                    const LRESULT selected = SendMessageW(microphoneCombo_, CB_GETCURSEL, 0, 0);
+                    const size_t count = processor_ != nullptr
+                        ? processor_->microphoneProfileCount() : 0;
+                    if (selected >= 0 && count > 1)
+                        performParameterEdit(kMicrophoneId,
+                            double(selected) / double(count - 1));
+                    return 0;
                 }
                 return 0;
             }
@@ -1500,9 +1567,11 @@ private:
     HWND hostLabel_ = nullptr;
     HWND statusLabel_ = nullptr;
     HWND softButton_ = nullptr;
+    HWND microphoneCombo_ = nullptr;
+    std::wstring microphoneSignature_;
     HFONT font_ = nullptr;
     HFONT titleFont_ = nullptr;
-    std::array<Slider, 6> sliders_ {};
+    std::array<Slider, 7> sliders_ {};
     ViewRect rect_ {};
     std::array<bool, 128> keyHeld_ {};
     int mouseNote_ = -1;
