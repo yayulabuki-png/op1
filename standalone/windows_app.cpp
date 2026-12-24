@@ -422,6 +422,29 @@ private:
             AvRevertMmThreadCharacteristics(mmcssHandle);
     }
 
+    void renderVoiceJobRange(int firstJob, int lastJob, int frames,
+                             float* mixLeft, float* mixRight,
+                             int& processedVoiceJobs) noexcept {
+        for (int job = firstJob; job < lastJob; ++job) {
+            const int voiceIndex = activeVoiceIndices[static_cast<size_t>(job)];
+            ++processedVoiceJobs;
+            auto& voice = voices[static_cast<size_t>(voiceIndex)];
+            for (int blockOffset = 0; blockOffset < frames; blockOffset += kChunk) {
+                const int blockFrames = std::min(kChunk, frames - blockOffset);
+                float voiceLeft[kChunk] {};
+                float voiceRight[kChunk] {};
+                voice.render(voiceLeft, voiceRight, blockFrames);
+                for (int frame = 0; frame < blockFrames; ++frame) {
+                    const int destination = blockOffset + frame;
+                    mixLeft[destination] += voiceLeft[frame] * 0.20f;
+                    mixRight[destination] += voiceRight[frame] * 0.20f;
+                }
+                if (!voice.active)
+                    break;
+            }
+        }
+    }
+
     // Dynamic batched voice claiming balances notes with different oscillator
     // counts and decay states. Only active slots enter the job list, and each
     // lane writes to its own preallocated mix buffer.
@@ -440,26 +463,19 @@ private:
                 break;
             const int lastJob = std::min(firstJob + kVoiceClaimBatch,
                                          activeVoiceCount);
-            for (int job = firstJob; job < lastJob; ++job) {
-                const int voiceIndex =
-                    activeVoiceIndices[static_cast<size_t>(job)];
-                ++processedVoiceJobs;
-                auto& voice = voices[static_cast<size_t>(voiceIndex)];
-                for (int blockOffset = 0; blockOffset < frames; blockOffset += kChunk) {
-                    const int blockFrames = std::min(kChunk, frames - blockOffset);
-                    float voiceLeft[kChunk] {};
-                    float voiceRight[kChunk] {};
-                    voice.render(voiceLeft, voiceRight, blockFrames);
-                    for (int frame = 0; frame < blockFrames; ++frame) {
-                        const int destination = blockOffset + frame;
-                        mixLeft[destination] += voiceLeft[frame] * 0.20f;
-                        mixRight[destination] += voiceRight[frame] * 0.20f;
-                    }
-                    if (!voice.active)
-                        break;
-                }
-            }
+            renderVoiceJobRange(firstJob, lastJob, frames, mixLeft, mixRight,
+                                processedVoiceJobs);
         }
+    }
+
+    void renderVoiceJobsSerial(int frames, int activeVoiceCount,
+                               float* mixLeft, float* mixRight,
+                               int& processedVoiceJobs) noexcept {
+        std::fill_n(mixLeft, frames, 0.0f);
+        std::fill_n(mixRight, frames, 0.0f);
+        processedVoiceJobs = 0;
+        renderVoiceJobRange(0, activeVoiceCount, frames, mixLeft, mixRight,
+                            processedVoiceJobs);
     }
 
     void renderVoices(int frames, float* mixLeft, float* mixRight) noexcept {
@@ -498,9 +514,16 @@ private:
         const auto mainLaneStart = profilingEnabled
             ? std::chrono::steady_clock::now()
             : std::chrono::steady_clock::time_point{};
-        renderVoiceJobs(frames, activeVoices,
-                        mainLane.left.data(), mainLane.right.data(),
-                        mainLane.processedVoiceJobs);
+        if (laneCount > 1) {
+            renderVoiceJobs(frames, activeVoices,
+                            mainLane.left.data(), mainLane.right.data(),
+                            mainLane.processedVoiceJobs);
+        } else {
+            // Serial fallback avoids atomic job claims altogether.
+            renderVoiceJobsSerial(frames, activeVoices,
+                                  mainLane.left.data(), mainLane.right.data(),
+                                  mainLane.processedVoiceJobs);
+        }
         if (profilingEnabled) {
             mainLane.lastRenderNanoseconds.store(
                 static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
@@ -3162,6 +3185,53 @@ public:
             }
             if (processedVoiceJobs != kVoiceCount)
                 return false;
+
+            // Verify that a sparse, non-contiguous set of active voice slots is
+            // compacted and scheduled exactly once, without rendering empty slots.
+            {
+                CommandQueue sparseSerialQueue;
+                CommandQueue sparseParallelQueue;
+                auto sparseSerial =
+                    std::make_unique<PianoRenderer>(sparseSerialQueue);
+                auto sparseParallel =
+                    std::make_unique<PianoRenderer>(sparseParallelQueue);
+                sparseSerial->setParallelRenderingForTesting(false);
+                sparseSerial->prepare(kDefaultWasapiRate);
+                sparseParallel->prepare(kDefaultWasapiRate);
+
+                constexpr int sparseVoiceCount = 32;
+                for (int voice = 0; voice < sparseVoiceCount; ++voice) {
+                    const Command noteOn = {
+                        kNoteOn, voice % 4, 21 + (voice * 2), 96, 0.0f};
+                    sparseSerialQueue.push(noteOn);
+                    sparseParallelQueue.push(noteOn);
+                }
+                std::array<short, kDefaultWasapiFrames * 2> sparseSerialPcm {};
+                std::array<short, kDefaultWasapiFrames * 2> sparseParallelPcm {};
+                sparseSerial->renderPcm16(
+                    sparseSerialPcm.data(), kDefaultWasapiFrames);
+                sparseParallel->renderPcm16(
+                    sparseParallelPcm.data(), kDefaultWasapiFrames);
+                int sparseMaximumDelta = 0;
+                for (size_t sample = 0; sample < sparseSerialPcm.size(); ++sample) {
+                    sparseMaximumDelta = std::max(
+                        sparseMaximumDelta,
+                        std::abs(static_cast<int>(sparseSerialPcm[sample]) -
+                                 static_cast<int>(sparseParallelPcm[sample])));
+                }
+                int sparseJobs = 0;
+                for (int lane = 0;
+                     lane < sparseParallel->renderWorkerCountForTesting(); ++lane)
+                    sparseJobs += sparseParallel->laneVoiceJobsForTesting(lane);
+                if (sparseSerial->activeVoiceCountForTesting() != sparseVoiceCount ||
+                    sparseParallel->activeVoiceCountForTesting() != sparseVoiceCount ||
+                    sparseJobs != sparseVoiceCount || sparseMaximumDelta > 4)
+                    return false;
+                std::printf(
+                    "32-voice sparse schedule: lanes=%d, jobs=%d, max_pcm_delta=%d\\n",
+                    sparseParallel->renderWorkerCountForTesting(),
+                    sparseJobs, sparseMaximumDelta);
+            }
 
             // Sustained 128-note benchmark: collect per-callback latency over
             // 128 consecutive 96 kHz / 256-frame blocks and report tail latency.
