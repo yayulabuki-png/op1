@@ -976,7 +976,7 @@ def create_header(measurements, output: Path, archive_name: str):
                     )
                 else:
                     amps = [min(4.0, max(0.0, v)) for v in partial["amplitude"]]
-                    ratios = [min(1.04, max(0.96, v)) for v in partial["ratio"]]
+                    ratios = [float(np.clip(v, 0.25, 4.0)) for v in partial["ratio"]]
                     stereos = partial["stereo"]
                     has_amplitude = partial_curve_has_energy(amps)
                     lines.append(
