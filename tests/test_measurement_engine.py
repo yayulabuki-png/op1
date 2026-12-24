@@ -82,6 +82,7 @@ class PresetWriterTests(unittest.TestCase):
         body_metadata = {
             "body_mode_hz": [50.0 + 80.0 * i for i in range(24)],
             "body_mode_tau_s": [0.3] * 24,
+            "source_release": "meta-piano-v1.0.1",
         }
         with tempfile.TemporaryDirectory() as directory:
             output = Path(directory) / "measured.fmpreset"
