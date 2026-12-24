@@ -113,8 +113,11 @@ DFT. The current parameter bank preserves measured partial-frequency ratios
 from 0.25x to 65.0x of the corresponding harmonic slot and stiff-string
 coefficients up to 0.25. The 65.0x ceiling covers the theoretical ratio of
 approximately 64.006x at partial 128 for a stiff-string coefficient of 0.25.
-Python preset writing, C++ preset loading, and note-profile interpolation use
-the same supported range. Frequencies above the synthesis engine's audible
+Factory-header generation and Python preset writing share one range definition;
+the C++ loader and note-profile interpolation use the same supported range.
+The runtime continues to read legacy version-1 presets with the historical
+32.0x ceiling; older plug-in builds reject version-2 presets rather than
+silently truncating them. Frequencies above the synthesis engine's audible
 partial limit are not rendered. This is designed to retain strongly stretched
 string and some struck-bar resonances; arbitrary non-harmonic spectra still
 need enough separable spectral peaks and may not fit this model.
