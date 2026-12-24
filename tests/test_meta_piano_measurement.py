@@ -155,6 +155,41 @@ class StrongInharmonicSampleTests(unittest.TestCase):
                 partial["stable_ratio"], expected_ratio, delta=0.0015
             )
 
+    def test_high_order_ratio_above_32_is_measured_below_nyquist(self):
+        sample_rate = 192000
+        duration = 2.4
+        time = np.arange(int(sample_rate * duration), dtype=np.float64) / sample_rate
+        fundamental = 27.5
+        stiffness = 0.25
+        signal = np.zeros_like(time)
+        for harmonic in range(1, 81):
+            frequency = fundamental * harmonic * np.sqrt(
+                1.0 + stiffness * (harmonic * harmonic - 1)
+            )
+            amplitude = 0.75 / (harmonic ** 1.15)
+            decay_seconds = 3.0 / (1.0 + 0.01 * harmonic)
+            signal += amplitude * np.sin(
+                2.0 * np.pi * frequency * time + 0.17 * harmonic
+            ) * np.exp(-time / decay_seconds)
+
+        stream = io.BytesIO()
+        sf.write(stream, signal, sample_rate, format="WAV", subtype="DOUBLE")
+        measured = MEASUREMENT.analyze_wav(
+            "INSPiano_Vel03_A0_01.wav",
+            stream.getvalue(),
+            strict_format=False,
+        )
+        partial = measured["partials"][79]
+        expected_ratio = np.sqrt(1.0 + stiffness * (80 * 80 - 1))
+        expected_frequency = fundamental * 80 * expected_ratio
+        self.assertLess(expected_frequency, sample_rate * 0.47)
+        self.assertAlmostEqual(measured["inharmonicity"], stiffness, delta=0.0005)
+        self.assertIsNotNone(partial)
+        self.assertGreater(partial["stable_ratio"], 32.0)
+        self.assertAlmostEqual(
+            partial["stable_ratio"], expected_ratio, delta=0.015
+        )
+
 
 class ExpandedSamplePrecisionTests(unittest.TestCase):
     def test_refined_partials_remain_accurate_across_native_sample_rates(self):
