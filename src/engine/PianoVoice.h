@@ -4,6 +4,7 @@
 // excitation are rendered continuously at the host sample rate.
 #pragma once
 #include "DataInterface.h"
+#include "ParametricAcoustics.h"
 #include "PianoTone.h"
 #include "../dsp/SimdKernels.h"
 #include <algorithm>
@@ -45,6 +46,9 @@ public:
             ? rate : 48000.0;
         radiansPerHz = 6.283185307179586 / sr;
         active = held = sustained = dying = damping = false;
+        sostenutoLatched = false;
+        for (auto& eventVoice : eventVoices_)
+            eventVoice.prepare(sr);
         age = 0;
         level = 0.f;
         t = 0;
@@ -145,6 +149,7 @@ public:
         age = stamp;
         active = held = true;
         sustained = dying = damping = false;
+        sostenutoLatched = false;
         sustainAmount = 0.f;
         t = 0;
         envelopeCurveSegment = partialCurveSegment = 0;
@@ -293,13 +298,24 @@ public:
         glideTime = glideAge = 0.0;
         detune = 1.0;
         updateOscillatorFrequencies(0.f);
+        triggerMeasuredEvent(0, kAcousticKeyDown, velocity);
+        triggerMeasuredEvent(1, kAcousticHammer, velocity);
+        triggerMeasuredEvent(5, kAcousticHammerReturn, velocity);
+        triggerMeasuredEvent(6, kAcousticStringContact, velocity);
+        triggerMeasuredEvent(7, kAcousticMechanical, velocity);
     }
 
     void release() {
         held = false;
-        sustained = note < 90 && sustainAmount > 0.005f;
-        if (note < 90)
+        sustained = note < 90 &&
+            (sustainAmount > 0.005f || sostenutoLatched);
+        triggerMeasuredEvent(2, kAcousticKeyUp, 80);
+        triggerMeasuredEvent(4, kAcousticRelease, 80);
+        if (note < 90 && !sustained) {
             beginDamper();
+            triggerMeasuredEvent(3, kAcousticDamperContact, 80);
+            triggerMeasuredEvent(8, kAcousticDamperReturn, 80);
+        }
         // The upper register is mapped as undamped one-shot material.
     }
 
@@ -308,13 +324,42 @@ public:
     }
 
     void setSustainAmount(float amount) {
+        const bool wasProtected = sustainAmount > 0.005f || sostenutoLatched;
         sustainAmount = std::isfinite(amount) ? std::clamp(amount, 0.f, 1.f) : 0.f;
-        sustained = note < 90 && !held && sustainAmount > 0.005f;
+        sustained = note < 90 && !held &&
+            (sustainAmount > 0.005f || sostenutoLatched);
         if (!held && note < 90) {
+            if (wasProtected && !sustained) {
+                if (!damping)
+                    beginDamper();
+                triggerMeasuredEvent(3, kAcousticDamperContact, 80);
+                triggerMeasuredEvent(8, kAcousticDamperReturn, 80);
+            } else if (!damping && !sustained) {
+                beginDamper();
+            } else if (damping) {
+                updateDamperSteps(sustainAmount);
+            }
+        }
+    }
+
+    void setSostenuto(bool on) {
+        if (on) {
+            if (held)
+                sostenutoLatched = true;
+            return;
+        }
+        const bool wasLatched = sostenutoLatched;
+        sostenutoLatched = false;
+        if (!wasLatched || held || note >= 90)
+            return;
+        sustained = sustainAmount > 0.005f;
+        if (!sustained) {
             if (!damping)
                 beginDamper();
-            else
-                updateDamperSteps(sustainAmount);
+            triggerMeasuredEvent(3, kAcousticDamperContact, 80);
+            triggerMeasuredEvent(8, kAcousticDamperReturn, 80);
+        } else if (damping) {
+            updateDamperSteps(sustainAmount);
         }
     }
 
@@ -515,6 +560,11 @@ public:
             peak = std::max(peak, std::fabs(l) + std::fabs(r));
         }
 
+        for (auto& eventVoice : eventVoices_) {
+            if (eventVoice.active())
+                eventVoice.render(left, right, n);
+        }
+
         t += n;
         // Once measured curves and pitch glide are frozen, stop accumulating
         // the refresh clock so a long-running held note cannot overflow it.
@@ -523,9 +573,10 @@ public:
         else
             samplesSinceOscillatorRefresh += n;
         level = std::max(peak, level * 0.90f);
-        if (dying && fade <= 0.f) {
+        if (dying && fade <= 0.f && !hasActiveTransientEvents()) {
             active = false;
-        } else if (t > static_cast<long>(sr * 18.5) && level < 3e-5f) {
+        } else if (t > static_cast<long>(sr * 18.5) && level < 3e-5f &&
+                   !hasActiveTransientEvents()) {
             active = false;
         } else if (++blocks >= 24) {
             blocks = 0;
@@ -536,6 +587,31 @@ public:
 private:
     using Band = dsp::NoiseBandState;
 
+    void triggerMeasuredEvent(size_t slot, std::uint32_t eventId,
+                              int velocityValue) noexcept {
+        if (slot >= eventVoices_.size())
+            return;
+        const std::uint32_t count =
+            PianoModel::acousticEventVariantCount(eventId, note, velocityValue);
+        const std::uint32_t seed = rng ^
+            (0x9e3779b9u * std::uint32_t(eventId + 1));
+        const std::uint32_t variant = count > 0 ? seed % count : 0;
+        AcousticEventModel model;
+        if (!PianoModel::acousticEvent(eventId, note, velocityValue, model, variant))
+            return;
+        eventVoices_[slot].trigger(
+            model, std::clamp(float(velocityValue) / 100.0f, 0.05f, 1.2f), seed);
+    }
+
+    bool hasActiveTransientEvents() const noexcept {
+        for (const auto& eventVoice : eventVoices_)
+            if (eventVoice.active())
+                return true;
+        return false;
+    }
+
+    std::array<ParametricTransientVoice, 9> eventVoices_ {};
+    bool sostenutoLatched = false;
     PianoModel::Interp measured {};
     std::array<float, kOsc> re {}, im {}, cr {}, ci {};
     std::array<double, kOsc> frequencyBase {};

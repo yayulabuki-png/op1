@@ -43,12 +43,15 @@ enum ParameterId : ParamID {
     kSpaceId      = 1004,
     kOutputId     = 1005,
     kSustainId    = 1006,
-    kSoftPedalId  = 1007
+    kSoftPedalId  = 1007,
+    kMicrophoneId = 1008,
+    kMicrophoneMixId = 1009
 };
 
 constexpr int kVoiceCount = 128;
 constexpr int32 kStateMagicV1 = 0x4F503150; // "OP1P"
-constexpr int32 kStateMagic = 0x4F503250;   // "OP2P", includes measured preset data
+constexpr int32 kStateMagic = 0x4F503250;   // "OP2P", measured preset data
+constexpr int32 kStateMagicV3 = 0x4F503350; // "OP3P", microphone selection and blend
 
 struct ParameterCursor {
     IParamValueQueue* queue = nullptr;
@@ -93,6 +96,10 @@ public:
                                 kStepCountContinuous, 0.0, flags, kSustainId);
         parameters.addParameter(USTRING("Soft Pedal"), nullptr,
                                 kStepCountToggle, 0.0, flags, kSoftPedalId);
+        parameters.addParameter(USTRING("Microphone Profile"), nullptr,
+                                kStepCountContinuous, 0.0, flags, kMicrophoneId);
+        parameters.addParameter(USTRING("Microphone Blend"), USTRING("%"),
+                                kStepCountContinuous, 0.0, flags, kMicrophoneMixId);
 
         {
             PianoModel::PresetScope presetScope(presetStore);
@@ -161,11 +168,18 @@ public:
     tresult PLUGIN_API process(ProcessData& data) SMTG_OVERRIDE {
         PianoModel::PresetScope presetScope(presetStore);
         const uint64_t currentPresetGeneration = PianoModel::presetGeneration();
-        if (currentPresetGeneration != preparedPresetGeneration) {
-            // Preset changes are prepared once at a block boundary. No file I/O,
-            // heap allocation, or preset mutex is performed on the audio thread.
-            strings.prepare(sampleRate, 1.7);
+        const size_t requestedMicrophone =
+            selectedMicrophoneProfile.load(std::memory_order_relaxed);
+        const float requestedBlend = microphoneBlend.load(std::memory_order_relaxed);
+        if (currentPresetGeneration != preparedPresetGeneration ||
+            requestedMicrophone != preparedMicrophoneProfile) {
+            if (currentPresetGeneration != preparedPresetGeneration)
+                strings.prepare(sampleRate, 1.7);
+            configureMicrophoneProfile();
             preparedPresetGeneration = currentPresetGeneration;
+        } else if (std::fabs(requestedBlend - preparedMicrophoneBlend) > 1.0e-5f) {
+            microphoneMixer.setBlend(requestedBlend);
+            preparedMicrophoneBlend = requestedBlend;
         }
         consumeUiNoteEvents();
         if (data.numSamples <= 0 || data.numOutputs <= 0 || data.outputs == nullptr)
@@ -187,7 +201,7 @@ public:
         float* outLeft = output.channelBuffers32[0];
         float* outRight = output.numChannels > 1 ? output.channelBuffers32[1] : nullptr;
 
-        std::array<ParameterCursor, 8> parameterCursors {};
+        std::array<ParameterCursor, 16> parameterCursors {};
         int32 parameterCursorCount = 0;
         if (data.inputParameterChanges != nullptr) {
             const int32 queueCount = std::min<int32>(
@@ -268,20 +282,22 @@ public:
 
         IBStreamer streamer(state, kLittleEndian);
         int32 magic = 0;
-        float values[7] {};
+        float values[9] {};
         if (!streamer.readInt32(magic) ||
-            (magic != kStateMagicV1 && magic != kStateMagic))
+            (magic != kStateMagicV1 && magic != kStateMagic &&
+             magic != kStateMagicV3))
             return kResultFalse;
-        for (float& value : values) {
-            if (!streamer.readFloat(value) || !std::isfinite(value))
+        const int stateValueCount = magic == kStateMagicV3 ? 9 : 7;
+        for (int i = 0; i < stateValueCount; ++i) {
+            if (!streamer.readFloat(values[i]) || !std::isfinite(values[i]))
                 return kResultFalse;
         }
 
         std::vector<char> presetBytes;
-        if (magic == kStateMagic) {
+        if (magic == kStateMagic || magic == kStateMagicV3) {
             int32 presetSize = 0;
             if (!streamer.readInt32(presetSize) || presetSize < 0 ||
-                presetSize > 32 * 1024 * 1024)
+                presetSize > 256 * 1024 * 1024)
                 return kResultFalse;
             presetBytes.resize(static_cast<size_t>(presetSize));
             if (presetSize > 0 &&
@@ -291,7 +307,8 @@ public:
 
         PianoModel::PresetScope presetScope(presetStore);
         std::string presetError;
-        if (magic == kStateMagic && !presetBytes.empty()) {
+        if ((magic == kStateMagic || magic == kStateMagicV3) &&
+            !presetBytes.empty()) {
             if (!PianoModel::loadPresetFromBytes(
                     presetBytes.data(), presetBytes.size(), &presetError))
                 return kResultFalse;
@@ -306,6 +323,10 @@ public:
         const ParamValue output = std::clamp<double>(values[4], 0.0, 1.0);
         const ParamValue sustainValue = std::clamp<ParamValue>(values[5], 0.0, 1.0);
         const ParamValue softValue = values[6] >= 0.5f ? 1.0 : 0.0;
+        const ParamValue microphoneValue = magic == kStateMagicV3
+            ? std::clamp<ParamValue>(values[7], 0.0, 1.0) : 0.0;
+        const ParamValue microphoneMixValue = magic == kStateMagicV3
+            ? std::clamp<ParamValue>(values[8], 0.0, 1.0) : 0.0;
 
         setParamNormalized(kBrightnessId, brightness);
         setParamNormalized(kWarmthId, warmth);
@@ -314,6 +335,8 @@ public:
         setParamNormalized(kOutputId, output);
         setParamNormalized(kSustainId, sustainValue);
         setParamNormalized(kSoftPedalId, softValue);
+        setParamNormalized(kMicrophoneId, microphoneValue);
+        setParamNormalized(kMicrophoneMixId, microphoneMixValue);
 
         applyParameter(kBrightnessId, brightness);
         applyParameter(kWarmthId, warmth);
@@ -322,6 +345,8 @@ public:
         applyParameter(kOutputId, output);
         applyParameter(kSustainId, sustainValue);
         applyParameter(kSoftPedalId, softValue);
+        applyParameter(kMicrophoneId, microphoneValue);
+        applyParameter(kMicrophoneMixId, microphoneMixValue);
         {
             std::lock_guard<std::mutex> guard(presetStateMutex);
             activePresetBytes = std::move(presetBytes);
@@ -335,7 +360,7 @@ public:
             return kInvalidArgument;
 
         IBStreamer streamer(state, kLittleEndian);
-        streamer.writeInt32(kStateMagic);
+        streamer.writeInt32(kStateMagicV3);
         streamer.writeFloat(tone.brightness);
         streamer.writeFloat(tone.warmth);
         streamer.writeFloat(tone.resonance);
@@ -343,18 +368,40 @@ public:
         streamer.writeFloat(outputGain);
         streamer.writeFloat(globalSustain);
         streamer.writeFloat(globalSoftPedal ? 1.0f : 0.0f);
+        const size_t microphoneCount = microphoneProfileCount();
+        const size_t selectedMicrophone = selectedMicrophoneProfile.load(
+            std::memory_order_relaxed);
+        streamer.writeFloat(microphoneCount > 1
+            ? double(std::min(selectedMicrophone, microphoneCount - 1)) /
+              double(microphoneCount - 1)
+            : 0.0);
+        streamer.writeFloat(microphoneBlend.load(std::memory_order_relaxed));
         std::vector<char> presetBytes;
         {
             std::lock_guard<std::mutex> guard(presetStateMutex);
             presetBytes = activePresetBytes;
         }
-        if (presetBytes.size() > 32u * 1024u * 1024u)
+        if (presetBytes.size() > 256u * 1024u * 1024u)
             return kResultFalse;
         streamer.writeInt32(static_cast<int32>(presetBytes.size()));
         if (!presetBytes.empty() &&
             !streamer.writeRaw(presetBytes.data(), static_cast<int32>(presetBytes.size())))
             return kResultFalse;
         return kResultOk;
+    }
+
+    size_t microphoneProfileCount() {
+        PianoModel::PresetScope scope(presetStore);
+        return PianoModel::microphoneCount();
+    }
+
+    size_t selectedMicrophoneProfileIndex() const noexcept {
+        return selectedMicrophoneProfile.load(std::memory_order_relaxed);
+    }
+
+    bool microphoneProfileInfo(size_t index, AcousticMicrophoneProfile& profile) {
+        PianoModel::PresetScope scope(presetStore);
+        return PianoModel::microphoneProfile(index, profile);
     }
 
     // Preset management is called by the embedded editor on the UI thread.
@@ -440,6 +487,45 @@ private:
         uiReadIndex.store(read, std::memory_order_release);
     }
 
+    void triggerPedalEvent(int channel, std::uint32_t eventId,
+                           int intensity) noexcept {
+        if (channel < 0 || channel >= 16 ||
+            eventId < kAcousticPedalSustainDown || eventId > kAcousticRelease)
+            return;
+        const size_t channelIndex = static_cast<size_t>(channel);
+        const size_t slot = static_cast<size_t>(eventId - kAcousticPedalSustainDown);
+        const std::uint32_t count =
+            PianoModel::acousticEventVariantCount(eventId, 0, intensity);
+        const std::uint32_t seed = ++pedalEventSequence *
+            0x9e3779b9u ^ (std::uint32_t(channel + 1) << 16) ^ eventId;
+        const std::uint32_t variant = count > 0 ? seed % count : 0;
+        AcousticEventModel model;
+        if (!PianoModel::acousticEvent(eventId, 0, intensity, model, variant))
+            return;
+        pedalEventVoices[channelIndex][slot].trigger(
+            model, std::clamp(float(intensity) / 100.0f, 0.05f, 1.2f), seed);
+    }
+
+    void configureMicrophoneProfile() noexcept {
+        const size_t count = PianoModel::microphoneCount();
+        const size_t requested = count > 0
+            ? std::min(selectedMicrophoneProfile.load(std::memory_order_relaxed), count - 1)
+            : 0;
+        MicrophoneTransferModel reference {}, target {};
+        if (count > 0)
+            PianoModel::microphoneTransfer(
+                PianoModel::referenceMicrophoneIndex(), reference);
+        if (count > 0)
+            PianoModel::microphoneTransfer(requested, target);
+        if (target.relativeDelayMs < 0.0f) {
+            reference.relativeDelayMs += -target.relativeDelayMs;
+            target.relativeDelayMs = 0.0f;
+        }
+        preparedMicrophoneBlend = microphoneBlend.load(std::memory_order_relaxed);
+        microphoneMixer.configure(reference, target, preparedMicrophoneBlend);
+        preparedMicrophoneProfile = requested;
+    }
+
     void startVoice(int channel, int note, int velocity) {
         PianoVoice* voice = nullptr;
         for (auto& candidate : voices) {
@@ -501,13 +587,34 @@ private:
             case kSpaceId:      tone.space = value; break;
             case kOutputId:     outputGain = value; break;
             case kSustainId:    setGlobalSustain(value); break;
-            case kSoftPedalId:  setGlobalSoftPedal(value >= 0.5f); break;
+            case kSoftPedalId: setGlobalSoftPedal(value >= 0.5f); break;
+            case kMicrophoneId: {
+                const size_t count = PianoModel::microphoneCount();
+                const size_t index = count > 1
+                    ? static_cast<size_t>(std::lround(value * double(count - 1))) : 0;
+                selectedMicrophoneProfile.store(index, std::memory_order_relaxed);
+                break;
+            }
+            case kMicrophoneMixId:
+                microphoneBlend.store(value, std::memory_order_relaxed);
+                break;
             default: break;
         }
     }
 
     void setGlobalSustain(float amount) {
-        globalSustain = std::clamp(amount, 0.f, 1.f);
+        const float next = std::clamp(amount, 0.f, 1.f);
+        const bool wasDown = globalSustain > 0.005f;
+        const bool isDown = next > 0.005f;
+        globalSustain = next;
+        if (wasDown != isDown) {
+            triggerPedalEvent(0, isDown ? kAcousticPedalSustainDown
+                                        : kAcousticPedalSustainUp,
+                              isDown ? 127 : 96);
+            triggerPedalEvent(0, isDown ? kAcousticDamperLift
+                                        : kAcousticDamperReturn,
+                              isDown ? 127 : 96);
+        }
         for (size_t channel = 0; channel < sustain.size(); ++channel) {
             sustain[channel] = globalSustain;
             for (auto& voice : voices) {
@@ -518,6 +625,9 @@ private:
     }
 
     void setGlobalSoftPedal(bool down) {
+        if (globalSoftPedal != down)
+            triggerPedalEvent(0, down ? kAcousticPedalSoftDown
+                                      : kAcousticPedalSoftUp, 96);
         globalSoftPedal = down;
         softPedal.fill(down ? 1.0f : 0.0f);
     }
@@ -557,13 +667,44 @@ private:
             const size_t ch = static_cast<size_t>(channel);
 
             if (controller == 64) {
+                const float previous = sustain[ch];
                 sustain[ch] = float(value) / 127.f;
+                if ((previous > 0.005f) != (sustain[ch] > 0.005f)) {
+                    const bool down = sustain[ch] > 0.005f;
+                    const int intensity = down ? value :
+                        std::clamp(127 - int(previous * 127.0f), 1, 127);
+                    triggerPedalEvent(channel,
+                        down ? kAcousticPedalSustainDown : kAcousticPedalSustainUp,
+                        intensity);
+                    triggerPedalEvent(channel,
+                        down ? kAcousticDamperLift : kAcousticDamperReturn,
+                        intensity);
+                }
                 for (auto& voice : voices) {
                     if (voice.active && voice.channel == channel)
                         voice.setSustainAmount(sustain[ch]);
                 }
+            } else if (controller == 66) {
+                const bool down = value >= 64;
+                if (sostenuto[ch] != down) {
+                    sostenuto[ch] = down;
+                    triggerPedalEvent(channel,
+                        down ? kAcousticPedalSostenutoDown
+                             : kAcousticPedalSostenutoUp,
+                        down ? value : 96);
+                    for (auto& voice : voices) {
+                        if (voice.active && voice.channel == channel)
+                            voice.setSostenuto(down);
+                    }
+                }
             } else if (controller == 67) {
-                softPedal[ch] = value >= 64 ? 1.0f : 0.0f;
+                const bool down = value >= 64;
+                const bool wasDown = softPedal[ch] > 0.5f;
+                if (wasDown != down)
+                    triggerPedalEvent(channel,
+                        down ? kAcousticPedalSoftDown : kAcousticPedalSoftUp,
+                        down ? value : 96);
+                softPedal[ch] = down ? 1.0f : 0.0f;
             } else if (controller == 120) {
                 for (auto& voice : voices) {
                     if (voice.active && voice.channel == channel)
@@ -592,11 +733,18 @@ private:
     void resetEngine() {
         for (auto& voice : voices)
             voice.prepare(sampleRate);
+        for (auto& channelEvents : pedalEventVoices)
+            for (auto& eventVoice : channelEvents)
+                eventVoice.prepare(sampleRate);
         sustain.fill(globalSustain);
         softPedal.fill(globalSoftPedal ? 1.0f : 0.0f);
+        sostenuto.fill(false);
+        microphoneMixer.prepare(sampleRate, 1.0);
         voiceStamp = 0;
+        pedalEventSequence = 0;
         strings.prepare(sampleRate, 1.7);
         preparedPresetGeneration = PianoModel::presetGeneration();
+        configureMicrophoneProfile();
         reverb.prepare(sampleRate, 2.4, 4800.0);
     }
 
@@ -641,10 +789,17 @@ private:
                 ? damperLift[static_cast<size_t>(index)] : 0.f;
         });
         strings.process(tone.resonance * 3.6f, left, right, samples);
+        for (auto& channelEvents : pedalEventVoices)
+            for (auto& eventVoice : channelEvents)
+                if (eventVoice.active())
+                    eventVoice.render(left, right, samples);
 
         for (int32 i = 0; i < samples; ++i) {
             const float send = (left[i] + right[i]) * 0.5f * tone.space * 0.85f;
             reverb.process(send, left[i], right[i]);
+        }
+        microphoneMixer.process(left, right, samples);
+        for (int32 i = 0; i < samples; ++i) {
             if (outRight != nullptr) {
                 outLeft[offset + i] = left[i] * outputGain;
                 outRight[offset + i] = right[i] * outputGain;
@@ -663,6 +818,14 @@ private:
     std::array<PianoVoice, kVoiceCount> voices {};
     std::array<float, 16> sustain {};
     std::array<float, 16> softPedal {};
+    std::array<bool, 16> sostenuto {};
+    std::array<std::array<ParametricTransientVoice, 12>, 16> pedalEventVoices {};
+    std::uint64_t pedalEventSequence = 0;
+    ParametricMicrophoneMixer microphoneMixer;
+    std::atomic<size_t> selectedMicrophoneProfile {0};
+    std::atomic<float> microphoneBlend {0.0f};
+    size_t preparedMicrophoneProfile = std::numeric_limits<size_t>::max();
+    float preparedMicrophoneBlend = -1.0f;
     Sympathetic strings;
     Reverb reverb;
     detail::RuntimePresetStore presetStore;

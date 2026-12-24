@@ -101,8 +101,19 @@ def load_library_manifest(root: Path, manifest_path: Path) -> dict[str, Any]:
             event_type = str(item.get("event_type", "")).strip().lower()
             if event_type not in EVENT_TYPES:
                 raise ValueError(f"{source_name}: unsupported event_type {event_type!r}")
-            record.update({"event_type": event_type})
-            identity = (kind, microphone_id, take_id, event_type)
+            event_midi = int(item.get("midi", 0) or 0)
+            event_velocity = int(item.get("velocity", 0) or 0)
+            if event_midi and not 21 <= event_midi <= 108:
+                raise ValueError(f"{source_name}: event MIDI must be zero or 21-108")
+            if event_velocity and not 1 <= event_velocity <= 127:
+                raise ValueError(f"{source_name}: event velocity must be zero or 1-127")
+            record.update({
+                "event_type": event_type,
+                "midi": event_midi,
+                "velocity": event_velocity,
+            })
+            identity = (kind, microphone_id, take_id, event_type,
+                        event_midi, event_velocity)
         if identity in seen_assignments:
             raise ValueError(f"duplicate recording assignment: {identity}")
         seen_assignments.add(identity)
@@ -189,9 +200,18 @@ def measure_library_manifest(
             "event_type": record["event_type"],
             "take_id": record["take_id"],
             "microphone_id": reference,
+            "midi": int(record.get("midi", 0)),
+            "velocity": int(record.get("velocity", 0)),
             "source_file": record["file"],
             **model,
         })
+    variant_counts = {}
+    for event in event_takes:
+        identity = (event["event_type"], int(event.get("midi", 0)),
+                    int(event.get("velocity", 0)))
+        event["variant_index"] = variant_counts.get(identity, 0)
+        variant_counts[identity] = event["variant_index"] + 1
+
     event_models = []
     for event_type in sorted({r["event_type"] for r in event_takes}):
         takes = [r for r in event_takes if r["event_type"] == event_type]
@@ -242,6 +262,13 @@ def measure_library_manifest(
             })
 
     microphone_profiles = []
+    default_band_centers = [
+        float(math.sqrt(
+            35.0 * (min(18000.0, 192000.0 * 0.44) / 35.0) ** (i / 24.0) *
+            35.0 * (min(18000.0, 192000.0 * 0.44) / 35.0) ** ((i + 1) / 24.0)
+        ))
+        for i in range(24)
+    ]
     for microphone in manifest["microphones"]:
         microphone_id = microphone["id"]
         pairs = [p for p in microphone_pairs if p["microphone_id"] == microphone_id]
@@ -252,6 +279,7 @@ def measure_library_manifest(
                 "paired_capture_count": 0,
                 "relative_gain_db": 0.0,
                 "relative_delay_ms": 0.0,
+                "band_centers_hz": default_band_centers,
                 "relative_band_gain_db": [0.0] * 24,
                 "correlation": 1.0,
             })
@@ -262,6 +290,8 @@ def measure_library_manifest(
             "paired_capture_count": len(pairs),
             "relative_gain_db": float(median([p["relative_gain_db"] for p in pairs])) if pairs else 0.0,
             "relative_delay_ms": float(median([p["relative_delay_ms"] for p in pairs])) if pairs else 0.0,
+            "band_centers_hz": _median_curve(pairs, "band_centers_hz")
+                if pairs else default_band_centers,
             "relative_band_gain_db": _median_curve(pairs, "relative_band_gain_db")
                 if pairs else [0.0] * 24,
             "correlation": float(median([p["correlation"] for p in pairs])) if pairs else 0.0,
@@ -302,3 +332,36 @@ def measure_library_manifest(
     report_path.write_text(json.dumps(report, ensure_ascii=False, indent=2),
                            encoding="utf-8")
     return report
+
+
+def main(argv: list[str] | None = None) -> int:
+    """CLI entry point for a complete multi-microphone, multi-event library."""
+    import argparse
+
+    parser = argparse.ArgumentParser(
+        description="Measure a multi-velocity, multi-event, multi-microphone piano library."
+    )
+    parser.add_argument("--input-dir", type=Path, required=True)
+    parser.add_argument("--manifest", type=Path, required=True)
+    parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--name", default="Measured Piano Library")
+    parser.add_argument("--body-modes", type=Path, default=None)
+    args = parser.parse_args(argv)
+
+    report = measure_library_manifest(
+        args.input_dir, args.manifest, args.output, args.name, args.body_modes
+    )
+    print(
+        f"Measured {report['key_coverage_count']} keys, "
+        f"{report['source_audio_profiles']} note profiles, "
+        f"{report['event_take_count']} event takes and "
+        f"{report['microphone_profile_count']} microphone profiles."
+    )
+    print(f"Preset: {args.output} ({report['preset_bytes']} bytes)")
+    print(f"SHA-256: {report['sha256']}")
+    print(f"Acoustic report: {report['acoustic_sidecar_file']}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

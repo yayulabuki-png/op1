@@ -7,6 +7,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstddef>
+#include <string>
 #include <vector>
 
 namespace fmvst {
@@ -31,6 +32,7 @@ struct AcousticEventMode {
 
 struct AcousticEventModel {
     float masterGain = 0.1f;
+    float onsetDelaySeconds = 0.0f;
     float durationSeconds = 0.25f;
     float decayT20Seconds = 0.12f;
     float envelopeTimes[kAcousticEnvelopePoints] {};
@@ -72,6 +74,7 @@ public:
                       sampleRate <= 384000.0 ? sampleRate : 48000.0;
         active_ = false;
         ageSamples_ = 0;
+        startDelaySamples_ = 0;
         envelopeSegment_ = 0;
     }
 
@@ -97,6 +100,12 @@ public:
         strength_ = std::isfinite(strength)
             ? std::clamp(strength, 0.0f, 2.0f) : 0.0f;
         ageSamples_ = 0;
+        startDelaySamples_ = static_cast<int>(std::clamp(
+            std::llround(std::clamp(
+                std::isfinite(model.onsetDelaySeconds)
+                    ? double(model.onsetDelaySeconds) : 0.0,
+                0.0, 3.0) * sampleRate_),
+            0ll, static_cast<long long>(sampleRate_ * 3.0)));
         envelopeSegment_ = 0;
         const float fallbackT20 = std::clamp(
             std::isfinite(model.decayT20Seconds) ? model.decayT20Seconds : 0.12f,
@@ -131,9 +140,16 @@ public:
             const float panNorm = 1.0f / std::sqrt(1.0f + pan * pan);
             state.panLeft = (1.0f - pan) * panNorm;
             state.panRight = (1.0f + pan) * panNorm;
-            // The measured transient envelope already contains the broadband
-            // event decay. Keep the band gain stationary to avoid counting it twice.
-            state.decayStep = 1.0f;
+            const double bandT20 = std::clamp(
+                std::isfinite(band.decayT20Seconds)
+                    ? double(band.decayT20Seconds) : double(fallbackT20),
+                0.01, 8.0);
+            // The shared envelope represents broadband T20. This relative
+            // slope gives each band its own measured decay without double-counting.
+            const double relativeDecay = 2.302585092994046 *
+                (1.0 / double(fallbackT20) - 1.0 / bandT20);
+            state.decayStep = float(std::exp(
+                std::clamp(relativeDecay / sampleRate_, -0.01, 0.01)));
             state.rng = (seed ^ (0x9e3779b9u * std::uint32_t(i + 1))) | 1u;
         }
 
@@ -180,6 +196,10 @@ public:
             std::isfinite(model_.masterGain) ? model_.masterGain : 0.0f,
             0.0f, 4.0f) * strength_;
         for (int frame = 0; frame < frames && remainingSamples_ > 0; ++frame) {
+            if (startDelaySamples_ > 0) {
+                --startDelaySamples_;
+                continue;
+            }
             const float seconds = float(double(ageSamples_) / sampleRate_);
             const float envelope = envelopeAt(seconds);
             float outL = 0.0f;
@@ -262,6 +282,7 @@ private:
     double sampleRate_ = 48000.0;
     std::uint64_t ageSamples_ = 0;
     int remainingSamples_ = 0;
+    int startDelaySamples_ = 0;
     int bandCount_ = 0;
     int modeCount_ = 0;
     int envelopeSegment_ = 0;
@@ -275,6 +296,39 @@ struct MicrophoneTransferModel {
     int bandCount = 0;
     float bandCenterHz[kAcousticBands] {};
     float bandGainDb[kAcousticBands] {};
+};
+
+
+enum AcousticEventId : std::uint32_t {
+    kAcousticKeyDown = 0, kAcousticKeyUp = 1,
+    kAcousticHammer = 2, kAcousticHammerReturn = 3,
+    kAcousticPedalSustainDown = 4, kAcousticPedalSustainUp = 5,
+    kAcousticPedalSostenutoDown = 6, kAcousticPedalSostenutoUp = 7,
+    kAcousticPedalSoftDown = 8, kAcousticPedalSoftUp = 9,
+    kAcousticDamperLift = 10, kAcousticDamperContact = 11,
+    kAcousticDamperReturn = 12, kAcousticStringContact = 13,
+    kAcousticMechanical = 14, kAcousticRelease = 15
+};
+
+struct AcousticEventRecord {
+    std::uint32_t eventId = 0;
+    std::uint32_t midi = 0;
+    std::uint32_t velocity = 0;
+    std::uint32_t variant = 0;
+    AcousticEventModel model {};
+};
+
+struct AcousticMicrophoneProfile {
+    std::string id;
+    std::string type;
+    std::string model;
+    std::string directivity;
+    std::string position;
+    float distanceM = 0.0f;
+    float azimuthDeg = 0.0f;
+    float elevationDeg = 0.0f;
+    bool reference = false;
+    MicrophoneTransferModel transfer {};
 };
 
 class ParametricMicrophoneProcessor {
@@ -406,6 +460,70 @@ private:
     int activeFilterCount_ = 0;
     std::vector<float> delayLeft_, delayRight_;
     size_t writeIndex_ = 0;
+};
+
+
+// Blends two independently measured transfer paths from the same synthesized
+// signal. The work buffers are fixed-size and no allocation occurs in process().
+class ParametricMicrophoneMixer {
+public:
+    void prepare(double sampleRate, double maxDelaySeconds = 0.25) {
+        reference_.prepare(sampleRate, maxDelaySeconds);
+        target_.prepare(sampleRate, maxDelaySeconds);
+        blend_ = 0.0f;
+    }
+
+    void configure(const MicrophoneTransferModel& reference,
+                   const MicrophoneTransferModel& target,
+                   float blend) noexcept {
+        reference_.configure(reference);
+        target_.configure(target);
+        blend_ = std::clamp(std::isfinite(blend) ? blend : 0.0f, 0.0f, 1.0f);
+    }
+
+    void setBlend(float blend) noexcept {
+        blend_ = std::clamp(std::isfinite(blend) ? blend : 0.0f, 0.0f, 1.0f);
+    }
+
+    void process(float* left, float* right, int frames) noexcept {
+        if (left == nullptr || right == nullptr || frames <= 0)
+            return;
+        std::array<float, 32> refL {}, refR {}, targetL {}, targetR {};
+        int offset = 0;
+        while (offset < frames) {
+            const int count = std::min(32, frames - offset);
+            if (blend_ <= 1.0e-5f) {
+                reference_.process(left + offset, right + offset, count);
+            } else if (blend_ >= 0.99999f) {
+                target_.process(left + offset, right + offset, count);
+            } else {
+                for (int i = 0; i < count; ++i) {
+                    const size_t index = static_cast<size_t>(i);
+                    refL[index] = targetL[index] = left[offset + i];
+                    refR[index] = targetR[index] = right[offset + i];
+                }
+                reference_.process(refL.data(), refR.data(), count);
+                target_.process(targetL.data(), targetR.data(), count);
+                const float referenceMix = 1.0f - blend_;
+                const float targetMix = blend_;
+                for (int i = 0; i < count; ++i) {
+                    const size_t index = static_cast<size_t>(i);
+                    left[offset + i] = refL[index] * referenceMix +
+                                       targetL[index] * targetMix;
+                    right[offset + i] = refR[index] * referenceMix +
+                                        targetR[index] * targetMix;
+                }
+            }
+            offset += count;
+        }
+    }
+
+    float blend() const noexcept { return blend_; }
+
+private:
+    ParametricMicrophoneProcessor reference_;
+    ParametricMicrophoneProcessor target_;
+    float blend_ = 0.0f;
 };
 
 } // namespace fmvst

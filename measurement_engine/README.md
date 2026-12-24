@@ -11,13 +11,28 @@ contain measured synthesis parameters only (no PCM audio).
 - Prefer dry, isolated, unlooped single-note recordings with the full attack
   and decay. Stereo is recommended; mono is accepted.
 - Supports 22.05–192 kHz mono/stereo input; 44.1 or 48 kHz dry recordings are recommended. Analysis uses the source sample rate.
-- For useful keyboard coverage, provide multiple keys and up to four velocity
-  layers per key.
+- The parameter bank supports any captured velocity value from 1–127 and up to 127 distinct velocity profiles per key; it is not limited to four layers. Provide as many independent strikes/velocity steps as the source library contains.
 - Filenames may use the Meta Piano convention (with WAV, AIFF or AIF
-  extensions), for example `INSPiano_Vel01_C3_01.wav`, or `C3_v1.wav`, `C3_vel80.wav`,
-  `C3_layer3.wav`, or `MIDI60_vel80.wav`.
-- For any other filename scheme, provide a CSV with columns `file,midi,layer`.
-  MIDI must be 21–108; layer is 1–4 (or nominal velocity 1–127).
+  extensions), for example INSPiano_Vel01_C3_01.wav, C3_v1.wav, C3_vel80.wav,
+  C3_layer3.wav, or MIDI60_vel80.wav.
+- For other filename schemes, the basic single-capture CLI can use a CSV with columns file,midi,layer. For a full multi-capture library (multiple microphones and mechanical-event takes), use the JSON manifest workflow below.
+
+## Large multi-microphone / event library
+
+Use a manifest when the source library includes many independent velocity captures, repeated mechanical-event takes (key down/up, hammer, damper, pedal, release, and other non-tonal actions), or multiple microphone models/positions/distances.
+
+Start from library-manifest-template.json. Each note entry identifies MIDI key, actual velocity, microphone ID, and take ID. Event entries identify the event type, optional MIDI/velocity scope, microphone ID, and take ID. The same take ID across microphones lets the analyzer measure the relative microphone transfer. Multiple takes of the same event/MIDI/velocity scope are retained as distinct parameter variants.
+
+Run the manifest measurement:
+
+```powershell
+python -m pip install numpy soundfile
+python -m measurement_engine.library --input-dir .\MyPianoLibrary --manifest .\MyPianoLibrary\library.json --output .\Presets\MyPiano.fmpreset --name "My Piano"
+```
+
+The writer emits format v4 for manifest-based libraries. It embeds note/velocity profiles, event envelopes, per-band decay and stereo-pan parameters, modal event parameters, and microphone metadata/transfer curves in the .fmpreset. It also writes a JSON audit sidecar with source hashes and measurement detail. Neither file contains PCM audio, sample chunks, impulse-response waveforms, or wavetable data. The runtime creates every event and microphone output from the common parametric DSP engine; captured files are measurement inputs only.
+
+For a legacy single-note measurement without event/microphone metadata, the existing CLI remains available and continues to write v3. Runtime readers preserve v1–v3 compatibility, while older plug-in versions reject newer signatures instead of silently discarding unsupported fields.
 
 ## Kontakt workflow
 
@@ -60,17 +75,26 @@ piano remains unchanged and can be restored from the same menu.
 
 ## Preset format
 
-`.fmpreset` is a little-endian parameter container. The writer emits format
-version 2 for the expanded 0.25x–65.0x partial-frequency ratio range. The
-runtime continues to read version-1 presets using their historical 32.0x
-ceiling. Older plug-in builds reject version 2 rather than loading it and
-silently truncating the new high-order ratios. The container records the
-measurement dimensions, preset label, body-mode metadata, and sparse
-MIDI/layer profiles. Each note profile contains measured tuning, partials,
-phase, amplitude/frequency/stereo trajectories, envelopes, residual-noise
-bands, unison phase/split data, decay estimates, and body excitation. It does
-not store the source PCM or Kontakt instrument. The unmeasured note/layer pairs
-keep factory tuning, partial, envelope and noise parameters. If a custom preset
+`.fmpreset` is a little-endian parameter container. The note-only measurement
+CLI writes version 3, which adds variable velocity profiles (1–127 distinct
+velocity values per key) to the expanded 0.25x–65.0x partial-frequency ratio
+range. Manifest-based multi-microphone/event measurement writes version 4.
+Version 4 embeds the event-take count and microphone-profile count, then
+stores each event's measured onset delay, envelope, per-band decay/gain/pan,
+and modal resonances, followed by each microphone's identity, position,
+distance, direction, relative delay, gain and transfer curve. Readers preserve
+version-1 through version-4 compatibility; version 1 retains its historical
+32.0x partial-ratio ceiling. Older plug-in builds reject newer signatures
+instead of loading a file and silently truncating unsupported values.
+
+The container records the measurement dimensions, preset label, body-mode
+metadata, sparse note/velocity profiles, event models and microphone models.
+Each note profile contains measured tuning, partials, phase,
+amplitude/frequency/stereo trajectories, envelopes, residual-noise bands,
+unison phase/split data, decay estimates and body excitation. Event models
+contain numeric parameters only; source event recordings and microphone
+captures are never embedded as audio. The unmeasured note/velocity pairs keep
+factory tuning, partial, envelope and noise parameters. If a custom preset
 uses a different global body-mode set, body excitation is disabled for those
 unmeasured pairs rather than applying factory excitation coefficients to
 incompatible custom mode frequencies.
@@ -95,11 +119,14 @@ Capture warnings are advisory and do not change the established 2x precision
 regression requirements.
 
 For best results, capture isolated monophonic notes at every intended key and
-velocity layer, with unprocessed attack and complete natural decay. The current
-synthesis target remains a pitched 88-key/four-layer model with 128 partial
-slots, ten residual-noise bands, and 24 resonant body modes. It does not infer
-missing keys/layers, separate arbitrary polyphonic mixes, or reconstruct
-unknown room/microphone processing exactly. Multichannel surround sources
+velocity layer, with unprocessed attack and complete natural decay. The factory reference bank remains a pitched 88-key/four-velocity
+model with 128 partial slots, ten residual-noise bands, and 24 resonant body
+modes. User libraries measured through the manifest workflow are not limited
+to four layers: they preserve up to 127 distinct velocity profiles per key,
+many independent event takes, and up to 64 microphone profiles. The synthesis
+engine and analysis rules remain the same for factory and custom libraries.
+The analyzer does not infer missing keys/velocities, separate arbitrary
+polyphonic mixes, or reconstruct unknown room/microphone processing exactly. Multichannel surround sources
 must be rendered or downmixed to a documented mono/stereo source before
 measurement. A source file's high bit depth alone cannot recover information
 that was not captured; the worker reports clipping, channel, and fit warnings

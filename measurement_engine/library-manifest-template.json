@@ -44,6 +44,8 @@
       "file": "events/pedal_down_close_take01.wav",
       "kind": "event",
       "event_type": "pedal_sustain_down",
+      "midi": 0,
+      "velocity": 0,
       "microphone_id": "close",
       "take_id": "PEDAL_DOWN_TAKE01"
     },
@@ -58,6 +60,8 @@
       "file": "events/key_up_close_take01.wav",
       "kind": "event",
       "event_type": "key_up",
+      "midi": 60,
+      "velocity": 0,
       "microphone_id": "close",
       "take_id": "KEY_UP_TAKE01"
     },
@@ -65,6 +69,8 @@
       "file": "events/damper_contact_close_take01.wav",
       "kind": "event",
       "event_type": "damper_contact",
+      "midi": 60,
+      "velocity": 0,
       "microphone_id": "close",
       "take_id": "DAMPER_CONTACT_TAKE01"
     }

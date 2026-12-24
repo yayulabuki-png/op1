@@ -3,6 +3,7 @@
 #pragma once
 
 #include "MetaPianoData.h"
+#include "ParametricAcoustics.h"
 
 #include <algorithm>
 #include <array>
@@ -38,6 +39,9 @@ struct RuntimePresetBank {
     std::array<bool, pianodata::kKeys * pianodata::kLayers> measuredProfiles {};
     std::vector<VelocityProfile> velocityProfiles;
     std::array<std::vector<size_t>, pianodata::kKeys> velocityProfileIndices {};
+    std::vector<AcousticEventRecord> acousticEvents;
+    std::vector<AcousticMicrophoneProfile> microphones;
+    size_t referenceMicrophoneIndex = 0;
     std::array<float, pianodata::kBodyModes> bodyHz {};
     std::array<float, pianodata::kBodyModes> bodyTau {};
     float referenceRms = pianodata::kReferenceRms;
@@ -190,6 +194,78 @@ public:
             return pianodata::kNotes[key][2];
         }
 
+
+        bool findAcousticEvent(std::uint32_t eventId, int midi, int velocity,
+                               std::uint32_t variant,
+                               AcousticEventModel& output) const noexcept {
+            if (bank_ == nullptr)
+                return false;
+            const AcousticEventRecord* selected = nullptr;
+            int bestDistance = 1000;
+            for (const auto& record : bank_->acousticEvents) {
+                if (record.eventId != eventId || record.variant != variant ||
+                    (record.midi != 0 && record.midi != static_cast<std::uint32_t>(midi)))
+                    continue;
+                const int distance = record.velocity == 0 ? 0 :
+                    std::abs(int(record.velocity) - std::clamp(velocity, 1, 127));
+                if (distance < bestDistance) {
+                    bestDistance = distance;
+                    selected = &record;
+                }
+            }
+            if (selected == nullptr)
+                return false;
+            output = selected->model;
+            return true;
+        }
+
+        std::uint32_t acousticEventVariantCount(
+            std::uint32_t eventId, int midi, int velocity) const noexcept {
+            if (bank_ == nullptr)
+                return 0;
+            int bestDistance = 1000;
+            std::uint32_t count = 0;
+            for (const auto& record : bank_->acousticEvents) {
+                if (record.eventId != eventId ||
+                    (record.midi != 0 && record.midi != static_cast<std::uint32_t>(midi)))
+                    continue;
+                const int distance = record.velocity == 0 ? 0 :
+                    std::abs(int(record.velocity) - std::clamp(velocity, 1, 127));
+                if (distance < bestDistance) {
+                    bestDistance = distance;
+                    count = record.variant + 1;
+                } else if (distance == bestDistance) {
+                    count = std::max(count, record.variant + 1);
+                }
+            }
+            return count;
+        }
+
+        size_t microphoneCount() const noexcept {
+            return bank_ == nullptr ? 0 : bank_->microphones.size();
+        }
+
+        size_t referenceMicrophoneIndex() const noexcept {
+            return bank_ == nullptr || bank_->microphones.empty()
+                ? 0 : bank_->referenceMicrophoneIndex;
+        }
+
+        bool microphoneTransfer(size_t index,
+                                MicrophoneTransferModel& output) const noexcept {
+            if (bank_ == nullptr || index >= bank_->microphones.size())
+                return false;
+            output = bank_->microphones[index].transfer;
+            return true;
+        }
+
+        bool microphoneProfile(size_t index,
+                               AcousticMicrophoneProfile& output) const {
+            if (bank_ == nullptr || index >= bank_->microphones.size())
+                return false;
+            output = bank_->microphones[index];
+            return true;
+        }
+
         bool hasPreset() const noexcept { return bank_ != nullptr; }
 
     private:
@@ -314,13 +390,16 @@ private:
         static constexpr char expectedV1[8] = {'F','M','V','S','T','P','1','\0'};
         static constexpr char expectedV2[8] = {'F','M','V','S','T','P','2','\0'};
         static constexpr char expectedV3[8] = {'F','M','V','S','T','P','3','\0'};
+        static constexpr char expectedV4[8] = {'F','M','V','S','T','P','4','\0'};
         const bool magicV1 = input && std::memcmp(
             magic, expectedV1, sizeof(magic)) == 0;
         const bool magicV2 = input && std::memcmp(
             magic, expectedV2, sizeof(magic)) == 0;
         const bool magicV3 = input && std::memcmp(
             magic, expectedV3, sizeof(magic)) == 0;
-        if (!magicV1 && !magicV2 && !magicV3) {
+        const bool magicV4 = input && std::memcmp(
+            magic, expectedV4, sizeof(magic)) == 0;
+        if (!magicV1 && !magicV2 && !magicV3 && !magicV4) {
             setError(error, "This is not a supported Fmvst .fmpreset file.");
             return false;
         }
@@ -344,13 +423,14 @@ private:
         const bool signatureMatches =
             (version == 1 && magicV1) ||
             (version == 2 && magicV2) ||
-            (version == 3 && magicV3);
-        const bool velocityDimensionsValid = version == 3
+            (version == 3 && magicV3) ||
+            (version == 4 && magicV4);
+        const bool velocityDimensionsValid = version >= 3
             ? (layerCount >= 1 && layerCount <= 127 &&
                profileCount <= pianodata::kKeys * layerCount)
             : (layerCount == pianodata::kLayers &&
                profileCount <= pianodata::kKeys * pianodata::kLayers);
-        if (!signatureMatches || (version < 1 || version > 3) ||
+        if (!signatureMatches || (version < 1 || version > 4) ||
             keyCount != pianodata::kKeys || !velocityDimensionsValid ||
             partialCount != pianodata::kPartials ||
             envelopePoints != pianodata::kEnvelopePoints ||
@@ -359,6 +439,16 @@ private:
             bodyModes != pianodata::kBodyModes ||
             profileCount == 0) {
             setError(error, "The preset version or measurement dimensions are incompatible.");
+            return false;
+        }
+
+        std::uint32_t acousticEventCount = 0;
+        std::uint32_t microphoneCount = 0;
+        if (version == 4 &&
+            (!readU32(input, acousticEventCount) ||
+             !readU32(input, microphoneCount) ||
+             acousticEventCount > 65536 || microphoneCount > 64)) {
+            setError(error, "The acoustic event/microphone counts are invalid.");
             return false;
         }
 
@@ -388,8 +478,12 @@ private:
         auto bank = std::make_unique<RuntimePresetBank>();
         bank->factoryBodyModes = factoryBodyModes != 0;
         bank->referenceRms = pianodata::kReferenceRms;
-        bank->variableVelocityProfiles = version == 3;
+        bank->variableVelocityProfiles = version >= 3;
         try {
+            if (version == 4) {
+                bank->acousticEvents.reserve(acousticEventCount);
+                bank->microphones.reserve(microphoneCount);
+            }
             if (bank->variableVelocityProfiles) {
                 bank->velocityProfiles.reserve(profileCount);
             } else {
@@ -449,7 +543,7 @@ private:
             }
             const size_t keyIndex = static_cast<size_t>(midi - 21);
             pianodata::Note* notePointer = nullptr;
-            if (version == 3) {
+            if (version >= 3) {
                 if (layerOrVelocity < 1 || layerOrVelocity > 127 ||
                     seenVelocity[keyIndex][layerOrVelocity]) {
                     setError(error, "The preset contains an invalid or duplicate MIDI/velocity profile.");
@@ -588,13 +682,159 @@ private:
             note.stereoWidthDb = std::clamp(note.stereoWidthDb, -48.0f, 24.0f);
         }
 
-        if (version == 3) {
+        if (version >= 3) {
             for (auto& indices : bank->velocityProfileIndices) {
                 std::sort(indices.begin(), indices.end(),
                     [&bank](size_t a, size_t b) {
                         return bank->velocityProfiles[a].velocity <
                                bank->velocityProfiles[b].velocity;
                     });
+            }
+        }
+
+
+        if (version == 4) {
+            for (std::uint32_t index = 0; index < acousticEventCount; ++index) {
+                AcousticEventRecord record;
+                std::uint32_t envelopeCount = 0, bandCount = 0, modeCount = 0;
+                if (!readU32(input, record.eventId) || !readU32(input, record.midi) ||
+                    !readU32(input, record.velocity) || !readU32(input, record.variant) ||
+                    record.eventId > kAcousticRelease ||
+                    (record.midi != 0 && (record.midi < 21 || record.midi > 108)) ||
+                    record.midi > 108 ||
+                    (record.velocity != 0 && record.velocity > 127) ||
+                    !readFloat(input, record.model.masterGain) ||
+                    !readFloat(input, record.model.onsetDelaySeconds) ||
+                    !readFloat(input, record.model.durationSeconds) ||
+                    !readFloat(input, record.model.decayT20Seconds) ||
+                    !readU32(input, envelopeCount) ||
+                    envelopeCount > kAcousticEnvelopePoints) {
+                    setError(error, "The acoustic event header or dimensions are invalid.");
+                    return false;
+                }
+                record.model.masterGain = std::clamp(record.model.masterGain, 0.0f, 4.0f);
+                record.model.onsetDelaySeconds = std::clamp(
+                    record.model.onsetDelaySeconds, 0.0f, 3.0f);
+                record.model.durationSeconds = std::clamp(record.model.durationSeconds, 0.001f, 12.0f);
+                record.model.decayT20Seconds = std::clamp(record.model.decayT20Seconds, 0.01f, 8.0f);
+                record.model.envelopeCount = static_cast<int>(envelopeCount);
+                float previousTime = -1.0f;
+                for (std::uint32_t i = 0; i < envelopeCount; ++i) {
+                    float& time = record.model.envelopeTimes[i];
+                    if (!readFloat(input, time) || time < 0.0f || time <= previousTime) {
+                        setError(error, "An acoustic event envelope time is invalid.");
+                        return false;
+                    }
+                    previousTime = time;
+                }
+                for (std::uint32_t i = 0; i < envelopeCount; ++i) {
+                    float& value = record.model.envelope[i];
+                    if (!readFloat(input, value)) {
+                        setError(error, "An acoustic event envelope is truncated.");
+                        return false;
+                    }
+                    value = std::clamp(value, 0.0f, 8.0f);
+                }
+                if (!readU32(input, bandCount) || bandCount > kAcousticBands) {
+                    setError(error, "An acoustic event band count is invalid.");
+                    return false;
+                }
+                record.model.bandCount = static_cast<int>(bandCount);
+                for (std::uint32_t i = 0; i < bandCount; ++i) {
+                    auto& band = record.model.bands[i];
+                    if (!readFloat(input, band.centerHz) || !readFloat(input, band.gain) ||
+                        !readFloat(input, band.decayT20Seconds) || !readFloat(input, band.pan)) {
+                        setError(error, "An acoustic event band is truncated or invalid.");
+                        return false;
+                    }
+                    band.centerHz = std::clamp(band.centerHz, 20.0f, 86000.0f);
+                    band.gain = std::clamp(band.gain, 0.0f, 4.0f);
+                    band.decayT20Seconds = std::clamp(band.decayT20Seconds, 0.01f, 8.0f);
+                    band.pan = std::clamp(band.pan, -0.95f, 0.95f);
+                }
+                if (!readU32(input, modeCount) || modeCount > kAcousticModes) {
+                    setError(error, "An acoustic event mode count is invalid.");
+                    return false;
+                }
+                record.model.modeCount = static_cast<int>(modeCount);
+                for (std::uint32_t i = 0; i < modeCount; ++i) {
+                    auto& mode = record.model.modes[i];
+                    if (!readFloat(input, mode.frequencyHz) ||
+                        !readFloat(input, mode.relativeAmplitude) ||
+                        !readFloat(input, mode.q) || !readFloat(input, mode.pan)) {
+                        setError(error, "An acoustic event mode is truncated or invalid.");
+                        return false;
+                    }
+                    mode.frequencyHz = std::clamp(mode.frequencyHz, 20.0f, 86000.0f);
+                    mode.relativeAmplitude = std::clamp(mode.relativeAmplitude, 0.0f, 1.0f);
+                    mode.q = std::clamp(mode.q, 0.5f, 120.0f);
+                    mode.pan = std::clamp(mode.pan, -0.95f, 0.95f);
+                }
+                bank->acousticEvents.push_back(std::move(record));
+            }
+
+            bool referenceFound = false;
+            for (std::uint32_t index = 0; index < microphoneCount; ++index) {
+                AcousticMicrophoneProfile microphone;
+                auto readString = [&input](std::string& value, std::uint32_t limit) {
+                    std::uint32_t length = 0;
+                    if (!RuntimePresetStore::readU32(input, length) || length > limit)
+                        return false;
+                    value.assign(length, '\0');
+                    if (length != 0)
+                        input.read(value.data(), static_cast<std::streamsize>(length));
+                    return static_cast<bool>(input);
+                };
+                std::uint32_t reference = 0, bandCount = 0;
+                if (!readString(microphone.id, 64) ||
+                    !readString(microphone.type, 64) ||
+                    !readString(microphone.model, 128) ||
+                    !readString(microphone.directivity, 64) ||
+                    !readString(microphone.position, 128) ||
+                    microphone.id.empty() ||
+                    !readFloat(input, microphone.distanceM) ||
+                    !readFloat(input, microphone.azimuthDeg) ||
+                    !readFloat(input, microphone.elevationDeg) ||
+                    !readU32(input, reference) || reference > 1 ||
+                    !readFloat(input, microphone.transfer.relativeGainDb) ||
+                    !readFloat(input, microphone.transfer.relativeDelayMs) ||
+                    !readU32(input, bandCount) || bandCount > kAcousticBands) {
+                    setError(error, "A microphone profile header or dimensions are invalid.");
+                    return false;
+                }
+                microphone.distanceM = std::clamp(microphone.distanceM, 0.0f, 1000.0f);
+                microphone.azimuthDeg = std::clamp(microphone.azimuthDeg, -360.0f, 360.0f);
+                microphone.elevationDeg = std::clamp(microphone.elevationDeg, -90.0f, 90.0f);
+                microphone.reference = reference != 0;
+                microphone.transfer.relativeGainDb = std::clamp(
+                    microphone.transfer.relativeGainDb, -48.0f, 24.0f);
+                microphone.transfer.relativeDelayMs = std::clamp(
+                    microphone.transfer.relativeDelayMs, -1000.0f, 1000.0f);
+                microphone.transfer.bandCount = static_cast<int>(bandCount);
+                for (std::uint32_t i = 0; i < bandCount; ++i) {
+                    if (!readFloat(input, microphone.transfer.bandCenterHz[i]) ||
+                        !readFloat(input, microphone.transfer.bandGainDb[i])) {
+                        setError(error, "A microphone transfer curve is truncated or invalid.");
+                        return false;
+                    }
+                    microphone.transfer.bandCenterHz[i] = std::clamp(
+                        microphone.transfer.bandCenterHz[i], 20.0f, 86000.0f);
+                    microphone.transfer.bandGainDb[i] = std::clamp(
+                        microphone.transfer.bandGainDb[i], -36.0f, 36.0f);
+                }
+                if (microphone.reference) {
+                    if (referenceFound) {
+                        setError(error, "Only one reference microphone may be declared.");
+                        return false;
+                    }
+                    referenceFound = true;
+                    bank->referenceMicrophoneIndex = index;
+                }
+                bank->microphones.push_back(std::move(microphone));
+            }
+            if (microphoneCount > 0 && !referenceFound) {
+                setError(error, "A v4 microphone bank must declare one reference microphone.");
+                return false;
             }
         }
 

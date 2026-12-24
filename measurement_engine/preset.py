@@ -20,7 +20,17 @@ from . import MIN_PARTIAL_FREQUENCY_RATIO, MAX_PARTIAL_FREQUENCY_RATIO
 
 LEGACY_MAGIC = b"FMVSTP1\0"
 MAGIC = b"FMVSTP3\0"
+ACOUSTIC_MAGIC = b"FMVSTP4\0"
 VERSION = 3
+ACOUSTIC_VERSION = 4
+EVENT_TYPE_IDS = {
+    "key_down": 0, "key_up": 1, "hammer": 2, "hammer_return": 3,
+    "pedal_sustain_down": 4, "pedal_sustain_up": 5,
+    "pedal_sostenuto_down": 6, "pedal_sostenuto_up": 7,
+    "pedal_soft_down": 8, "pedal_soft_up": 9,
+    "damper_lift": 10, "damper_contact": 11, "damper_return": 12,
+    "string_contact": 13, "mechanical": 14, "release": 15,
+}
 KEYS = 88
 LEGACY_LAYERS = 4
 VELOCITY_CENTERS = (16, 48, 80, 112)
@@ -50,6 +60,105 @@ def _fixed_floats(stream, values, expected: int, label: str) -> None:
     for value in values:
         _f32(stream, value)
 
+
+
+def _write_utf8(stream, value: str, limit: int, label: str) -> None:
+    encoded = str(value or "").encode("utf-8")
+    if len(encoded) > limit:
+        raise ValueError(f"{label} exceeds {limit} UTF-8 bytes")
+    _u32(stream, len(encoded))
+    stream.write(encoded)
+
+
+def _write_acoustic_models(stream, metadata: dict) -> tuple[int, int]:
+    events = list(metadata.get("event_takes", []))
+    microphones = list(metadata.get("microphones", []))
+    if len(events) > 65536 or len(microphones) > 64:
+        raise ValueError("acoustic data exceeds supported event/microphone counts")
+
+    for event in events:
+        event_type = str(event.get("event_type", "")).strip().lower()
+        if event_type not in EVENT_TYPE_IDS:
+            raise ValueError(f"unsupported acoustic event type: {event_type!r}")
+        midi = int(event.get("midi", 0) or 0)
+        velocity = int(event.get("velocity", 0) or 0)
+        variant = int(event.get("variant_index", 0) or 0)
+        if midi and not 21 <= midi <= 108:
+            raise ValueError("event MIDI must be zero or 21-108")
+        if velocity and not 1 <= velocity <= 127:
+            raise ValueError("event velocity must be zero or 1-127")
+        if not 0 <= variant <= 65535:
+            raise ValueError("event variant index is outside the supported range")
+
+        _u32(stream, EVENT_TYPE_IDS[event_type])
+        _u32(stream, midi)
+        _u32(stream, velocity)
+        _u32(stream, variant)
+        _f32(stream, np.clip(float(event.get("peak_rms", 0.0)), 0.0, 4.0))
+        _f32(stream, np.clip(float(event.get("onset_delay_seconds", 0.0)), 0.0, 3.0))
+        _f32(stream, np.clip(float(event.get("duration_seconds", 0.25)), 0.001, 12.0))
+        _f32(stream, np.clip(float(event.get("decay_t20_seconds", 0.12)), 0.01, 8.0))
+
+        times = list(event.get("envelope_times_seconds", []))
+        envelope = list(event.get("envelope", []))
+        if len(times) != len(envelope) or len(times) > 24:
+            raise ValueError("invalid acoustic event envelope dimensions")
+        previous = -1.0
+        for value in times:
+            value = float(value)
+            if not math.isfinite(value) or value < 0.0 or value <= previous:
+                raise ValueError("event envelope times must be finite and strictly increasing")
+            previous = value
+        _u32(stream, len(times))
+        _fixed_floats(stream, times, len(times), "event envelope times")
+        _fixed_floats(
+            stream, [np.clip(float(value), 0.0, 8.0) for value in envelope],
+            len(envelope), "event envelope",
+        )
+
+        centers = list(event.get("band_centers_hz", []))
+        gains = list(event.get("band_gains", []))
+        decays = list(event.get("band_decay_t20_seconds", []))
+        pans = list(event.get("band_pan", [0.0] * len(centers)))
+        if not (len(centers) == len(gains) == len(decays) == len(pans)) or len(centers) > 24:
+            raise ValueError("invalid acoustic event spectral-band dimensions")
+        _u32(stream, len(centers))
+        for center, gain, decay, pan in zip(centers, gains, decays, pans):
+            _f32(stream, np.clip(float(center), 20.0, 86000.0))
+            _f32(stream, np.clip(float(gain), 0.0, 4.0))
+            _f32(stream, np.clip(float(decay), 0.01, 8.0))
+            _f32(stream, np.clip(float(pan), -0.95, 0.95))
+
+        modes = list(event.get("modes", []))[:12]
+        _u32(stream, len(modes))
+        for mode in modes:
+            _f32(stream, np.clip(float(mode.get("frequency_hz", 1000.0)), 20.0, 86000.0))
+            _f32(stream, np.clip(float(mode.get("relative_amplitude", 0.0)), 0.0, 1.0))
+            _f32(stream, np.clip(float(mode.get("q", 8.0)), 0.5, 120.0))
+            _f32(stream, np.clip(float(mode.get("pan", 0.0)), -0.95, 0.95))
+
+    for microphone in microphones:
+        _write_utf8(stream, microphone.get("id"), 64, "microphone id")
+        _write_utf8(stream, microphone.get("type"), 64, "microphone type")
+        _write_utf8(stream, microphone.get("model"), 128, "microphone model")
+        _write_utf8(stream, microphone.get("directivity"), 64, "microphone directivity")
+        _write_utf8(stream, microphone.get("position"), 128, "microphone position")
+        _f32(stream, np.clip(float(microphone.get("distance_m", 0.0) or 0.0), 0.0, 1000.0))
+        _f32(stream, np.clip(float(microphone.get("azimuth_deg", 0.0) or 0.0), -360.0, 360.0))
+        _f32(stream, np.clip(float(microphone.get("elevation_deg", 0.0) or 0.0), -90.0, 90.0))
+        _u32(stream, 1 if microphone.get("is_reference", False) else 0)
+        _f32(stream, np.clip(float(microphone.get("relative_gain_db", 0.0)), -48.0, 24.0))
+        _f32(stream, np.clip(float(microphone.get("relative_delay_ms", 0.0)), -1000.0, 1000.0))
+        centers = list(microphone.get("band_centers_hz", []))
+        gains = list(microphone.get("relative_band_gain_db", []))
+        if len(centers) != len(gains) or len(centers) > 24:
+            raise ValueError("invalid microphone transfer-curve dimensions")
+        _u32(stream, len(centers))
+        for center, gain in zip(centers, gains):
+            _f32(stream, np.clip(float(center), 20.0, 86000.0))
+            _f32(stream, np.clip(float(gain), -36.0, 36.0))
+    return len(events), len(microphones)
+
 def _body_parameters(item, body_modes):
     residual = np.asarray(item["body_residual"], dtype=np.float64)
     freqs = np.asarray(item["body_freqs"], dtype=np.float64)
@@ -74,7 +183,8 @@ def _body_parameters(item, body_modes):
     return body_amp, body_pan
 
 def write_preset(measurements, output: Path, preset_name: str,
-                 body_metadata: Optional[dict] = None) -> dict:
+                 body_metadata: Optional[dict] = None,
+                 acoustic_metadata: Optional[dict] = None) -> dict:
     if not measurements:
         raise ValueError("no audio profiles were measured")
     keyed = {}
@@ -132,13 +242,19 @@ def write_preset(measurements, output: Path, preset_name: str,
         raise ValueError("preset name must be at most 128 UTF-8 bytes")
 
     reference_rms = float(np.median([m["sample_rms"] for m in measurements]))
+    format_version = ACOUSTIC_VERSION if acoustic_metadata is not None else VERSION
+    event_count = len(acoustic_metadata.get("event_takes", [])) if acoustic_metadata else 0
+    microphone_count = len(acoustic_metadata.get("microphones", [])) if acoustic_metadata else 0
     output = Path(output)
     output.parent.mkdir(parents=True, exist_ok=True)
     with output.open("wb") as stream:
-        stream.write(MAGIC)
-        for value in (VERSION, KEYS, max_profiles_per_key, PARTIALS, ENVELOPE_POINTS,
+        stream.write(ACOUSTIC_MAGIC if format_version == ACOUSTIC_VERSION else MAGIC)
+        for value in (format_version, KEYS, max_profiles_per_key, PARTIALS, ENVELOPE_POINTS,
                       PARTIAL_POINTS, NOISE_BANDS, BODY_MODES, len(keyed)):
             _u32(stream, value)
+        if format_version == ACOUSTIC_VERSION:
+            _u32(stream, event_count)
+            _u32(stream, microphone_count)
         _u32(stream, len(label_bytes))
         _u32(stream, 1 if preserve_factory_body_modes else 0)
         stream.write(label_bytes)
@@ -202,6 +318,13 @@ def write_preset(measurements, output: Path, preset_name: str,
                     _fixed_floats(stream, stereos, PARTIAL_POINTS, "partial stereo")
                     has_energy = sum(v * v for v in amps) > 1e-10
                     _u32(stream, 1 if has_energy else 0)
+
+        if format_version == ACOUSTIC_VERSION:
+            actual_events, actual_microphones = _write_acoustic_models(
+                stream, acoustic_metadata or {}
+            )
+            if actual_events != event_count or actual_microphones != microphone_count:
+                raise ValueError("acoustic model counts changed while serializing")
 
     digest = hashlib.sha256(output.read_bytes()).hexdigest()
     key_coverage = len({midi for midi, _ in keyed})
@@ -290,7 +413,9 @@ def write_preset(measurements, output: Path, preset_name: str,
         recommendations.append("Capture longer note tails so more partial decay curves can be measured.")
     report = {
         "format": "Fmvst measured tone preset",
-        "format_version": VERSION,
+        "format_version": format_version,
+        "acoustic_event_count": event_count,
+        "microphone_profile_count": microphone_count,
         "preset_name": label,
         "factory_body_modes": preserve_factory_body_modes,
         "source_audio_profiles": len(keyed),

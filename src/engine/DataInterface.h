@@ -139,6 +139,41 @@ struct PianoModel {
         detail::RuntimePresetStore::reset();
     }
 
+    static bool acousticEvent(std::uint32_t eventId, int note, int velocity,
+                              AcousticEventModel& output,
+                              std::uint32_t variant = 0) noexcept {
+        const auto preset = detail::RuntimePresetStore::acquire();
+        return preset.findAcousticEvent(eventId, note, velocity, variant, output);
+    }
+
+    static std::uint32_t acousticEventVariantCount(
+        std::uint32_t eventId, int note, int velocity) noexcept {
+        const auto preset = detail::RuntimePresetStore::acquire();
+        return preset.acousticEventVariantCount(eventId, note, velocity);
+    }
+
+    static size_t microphoneCount() noexcept {
+        const auto preset = detail::RuntimePresetStore::acquire();
+        return preset.microphoneCount();
+    }
+
+    static size_t referenceMicrophoneIndex() noexcept {
+        const auto preset = detail::RuntimePresetStore::acquire();
+        return preset.referenceMicrophoneIndex();
+    }
+
+    static bool microphoneTransfer(size_t index,
+                                   MicrophoneTransferModel& output) noexcept {
+        const auto preset = detail::RuntimePresetStore::acquire();
+        return preset.microphoneTransfer(index, output);
+    }
+
+    static bool microphoneProfile(size_t index,
+                                  AcousticMicrophoneProfile& output) {
+        const auto preset = detail::RuntimePresetStore::acquire();
+        return preset.microphoneProfile(index, output);
+    }
+
     struct Partial {
         float phase = 0.f;
         float secondaryPhase = 0.f;

@@ -14,7 +14,8 @@ Use `measurement_engine/library-manifest-template.json` as a starting point. The
 
 - Microphone identity, type, directivity, position, distance, azimuth, and elevation.
 - Note recordings with MIDI key, actual MIDI velocity (1-127), microphone ID, and Take ID.
-- Event recordings with a typed event ID, microphone ID, and Take ID.
+- Event recordings with a typed event ID, optional MIDI key (0 means global), optional velocity (0 means global), microphone ID, and Take ID.
+- Multiple takes for the same event/key/velocity are retained as parameter variants; matching Take IDs across microphones form paired transfer measurements.
 - Matching Take IDs across microphones. These pairs are used to estimate relative gain, delay, spectral transfer, and coherence.
 
 The reference microphone supplies the initial note parameter bank. Each other microphone is analyzed relative to the reference using simultaneous/pair-matched takes. Event takes are analyzed into scalar transient descriptions. Extra note takes remain parameter-only variations; they are not retained as audio.
@@ -22,16 +23,18 @@ The reference microphone supplies the initial note parameter bank. Each other mi
 Run:
 
 ```text
-python -m measurement_engine.cli --input-dir <library-folder> \
+python -m measurement_engine.library --input-dir <library-folder> \
   --manifest <library-folder>/library.json \
   --output <output-folder>/Measured.fmpreset \
   --name "Measured Piano"
 ```
 
 The writer produces:
-- A version 3 `.fmpreset` containing note/velocity parameters, keyed by actual MIDI velocity rather than a four-slot layer index.
-- A `.fmpreset.acoustics.json` parameter sidecar containing mechanical-event models, paired microphone measurements, note-take variation descriptors, source hashes, and capture metadata.
-- A quality report. None of these outputs embeds PCM audio.
+- A version 4 `.fmpreset` that embeds note/velocity parameters, event models (onset delay, envelope, per-band decay/gain/pan, resonant modes), and microphone profiles (type, model, directivity, position, geometry, relative delay/gain, and transfer curves).
+- A `.fmpreset.acoustics.json` audit sidecar containing detailed per-take measurements, paired microphone results, source hashes, and capture metadata.
+- A quality report. None of these outputs embeds PCM audio, sample chunks, convolution impulse responses, or wavetable data.
+
+The note-only CLI continues to write version 3. Version 4 retains repeated event takes as numbered parametric variants and supports up to 64 mic profiles and up to 127 distinct actual velocity values per key. V1–v3 readers remain supported; version 1 uses its original 32x partial-ratio cap.
 
 ## Event parameter analysis
 
@@ -41,13 +44,16 @@ The offline event analyzer extracts transient onset, attack envelope, log-freque
 
 Microphone pairs must share a Take ID and sample rate. The analyzer measures relative broadband level, onset delay, bandwise spectral level differences, and correlation against the reference microphone. Physical position and microphone metadata are preserved independently of these measurements.
 
-The paired transfer values are relative capture measurements, not a claim that microphone and room responses can always be perfectly separated. When capture geometry or simultaneous takes are unknown, the measured transfer should be treated as an effective path model.
+The paired transfer values are relative capture measurements, not a claim that microphone and room responses can always be perfectly separated. When capture geometry or simultaneous takes are unknown, the measured transfer should be treated as an effective path model. Signed relative delays are preserved so the runtime can align whichever path arrives earlier without dropping the microphone phase/time relationship.
 
-## Current implementation status
+## Shared runtime and validation contract
 
-- Implemented: variable actual-velocity note profiles in `.fmpreset` v3; v1/v2 compatibility; offline event-feature analysis; paired microphone transfer measurement; parameter-only manifest sidecar; a mathematical transient voice and parametric microphone EQ/delay DSP module; regression tests.
-- In progress: loading the acoustic sidecar into the shared runtime preset store, triggering the proper event model from note/CC pedal state, exposing microphone selection/mix paths in Standalone and VST3, and extending the analyzer with per-band decay and microphone-specific note interpolation.
-- Existing additive partial, measured inharmonicity, unison, residual-noise, body-mode, sympathetic-string, and SIMD synthesis remain in place and continue to be optimized. New models extend the same synthesis engine; they do not switch engines based on the library.
+- Implemented: variable actual-velocity profiles (v3), event/microphone embedded parameters (v4), v1–v4 loading, repeated event-take variants, per-band decay and stereo-pan analysis, onset-delay estimation, paired-microphone transfer analysis, parametric transient synthesis, and dual-path microphone transfer blending.
+- Implemented in both VST3 and Standalone: shared note/event synthesis, channel MIDI CC64/66/67 pedal handling, microphone profile selection, microphone blend, and parameter-only microphone paths. VST3 saves microphone selection/blend with its embedded preset state.
+- Existing additive partial, measured inharmonicity, unison, residual-noise, body-mode, sympathetic-string and SIMD synthesis remain in the same engine. Library inputs change measured parameters only; they do not select another engine or DSP implementation.
+- Audio callbacks use preallocated/fixed-size state and buffers. Source capture files remain offline analysis inputs and are never rendered as audio.
+
+The CI suite covers the v4 binary round trip, two distinct event variants, two measured microphone profiles, microphone timing/blend DSP, existing voice/effects/partial-profile checks, Windows packaging and Steinberg VST3 validation. A CI runner without an enumerated hardware output endpoint cannot replace a final on-device audio check.
 
 ## Validation requirements
 

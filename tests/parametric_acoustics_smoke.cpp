@@ -58,6 +58,34 @@ int main() {
         return 2;
     }
 
+
+    // Captured mechanical events can occur several milliseconds after the
+    // note edge. Their measured onset delay is preserved without reading or
+    // playing a waveform at runtime.
+    auto delayedEvent = event;
+    delayedEvent.onsetDelaySeconds = 0.010f;
+    fmvst::ParametricTransientVoice delayedVoice;
+    delayedVoice.prepare(48000.0);
+    delayedVoice.trigger(delayedEvent, 0.85f, 0x87654321u);
+    std::array<float, 512> delayedL {}, delayedR {};
+    for (int offset = 0; offset < 512; offset += 32)
+        delayedVoice.render(delayedL.data() + offset,
+                            delayedR.data() + offset, 32);
+    float preOnsetPeak = 0.0f;
+    float postOnsetPeak = 0.0f;
+    for (int i = 0; i < 512; ++i) {
+        const float value = std::max(std::fabs(delayedL[static_cast<size_t>(i)]),
+                                     std::fabs(delayedR[static_cast<size_t>(i)]));
+        if (i < 480)
+            preOnsetPeak = std::max(preOnsetPeak, value);
+        else
+            postOnsetPeak = std::max(postOnsetPeak, value);
+    }
+    if (preOnsetPeak > 1e-9f || postOnsetPeak <= 1e-8f) {
+        std::fprintf(stderr, "Measured event onset-delay scheduling failed.\\n");
+        return 7;
+    }
+
     // A two-millisecond microphone propagation delay is represented as a
     // fractional delay on the generated signal, not by playing a source file.
     fmvst::ParametricMicrophoneProcessor delayPath;
@@ -115,6 +143,27 @@ int main() {
         std::fprintf(stderr, "Microphone transfer gain ratio out of range: %.4f\n",
                      ratio);
         return 5;
+    }
+
+
+    // Mix a reference close-mic path and a delayed room-mic path from the
+    // same synthesized signal. At 50% each independent path must contribute.
+    fmvst::ParametricMicrophoneMixer mixer;
+    mixer.prepare(48000.0);
+    fmvst::MicrophoneTransferModel referenceModel {};
+    fmvst::MicrophoneTransferModel roomModel {};
+    roomModel.relativeDelayMs = 2.0f;
+    mixer.configure(referenceModel, roomModel, 0.5f);
+    std::array<float, 128> mixL {}, mixR {};
+    mixL[0] = mixR[0] = 1.0f;
+    mixer.process(mixL.data(), mixR.data(), static_cast<int>(mixL.size()));
+    if (std::fabs(mixL[0] - 0.5f) > 1e-3f ||
+        std::fabs(mixR[0] - 0.5f) > 1e-3f ||
+        std::fabs(mixL[96] - 0.5f) > 1e-3f ||
+        std::fabs(mixR[96] - 0.5f) > 1e-3f ||
+        !mixer.blend()) {
+        std::fprintf(stderr, "Reference/room microphone blend failed.\\n");
+        return 6;
     }
 
     std::puts("Parametric transient and microphone DSP tests passed.");

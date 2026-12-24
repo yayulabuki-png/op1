@@ -178,6 +178,62 @@ def analyze_event(payload: bytes, event_type: str) -> dict[str, Any]:
     peak = float(np.max(frame_rms))
     decay = _decay_t20(frame_rms, frame / sample_rate, peak)
     spectral = _spectral_features(mid_aligned, sample_rate)
+
+    # Fit a separate decay trajectory and stereo-energy centroid for every
+    # logarithmic band, rather than repeating broadband T20 24 times.
+    band_edges = np.geomspace(
+        35.0, min(18000.0, sample_rate * 0.44), EVENT_BAND_COUNT + 1
+    )
+    frame_length = max(128, int(round(sample_rate * 0.020)))
+    hop = max(64, int(round(sample_rate * 0.010)))
+    fft_size = 1 << int(math.ceil(math.log2(frame_length * 4)))
+    window = np.hanning(frame_length)
+    frequencies = np.fft.rfftfreq(fft_size, 1.0 / sample_rate)
+    band_curves = [[] for _ in range(EVENT_BAND_COUNT)]
+    left_energy = np.zeros(EVENT_BAND_COUNT, dtype=np.float64)
+    right_energy = np.zeros(EVENT_BAND_COUNT, dtype=np.float64)
+    left_signal = np.asarray(aligned[:analysis_length, 0], dtype=np.float64)
+    right_signal = np.asarray(
+        aligned[:analysis_length, 1] if aligned.shape[1] > 1 else left_signal,
+        dtype=np.float64,
+    )
+    padded_length = analysis_length + frame_length
+    left_padded = np.pad(left_signal, (0, padded_length - len(left_signal)))
+    right_padded = np.pad(right_signal, (0, padded_length - len(right_signal)))
+    band_masks = [
+        (frequencies >= low) & (frequencies < high)
+        for low, high in zip(band_edges[:-1], band_edges[1:])
+    ]
+    for start in range(0, analysis_length, hop):
+        left_frame = left_padded[start:start + frame_length] * window
+        right_frame = right_padded[start:start + frame_length] * window
+        mid_frame = 0.5 * (left_frame + right_frame)
+        spectrum = np.abs(np.fft.rfft(mid_frame, n=fft_size))
+        left_spectrum = np.abs(np.fft.rfft(left_frame, n=fft_size))
+        right_spectrum = np.abs(np.fft.rfft(right_frame, n=fft_size))
+        for band_index, mask in enumerate(band_masks):
+            if not np.any(mask):
+                band_curves[band_index].append(0.0)
+                continue
+            band_curves[band_index].append(float(
+                np.sqrt(np.mean(spectrum[mask] ** 2) + 1e-30)
+            ))
+            left_energy[band_index] += float(np.sum(left_spectrum[mask] ** 2))
+            right_energy[band_index] += float(np.sum(right_spectrum[mask] ** 2))
+
+    band_decay = []
+    band_pan = []
+    frame_seconds = hop / sample_rate
+    for band_index in range(EVENT_BAND_COUNT):
+        curve = np.asarray(band_curves[band_index], dtype=np.float64)
+        peak_band = float(np.max(curve)) if curve.size else 0.0
+        band_decay.append(_decay_t20(curve, frame_seconds, peak_band))
+        left_level = math.sqrt(float(left_energy[band_index]) + 1e-30)
+        right_level = math.sqrt(float(right_energy[band_index]) + 1e-30)
+        band_pan.append(float(np.clip(
+            (right_level - left_level) /
+            max(right_level + left_level, 1e-15), -0.95, 0.95
+        )))
     l_rms = float(np.sqrt(np.mean(aligned[:, 0] ** 2) + 1e-30))
     r_rms = float(np.sqrt(np.mean((aligned[:, 1] if aligned.shape[1] > 1 else aligned[:, 0]) ** 2) + 1e-30))
     corr = float(np.corrcoef(aligned[:, 0], aligned[:, 1])[0, 1]) if aligned.shape[1] > 1 else 1.0
@@ -188,18 +244,63 @@ def analyze_event(payload: bytes, event_type: str) -> dict[str, Any]:
         "sample_rate_hz": sample_rate,
         "duration_seconds": float(duration),
         "onset_preroll_samples": int(onset),
+        "onset_delay_seconds": float(onset / sample_rate),
         "attack_seconds": float(np.clip(0.004, 0.0001, 0.2)),
         "decay_t20_seconds": decay,
         "peak_rms": peak,
         "envelope_times_seconds": list(EVENT_ENVELOPE_TIMES),
         "envelope": env,
-        "band_decay_t20_seconds": [decay] * EVENT_BAND_COUNT,
+        "band_decay_t20_seconds": band_decay,
+        "band_pan": band_pan,
         "stereo_correlation": corr,
         "stereo_width_db": width_db,
         **spectral,
         "contains_pcm_audio": False,
     }
 
+
+
+
+def _estimate_relative_delay_samples(
+    reference: np.ndarray, target: np.ndarray, sample_rate: int
+) -> float:
+    """Estimate target arrival relative to reference with sub-frame precision."""
+    ref_onset = _onset_index(reference, sample_rate)
+    target_onset = _onset_index(target, sample_rate)
+    start = max(0, min(ref_onset, target_onset) - int(round(sample_rate * 0.005)))
+    length = min(
+        int(round(sample_rate * 0.25)),
+        len(reference) - start,
+        len(target) - start,
+    )
+    if length < 256:
+        raise ValueError("paired microphone captures are too short for delay estimation")
+    ref = np.asarray(reference[start:start + length], dtype=np.float64).copy()
+    dst = np.asarray(target[start:start + length], dtype=np.float64).copy()
+    ref -= np.mean(ref)
+    dst -= np.mean(dst)
+    if float(np.dot(ref, ref)) <= 1e-20 or float(np.dot(dst, dst)) <= 1e-20:
+        raise ValueError("paired microphone capture has insufficient signal energy")
+    fft_size = 1 << int(math.ceil(math.log2(2 * length - 1)))
+    cross = np.fft.irfft(
+        np.conj(np.fft.rfft(ref, n=fft_size)) *
+        np.fft.rfft(dst, n=fft_size), n=fft_size
+    )
+    maximum_lag = min(int(round(sample_rate * 0.050)), length - 1)
+    correlations = np.concatenate((
+        cross[fft_size - maximum_lag:], cross[:maximum_lag + 1]
+    ))
+    lags = np.arange(-maximum_lag, maximum_lag + 1, dtype=np.float64)
+    peak = int(np.argmax(correlations))
+    lag = float(lags[peak])
+    if 0 < peak < len(correlations) - 1:
+        left, center, right = map(float, correlations[peak - 1:peak + 2])
+        denominator = left - 2.0 * center + right
+        if abs(denominator) > 1e-20:
+            lag += float(np.clip(
+                0.5 * (left - right) / denominator, -0.5, 0.5
+            ))
+    return lag
 
 def compare_microphone_captures(
     reference_payload: bytes, target_payload: bytes
@@ -211,10 +312,16 @@ def compare_microphone_captures(
         raise ValueError("paired microphone captures must use the same sample rate")
     ref_mid = np.mean(reference, axis=1)
     target_mid = np.mean(target, axis=1)
-    ref_onset = _onset_index(ref_mid, ref_rate)
-    target_onset = _onset_index(target_mid, target_rate)
-    ref_segment = reference[ref_onset:]
-    target_segment = target[target_onset:]
+    relative_delay_samples = _estimate_relative_delay_samples(
+        ref_mid, target_mid, ref_rate
+    )
+    common_start = max(
+        0,
+        min(_onset_index(ref_mid, ref_rate), _onset_index(target_mid, target_rate))
+        - int(round(ref_rate * 0.005)),
+    )
+    ref_segment = reference[common_start:]
+    target_segment = target[common_start:]
     length = min(len(ref_segment), len(target_segment), int(ref_rate * 2.8))
     if length < 256:
         raise ValueError("paired microphone captures do not overlap for long enough")
@@ -243,7 +350,8 @@ def compare_microphone_captures(
         correlation = 0.0
     return {
         "relative_gain_db": relative_gain_db,
-        "relative_delay_ms": float((target_onset - ref_onset) * 1000.0 / ref_rate),
+        "relative_delay_ms": float(relative_delay_samples * 1000.0 / ref_rate),
+        "band_centers_hz": [float(v) for v in np.sqrt(edges[:-1] * edges[1:])],
         "relative_band_gain_db": relative_bands,
         "correlation": float(np.clip(correlation, -1.0, 1.0)),
         "sample_rate_hz": ref_rate,
