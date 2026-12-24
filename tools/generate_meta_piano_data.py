@@ -151,6 +151,79 @@ def peak_in_band(freqs: np.ndarray, amplitude: np.ndarray, centre: float, tolera
     return (idx + offset) * resolution, float(amplitude[idx]), idx
 
 
+def refine_frequency_peak(signal: np.ndarray, sr: int, start_s: float,
+                           stop_s: float, initial_hz: float,
+                           search_hz: Optional[float] = None,
+                           iterations: int = 5) -> float:
+    """Refine one coarse FFT peak by maximizing the windowed time-domain DFT.
+
+    The FFT/parabolic estimate selects the local peak. A bounded Newton search
+    then maximizes its squared Fourier magnitude using the analytic first and
+    second frequency derivatives. Only the fundamental is refined this way,
+    keeping the offline analysis cost predictable while improving tuning
+    accuracy without changing the measurement file layout.
+    """
+    if (not math.isfinite(initial_hz) or initial_hz <= 0.0 or
+            not math.isfinite(start_s) or not math.isfinite(stop_s) or
+            stop_s <= start_s):
+        return float(initial_hz)
+
+    start = max(0, int(start_s * sr))
+    stop = min(len(signal), int(stop_s * sr))
+    if stop - start < max(32, int(0.030 * sr)):
+        return float(initial_hz)
+
+    segment = np.asarray(signal[start:stop], dtype=np.float64).copy()
+    segment -= float(np.mean(segment))
+    window = np.hanning(len(segment))
+    weighted = segment * window
+    sample_time = (np.arange(len(segment), dtype=np.float64) -
+                   0.5 * (len(segment) - 1)) / float(sr)
+    duration = len(segment) / float(sr)
+    span = (max(2.0 / duration, 0.5) if search_hz is None
+            else max(float(search_hz), 1e-6))
+    lower = max(1e-6, float(initial_hz) - span)
+    upper = float(initial_hz) + span
+    frequency = float(np.clip(initial_hz, lower, upper))
+    maximum_step = 0.5 / duration
+    two_pi = 2.0 * math.pi
+
+    for _ in range(max(1, min(int(iterations), 8))):
+        phase = np.exp((-1j * two_pi * frequency) * sample_time)
+        spectrum = np.sum(weighted * phase)
+        first = np.sum(weighted * phase * (-1j * two_pi * sample_time))
+        second = np.sum(weighted * phase *
+                        (-(two_pi * two_pi) * sample_time * sample_time))
+        gradient = 2.0 * float(np.real(np.conj(spectrum) * first))
+        curvature = 2.0 * float(np.real(
+            np.conj(spectrum) * second + np.conj(first) * first))
+        if (not math.isfinite(gradient) or not math.isfinite(curvature) or
+                curvature >= -1e-24):
+            break
+
+        step = float(np.clip(gradient / curvature,
+                             -maximum_step, maximum_step))
+        candidate = float(np.clip(frequency - step, lower, upper))
+        current_power = float(abs(spectrum) ** 2)
+        accepted = False
+        for _line_search in range(6):
+            candidate_phase = np.exp((-1j * two_pi * candidate) * sample_time)
+            candidate_power = float(abs(np.sum(weighted * candidate_phase)) ** 2)
+            tolerance = max(current_power * 1e-14, 1e-30)
+            if candidate_power + tolerance >= current_power:
+                accepted = True
+                break
+            candidate = 0.5 * (candidate + frequency)
+        if not accepted:
+            break
+        if abs(candidate - frequency) < 1e-10:
+            frequency = candidate
+            break
+        frequency = candidate
+
+    return frequency
+
+
 def two_peak_spread(freqs, amplitude, centre, tolerance):
     """Return signed unison split (cents) and secondary/primary amplitude ratio."""
     peak = peak_in_band(freqs, amplitude, centre, tolerance)
@@ -271,9 +344,17 @@ def analyze_wav(name: str, payload: bytes, strict_format: bool = True):
         onset_s + max(0.34, stable_window * 0.70),
         max(onset_s + stable_window * 0.50, len(mono) / sr - stable_window * 0.50),
     )
-    stable = fft_profile(mono, sr, stable_centre, stable_window)
+    stable_analysis_centre = stable_centre
+    stable_analysis_window = stable_window
+    stable = fft_profile(mono, sr, stable_analysis_centre, stable_analysis_window)
     if stable is None:
-        stable = fft_profile(mono, sr, max(onset_s + 0.06, len(mono) / sr - 0.20), 0.18)
+        stable_analysis_centre = max(
+            onset_s + 0.06, len(mono) / sr - 0.20
+        )
+        stable_analysis_window = 0.18
+        stable = fft_profile(
+            mono, sr, stable_analysis_centre, stable_analysis_window
+        )
     if stable is None:
         raise ValueError(f"{name}: insufficient audio for spectral analysis")
     freqs, amp, raw_spectrum, window_sum, stable_phase, stable_start_s = stable
@@ -281,6 +362,14 @@ def analyze_wav(name: str, payload: bytes, strict_format: bool = True):
     if fundamental is None or fundamental[1] < 1e-7:
         raise ValueError(f"{name}: fundamental not found")
     f0, _, _ = fundamental
+    stable_stop_s = min(
+        len(mono) / float(sr),
+        stable_analysis_centre + 0.5 * stable_analysis_window,
+    )
+    f0 = refine_frequency_peak(
+        mono, sr, stable_start_s, stable_stop_s, f0,
+        search_hz=max(2.0 / max(stable_stop_s - stable_start_s, 0.03), 0.5),
+    )
 
     left_stable = fft_profile(left, sr, stable_centre, stable_window)
     right_stable = fft_profile(right, sr, stable_centre, stable_window)
