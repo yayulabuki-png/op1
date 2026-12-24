@@ -1161,6 +1161,8 @@ private:
             };
             std::wstring label = widen(profile.id);
             if (!profile.type.empty()) label += L" | " + widen(profile.type);
+            if (!profile.model.empty()) label += L" | " + widen(profile.model);
+            if (!profile.directivity.empty()) label += L" | " + widen(profile.directivity);
             if (!profile.position.empty()) label += L" | " + widen(profile.position);
             if (profile.distanceM > 0.0f) {
                 wchar_t distance[32] {};

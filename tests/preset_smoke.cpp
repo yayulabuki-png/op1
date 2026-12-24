@@ -1,4 +1,5 @@
 #include "src/engine/Piano.h"
+#include "src/engine/ParametricAcoustics.h"
 
 #include <cmath>
 #include <cstdint>
@@ -177,7 +178,7 @@ bool writeAcousticPreset(const std::filesystem::path& path) {
     std::ofstream output(path, std::ios::binary | std::ios::trunc);
     if (!output)
         return false;
-    const char magic[8] = {'F','M','V','S','T','P','4','\\0'};
+    const char magic[8] = {'F','M','V','S','T','P','4','\0'};
     output.write(magic, sizeof(magic));
     for (std::uint32_t value : {
             4u, 88u, 1u, 128u, 27u, 22u, 10u, 24u, 1u})
@@ -358,7 +359,7 @@ int main() {
     {
         PianoModel::PresetScope scope(dynamicStore);
         if (!PianoModel::loadPresetFromFile(dynamicPath, &error)) {
-            std::cerr << "Ten-velocity v3 preset did not load: " << error << "\\n";
+            std::cerr << "Ten-velocity v3 preset did not load: " << error << "\n";
             return 14;
         }
         const auto exact = PianoModel::lookup(60, 80);
@@ -378,7 +379,7 @@ int main() {
     {
         PianoModel::PresetScope scope(acousticStore);
         if (!PianoModel::loadPresetFromFile(acousticPath, &error)) {
-            std::cerr << "Acoustic v4 preset did not load: " << error << "\\n";
+            std::cerr << "Acoustic v4 preset did not load: " << error << "\n";
             return 16;
         }
         AcousticEventModel hammer;
@@ -417,7 +418,7 @@ int main() {
     {
         PianoModel::PresetScope scope(aliasStore);
         if (!PianoModel::loadPresetFromFile(aliasPath, &error)) {
-            std::cerr << "Alias-sweep preset did not load: " << error << "\\n";
+            std::cerr << "Alias-sweep preset did not load: " << error << "\n";
             return 11;
         }
         fmvst::PianoVoice sweptVoice;
@@ -440,7 +441,7 @@ int main() {
         }
         if (!finite || earlyPeak <= 1e-9f || latePeak >= 1e-9f) {
             std::cerr << "High-partial sweep failed: early=" << earlyPeak
-                      << " late=" << latePeak << "\\n";
+                      << " late=" << latePeak << "\n";
             return 12;
         }
         PianoModel::resetPreset();

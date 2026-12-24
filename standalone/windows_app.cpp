@@ -60,7 +60,7 @@ constexpr int kAudioDeviceComboId = 2103;
 constexpr int kSampleRateComboId = 2104;
 constexpr int kBufferSizeComboId = 2105;
 constexpr int kRefreshAudioButtonId = 2110;
-constexpr int kMicrophoneComboId = 2106;
+constexpr int kMicrophoneComboId = 2117;
 constexpr int kMicrophoneBlendLabelId = 2114;
 constexpr int kMicrophoneBlendTrackId = 2115;
 constexpr int kMicrophoneProfileLabelId = 2116;
@@ -1775,6 +1775,10 @@ private:
             std::wstring label = widen(profile.id);
             if (!profile.type.empty())
                 label += L" | " + widen(profile.type);
+            if (!profile.model.empty())
+                label += L" | " + widen(profile.model);
+            if (!profile.directivity.empty())
+                label += L" | " + widen(profile.directivity);
             if (!profile.position.empty())
                 label += L" | " + widen(profile.position);
             if (profile.distanceM > 0.0f) {
