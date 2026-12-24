@@ -19,9 +19,7 @@
 #include <cmath>
 #include <cstdint>
 #include <filesystem>
-#include <fstream>
-#include <iterator>
-#include <mutex>
+###include <mutex>
 #include <vector>
 #include <string>
 #include <cstring>
@@ -372,17 +370,9 @@ public:
     // remain portable when the original .fmpreset file is moved or renamed.
     bool loadMeasuredPresetFromFile(const std::filesystem::path& path,
                                     std::string* error = nullptr) {
-        std::ifstream input(path, std::ios::binary);
-        if (!input) {
-            if (error) *error = "Could not open the selected measured preset.";
+        std::vector<char> bytes;
+        if (!PianoModel::readPresetBytes(path, bytes, error))
             return false;
-        }
-        std::vector<char> bytes((std::istreambuf_iterator<char>(input)),
-                                std::istreambuf_iterator<char>());
-        if (bytes.empty() || bytes.size() > 32u * 1024u * 1024u) {
-            if (error) *error = "The measured preset file is empty or exceeds 32 MiB.";
-            return false;
-        }
         PianoModel::PresetScope presetScope(presetStore);
         if (!PianoModel::loadPresetFromBytes(bytes.data(), bytes.size(), error))
             return false;
