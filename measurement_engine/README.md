@@ -60,7 +60,11 @@ piano remains unchanged and can be restored from the same menu.
 
 ## Preset format
 
-`.fmpreset` is a versioned little-endian parameter container. It records the
+`.fmpreset` is a little-endian parameter container. The writer emits format
+version 2 for the expanded 0.25x–65.0x partial-frequency ratio range. The
+runtime continues to read version-1 presets using their historical 32.0x
+ceiling. Older plug-in builds reject version 2 rather than loading it and
+silently truncating the new high-order ratios. The container records the
 measurement dimensions, preset label, body-mode metadata, and sparse
 MIDI/layer profiles. Each note profile contains measured tuning, partials,
 phase, amplitude/frequency/stereo trajectories, envelopes, residual-noise
