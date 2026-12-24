@@ -90,9 +90,11 @@ measurements independently for stereo width and residual-noise position.
 The bounded time-domain DFT refinement now applies to the fundamental and
 every detected stable partial; its stable-frequency correction is carried into
 the partial's time-varying frequency trajectory. Initial sine-phase is
-estimated with a direct complex DFT at the onset reference time. The version-1
-preset container remains binary-compatible and continues to store float32
-runtime parameters.
+estimated with a direct complex DFT at the onset reference time. The `.fmpreset`
+writer now emits format version 2 for the expanded 0.25x–65.0x partial-ratio
+range. The runtime continues to read version-1 presets with their historical
+32.0x ceiling, while older plug-in builds reject version 2 instead of silently
+truncating its higher ratios. Runtime parameters remain stored as float32.
 
 The JSON sidecar reports source sample format/rate, channel RMS and selected
 analysis channel, clipping fraction, DC bias relative to signal level,
