@@ -1,0 +1,157 @@
+#include "src/engine/Piano.h"
+
+#include <cmath>
+#include <cstdint>
+#include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <iostream>
+#include <string>
+
+namespace {
+
+void writeU32(std::ostream& output, std::uint32_t value) {
+    const unsigned char bytes[4] = {
+        static_cast<unsigned char>(value),
+        static_cast<unsigned char>(value >> 8),
+        static_cast<unsigned char>(value >> 16),
+        static_cast<unsigned char>(value >> 24)
+    };
+    output.write(reinterpret_cast<const char*>(bytes), 4);
+}
+
+void writeFloat(std::ostream& output, float value) {
+    std::uint32_t bits = 0;
+    std::memcpy(&bits, &value, sizeof(bits));
+    writeU32(output, bits);
+}
+
+template <size_t N>
+void writeArray(std::ostream& output, const float (&values)[N]) {
+    for (float value : values)
+        writeFloat(output, value);
+}
+
+void writeNote(std::ostream& output, const fmvst::pianodata::Note& note) {
+    writeFloat(output, note.cents);
+    writeFloat(output, note.inharmonicity);
+    writeFloat(output, note.attack);
+    writeFloat(output, note.decayT20);
+    writeFloat(output, note.rms);
+    writeFloat(output, note.sustainGain);
+    writeFloat(output, note.stereoCorr);
+    writeFloat(output, note.stereoWidthDb);
+
+    writeArray(output, note.envelope);
+    for (const auto& band : note.noise)
+        writeArray(output, band);
+    for (const auto& band : note.noisePan)
+        writeArray(output, band);
+    writeArray(output, note.bodyAmp);
+    writeArray(output, note.bodyPan);
+
+    for (const auto& partial : note.partial) {
+        writeFloat(output, partial.phase);
+        writeFloat(output, partial.secondaryPhase);
+        writeFloat(output, partial.beatCents);
+        writeFloat(output, partial.unisonLevel);
+        writeFloat(output, partial.decayT20);
+        writeArray(output, partial.amplitude);
+        writeArray(output, partial.ratio);
+        writeArray(output, partial.stereo);
+        writeU32(output, partial.hasAmplitude ? 1u : 0u);
+    }
+}
+
+bool writePreset(const std::filesystem::path& path, float cents) {
+    std::ofstream output(path, std::ios::binary | std::ios::trunc);
+    if (!output)
+        return false;
+
+    const char magic[8] = {'F', 'M', 'V', 'S', 'T', 'P', '1', '\0'};
+    output.write(magic, sizeof(magic));
+    for (std::uint32_t value : {
+            1u, 88u, 4u, 128u, 27u, 22u, 10u, 24u, 1u})
+        writeU32(output, value);
+
+    const std::string name = "Preset smoke test";
+    writeU32(output, static_cast<std::uint32_t>(name.size()));
+    writeU32(output, 1u); // Same body-mode family as the factory bank.
+    output.write(name.data(), static_cast<std::streamsize>(name.size()));
+    writeFloat(output, fmvst::pianodata::kReferenceRms);
+    for (float value : fmvst::pianodata::kBodyHz)
+        writeFloat(output, value);
+    for (float value : fmvst::pianodata::kBodyTau)
+        writeFloat(output, value);
+
+    constexpr std::uint32_t midi = 60;
+    constexpr std::uint32_t layer = 2; // Velocity-80 layer.
+    writeU32(output, midi);
+    writeU32(output, layer);
+    auto custom = fmvst::pianodata::kNotes[midi - 21][layer];
+    custom.cents = cents;
+    writeNote(output, custom);
+    output.close();
+    return output.good();
+}
+
+bool near(float a, float b, float epsilon = 1e-4f) {
+    return std::fabs(a - b) <= epsilon;
+}
+
+} // namespace
+
+int main() {
+    using fmvst::PianoModel;
+    PianoModel::resetPreset();
+    const float factoryCents = PianoModel::lookup(60, 80).cents;
+    const auto path = std::filesystem::temp_directory_path() /
+                      "fmvst-measured-preset-smoke.fmpreset";
+    const auto invalidPath = std::filesystem::temp_directory_path() /
+                             "fmvst-measured-preset-invalid.fmpreset";
+
+    constexpr float expectedCents = 7.25f;
+    if (!writePreset(path, expectedCents)) {
+        std::cerr << "Could not write preset fixture.\n";
+        return 1;
+    }
+
+    std::string error;
+    if (!PianoModel::loadPresetFromFile(path, &error)) {
+        std::cerr << "Valid preset rejected: " << error << "\n";
+        return 2;
+    }
+
+    const float loadedCents = PianoModel::lookup(60, 80).cents;
+    const float sympatheticCents = PianoModel::sympatheticParameters(60).cents;
+    if (!near(loadedCents, expectedCents) ||
+        !near(sympatheticCents, expectedCents)) {
+        std::cerr << "Preset did not reach the note and sympathetic model.\n";
+        return 3;
+    }
+
+    {
+        std::ofstream invalid(invalidPath, std::ios::binary | std::ios::trunc);
+        invalid << "not a preset";
+    }
+    if (PianoModel::loadPresetFromFile(invalidPath, &error)) {
+        std::cerr << "Invalid preset unexpectedly loaded.\n";
+        return 4;
+    }
+    if (!near(PianoModel::lookup(60, 80).cents, expectedCents)) {
+        std::cerr << "A failed load changed the active preset.\n";
+        return 5;
+    }
+
+    PianoModel::resetPreset();
+    if (!near(PianoModel::lookup(60, 80).cents, factoryCents)) {
+        std::cerr << "Factory preset was not restored.\n";
+        return 6;
+    }
+
+    std::error_code ignored;
+    std::filesystem::remove(path, ignored);
+    std::filesystem::remove(invalidPath, ignored);
+    std::cout << "Measured preset round-trip, invalid-file rejection, and factory restore passed.\n";
+    return 0;
+}
