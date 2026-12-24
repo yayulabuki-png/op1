@@ -4,6 +4,7 @@ import unittest
 from pathlib import Path
 
 import numpy as np
+import soundfile as sf
 
 
 SCRIPT = Path(__file__).resolve().parents[1] / "tools" / "generate_meta_piano_data.py"
