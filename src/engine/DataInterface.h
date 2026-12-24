@@ -325,7 +325,7 @@ struct PianoModel {
                         std::max(0.f, dst.amplitude[point] * invWeightPower));
                     dst.peakAmplitude = std::max(
                         dst.peakAmplitude, dst.amplitude[point]);
-                    dst.ratio[point] = std::clamp(dst.ratio[point] * inv, 0.50f, 2.00f);
+                    dst.ratio[point] = std::clamp(dst.ratio[point] * inv, 0.25f, 4.00f);
                     dst.stereo[point] = std::clamp(dst.stereo[point] * inv, -0.85f, 0.85f);
                 }
             } else {
@@ -337,7 +337,7 @@ struct PianoModel {
 
         out.attack = std::clamp(out.attack, 0.003f, 0.18f);
         out.decayT20 = std::clamp(out.decayT20, 0.15f, 18.f);
-        out.inharmonicity = std::clamp(out.inharmonicity, 1e-7f, 0.03f);
+        out.inharmonicity = std::clamp(out.inharmonicity, 1e-7f, 0.25f);
         return out;
     }
 
