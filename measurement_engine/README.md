@@ -13,8 +13,8 @@ contain measured synthesis parameters only (no PCM audio).
 - Supports 22.05–192 kHz mono/stereo input; 44.1 or 48 kHz dry recordings are recommended. Analysis uses the source sample rate.
 - For useful keyboard coverage, provide multiple keys and up to four velocity
   layers per key.
-- Filenames may use the Meta Piano convention
-  `INSPiano_Vel01_C3_01.wav`, or `C3_v1.wav`, `C3_vel80.wav`,
+- Filenames may use the Meta Piano convention (with WAV, AIFF or AIF
+  extensions), for example `INSPiano_Vel01_C3_01.wav`, or `C3_v1.wav`, `C3_vel80.wav`,
   `C3_layer3.wav`, or `MIDI60_vel80.wav`.
 - For any other filename scheme, provide a CSV with columns `file,midi,layer`.
   MIDI must be 21–108; layer is 1–4 (or nominal velocity 1–127).
