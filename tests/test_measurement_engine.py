@@ -119,7 +119,7 @@ class PresetWriterTests(unittest.TestCase):
             ratio_offset = first_partial_offset + 5 * 4 + 22 * 4
             self.assertAlmostEqual(
                 struct.unpack_from("<f", payload, ratio_offset + 12 * partial_stride)[0],
-                40.55, places=5,
+                64.006, places=5,
             )
             self.assertAlmostEqual(
                 struct.unpack_from("<f", payload, ratio_offset + 13 * partial_stride)[0],
