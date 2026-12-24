@@ -42,9 +42,10 @@ py -3 -m pip install -r .\\requirements-measurement.txt
 The **Measurement** menu creates a separate `.fmpreset` file containing
 measured synthesis parameters only, not the source PCM recordings. The
 **Presets** menu loads that file or restores the built-in factory piano.
-Sparse presets use factory note profiles for unmeasured key/layer pairs. The
-preset file browser is currently part of the standalone UI; the VST3 target
-does not yet have a custom editor/preset browser.
+Sparse presets use factory note profiles for unmeasured key/layer pairs.
+Both the Standalone and embedded VST3 editors provide Presets and Measurement
+menus. VST3 MIDI and audio routing remain host-controlled, and measured banks
+are isolated per plug-in instance.
 
 Kontakt's `.nki`, `.nkm`, `.nkb`, `.nkx`, and `.ncw` containers are not
 parsed directly. For libraries that permit export, use Kontakt's **Collect
