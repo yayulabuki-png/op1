@@ -22,6 +22,14 @@
 #include <iterator>
 #include <mutex>
 #include <vector>
+#include <string>
+#include <cstring>
+#include <windows.h>
+#include <windowsx.h>
+#include <commctrl.h>
+#include <commdlg.h>
+#include <shlobj.h>
+#include <objbase.h>
 
 namespace Steinberg {
 namespace Vst {
@@ -675,6 +683,8 @@ private:
     std::atomic<uint32_t> uiReadIndex {0};
     std::atomic<bool> uiQueueOverflow {false};
 };
+
+#include "windows_editor.inc"
 
 } // namespace
 } // namespace Vst
