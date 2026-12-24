@@ -253,25 +253,36 @@ public:
             const auto effectsStart = profilingEnabled
                 ? std::chrono::steady_clock::now()
                 : std::chrono::steady_clock::time_point{};
+            // MIDI and pedal commands are consumed once at this callback
+            // boundary. The voice/pedal state is therefore stable throughout
+            // the following effect chunks: calculate damper targets only once.
+            std::array<float, Sympathetic::kStrings> damperLift {};
+            float globalLift = 0.f;
+            for (float pedal : sustain)
+                globalLift = std::max(globalLift, pedal);
+            damperLift.fill(globalLift);
+            for (const auto& voice : voices) {
+                if (!voice.active || voice.note < Sympathetic::kLowest ||
+                    voice.note >= Sympathetic::kLowest + Sympathetic::kStrings)
+                    continue;
+                float& lift = damperLift[static_cast<size_t>(
+                    voice.note - Sympathetic::kLowest)];
+                if (voice.held)
+                    lift = 1.f;
+                else if (voice.sustained)
+                    lift = std::max(lift, voice.sustainPedalAmount());
+            }
+            strings.update([&damperLift](int note) {
+                const int index = note - Sympathetic::kLowest;
+                return index >= 0 && index < Sympathetic::kStrings
+                    ? damperLift[static_cast<size_t>(index)] : 0.f;
+            });
+
             // Stateful sympathetic/reverb processing remains serialized and
             // is advanced in the original 32-frame DSP-sized segments.
             int effectOffset = 0;
             while (effectOffset < count) {
                 const int effectFrames = std::min(kChunk, count - effectOffset);
-                strings.update([this](int note) {
-                    float lift = 0.f;
-                    for (float pedal : sustain)
-                        lift = std::max(lift, pedal);
-                    for (const auto& voice : voices) {
-                        if (!voice.active || voice.note != note)
-                            continue;
-                        if (voice.held)
-                            return 1.f;
-                        if (voice.sustained)
-                            lift = std::max(lift, voice.sustainPedalAmount());
-                    }
-                    return lift;
-                });
                 strings.process(tone.resonance * 3.6f,
                                 left + effectOffset, right + effectOffset,
                                 effectFrames);

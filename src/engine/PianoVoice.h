@@ -450,10 +450,10 @@ public:
             l = additiveMid + additiveSide;
             r = additiveMid - additiveSide;
 
-                        if (dying)
+            // The kill ramp is already included in partial, noise, and body
+            // envelopes above. Applying it again here would square the fade.
+            if (dying)
                 fade = std::max(0.f, fade - fadeStep);
-            l *= fade;
-            r *= fade;
             left[k] += l;
             right[k] += r;
             peak = std::max(peak, std::fabs(l) + std::fabs(r));

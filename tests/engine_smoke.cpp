@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <memory>
 
 namespace {
 int failures = 0;
@@ -589,6 +590,32 @@ int main() {
     check(peak > 1e-6f, "a played note produces audible output");
     voice.release();
     check(!voice.held, "release clears the held state");
+
+    // All Sound Off must apply its 6 ms ramp exactly once to every
+    // synthesized component. Identically seeded voices provide a sample-
+    // accurate reference for the expected linear gain.
+    auto normalFadeVoice = std::make_unique<PianoVoice>();
+    auto killedFadeVoice = std::make_unique<PianoVoice>();
+    normalFadeVoice->prepare(48000.0);
+    killedFadeVoice->prepare(48000.0);
+    normalFadeVoice->start(0, 60, 96, tone, 81);
+    killedFadeVoice->start(0, 60, 96, tone, 81);
+    killedFadeVoice->kill();
+    float normalFadeL[kChunk] = {}, normalFadeR[kChunk] = {};
+    float killedFadeL[kChunk] = {}, killedFadeR[kChunk] = {};
+    normalFadeVoice->render(normalFadeL, normalFadeR, kChunk);
+    killedFadeVoice->render(killedFadeL, killedFadeR, kChunk);
+    const float killFadeStep = 1.f / (0.006f * 48000.f);
+    bool singleKillRamp = true;
+    for (int i = 0; i < kChunk; ++i) {
+        const float expectedGain = 1.f - killFadeStep * i;
+        singleKillRamp = singleKillRamp &&
+            std::fabs(killedFadeL[i] - normalFadeL[i] * expectedGain) < 1e-6f &&
+            std::fabs(killedFadeR[i] - normalFadeR[i] * expectedGain) < 1e-6f;
+    }
+    check(singleKillRamp,
+          "All Sound Off applies its linear fade exactly once to the full synthesized voice");
+
 
     voice.start(0, 67, 80, tone, 2);
     voice.setSustain(true);
