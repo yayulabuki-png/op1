@@ -71,6 +71,31 @@ Measured preset data is stored in each VST3 instance and embedded in the
 component state saved by the DAW. Separate plugin instances can therefore use
 different measured tones without changing one another or the factory piano.
 
+## Precision improvements
+
+The synthesis engine keeps the existing AVX2/SSE2 float kernels for real-time
+throughput, but each oscillator now has an independent double-precision phase
+and angular-increment tracker. The rendered float oscillator state is rebased
+from that reference every 256 samples, limiting long-note phase drift and
+unit-circle amplitude drift without performing trigonometric corrections on
+every audio block. Pitch glides and the existing measured frequency/stereo
+refresh schedule are retained.
+
+The offline measurement engine now refines the FFT-derived fundamental pitch
+with a bounded Newton search over the windowed time-domain Fourier magnitude.
+The search uses analytic first/second frequency derivatives and a monotonic
+line search, and it runs once per note recording rather than for every partial
+and time point. The .fmpreset layout remains version 1 and stores the same
+float32 synthesis parameters for compatibility.
+
+Precision regression targets are explicit: synthetic inharmonic piano tones
+from bass through treble must show at least a 2x reduction in fundamental
+frequency error relative to the previous FFT/parabolic estimate; the synthesis
+test compares the corrected phase-drift bound with a five-second uncorrected
+float recurrence and requires at least a 2x improvement. These are controlled
+numerical regression targets, not a claim that every source recording or
+playback environment has universally halved perceptual error.
+
 ## Windows build
 
 Requirements: Visual Studio 2022 C++ workload, CMake 3.25+, Git, and Python 3.8+ with NumPy and SoundFile (`python -m pip install numpy soundfile`). The first configure downloads the pinned Meta Piano v1.0.1 24-bit / 48 kHz WAV release and generates a compact measured parameter bank; keep network access available for that first configure.
