@@ -39,6 +39,8 @@ class MeasurementAnalysisTests(unittest.TestCase):
 class MeasurementMappingTests(unittest.TestCase):
     def test_meta_style_filename_mapping(self):
         self.assertEqual(infer_mapping(Path("INSPiano_Vel03_C4_01.wav")), (60, 3))
+        self.assertEqual(infer_mapping(Path("INSPiano_Vel03_C4_01.aiff")), (60, 3))
+        self.assertEqual(infer_mapping(Path("INSPiano_Vel03_C4_01.aif")), (60, 3))
 
     def test_note_velocity_filename_mapping(self):
         self.assertEqual(infer_mapping(Path("C3_vel80.wav")), (48, 3))
