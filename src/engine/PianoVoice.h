@@ -43,6 +43,7 @@ public:
         envelopeCurveSegment = partialCurveSegment = 0;
         count = used = blocks = 0;
         samplesSinceOscillatorRefresh = 0;
+        oscillatorRefreshPeriodSamples = kOscillatorRefreshPeriodSamples;
 #if defined(FMVST_ENABLE_TEST_HOOKS)
         oscillatorFrequencyUpdateCount = 0;
 #endif
@@ -69,6 +70,13 @@ public:
 
     int oscillatorFrequencyUpdateCountForTesting() const {
         return oscillatorFrequencyUpdateCount;
+    }
+
+    void setOscillatorRefreshPeriodForTesting(int samples) {
+        oscillatorRefreshPeriodSamples =
+            std::clamp(samples, kChunk, kChunk * 8);
+        samplesSinceOscillatorRefresh = 0;
+        oscillatorFrequenciesFrozen = false;
     }
 
     void setOscillatorBankTimeForTesting(float seconds) {
@@ -314,7 +322,7 @@ public:
         if (!held && !sustained && !damping && note < 90)
             beginDamper();
 
-        if (samplesSinceOscillatorRefresh >= kOscillatorRefreshPeriodSamples) {
+        if (samplesSinceOscillatorRefresh >= oscillatorRefreshPeriodSamples) {
             const int elapsedSamples = samplesSinceOscillatorRefresh;
             samplesSinceOscillatorRefresh = 0;
             updateGlide(elapsedSamples);
@@ -490,6 +498,7 @@ private:
     long t = 0;
     int count = 0, used = 0, blocks = 0;
     int samplesSinceOscillatorRefresh = 0;
+    int oscillatorRefreshPeriodSamples = kOscillatorRefreshPeriodSamples;
 #if defined(FMVST_ENABLE_TEST_HOOKS)
     int oscillatorFrequencyUpdateCount = 0;
 #endif

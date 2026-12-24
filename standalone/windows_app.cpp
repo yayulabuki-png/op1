@@ -223,6 +223,11 @@ public:
         parallelRenderingEnabled = enabled;
     }
 
+    void setRenderWorkerCountForTesting(int workers) noexcept {
+        renderWorkerCountOverrideForTesting =
+            std::clamp(workers, 1, kMaxRenderWorkers);
+    }
+
     void setProfilingEnabledForTesting(bool enabled) noexcept {
         profilingEnabled = enabled;
     }
@@ -320,9 +325,11 @@ private:
             return;
 
         const unsigned int detected = std::thread::hardware_concurrency();
+        const int requestedWorkers = renderWorkerCountOverrideForTesting > 0
+            ? renderWorkerCountOverrideForTesting
+            : static_cast<int>(detected == 0 ? 1u : detected);
         const int targetWorkers = std::clamp(
-            static_cast<int>(detected == 0 ? 1u : detected),
-            1, kMaxRenderWorkers);
+            requestedWorkers, 1, kMaxRenderWorkers);
         if (targetWorkers <= 1)
             return;
 
@@ -694,6 +701,7 @@ private:
     std::atomic<uint64_t> lastDispatchNanoseconds {0};
     std::atomic<uint64_t> lastEffectsNanoseconds {0};
     int renderWorkerCount = 1;
+    int renderWorkerCountOverrideForTesting = 0;
     bool parallelRenderingEnabled = true;
     bool profilingEnabled = false;
     std::array<float, 16> sustain {};
@@ -3231,6 +3239,34 @@ public:
                     "32-voice sparse schedule: lanes=%d, jobs=%d, max_pcm_delta=%d\\n",
                     sparseParallel->renderWorkerCountForTesting(),
                     sparseJobs, sparseMaximumDelta);
+            }
+
+            // Force the full production pool size on smaller CI VMs to exercise
+            // all lane slots, event handles, and diagnostics array boundaries.
+            {
+                CommandQueue fullPoolQueue;
+                auto fullPoolRenderer =
+                    std::make_unique<PianoRenderer>(fullPoolQueue);
+                fullPoolRenderer->setRenderWorkerCountForTesting(16);
+                fullPoolRenderer->prepare(kDefaultWasapiRate);
+                for (int voice = 0; voice < kVoiceCount; ++voice) {
+                    fullPoolQueue.push({
+                        kNoteOn, voice / 88, 21 + (voice % 88), 92, 0.0f});
+                }
+                std::array<short, kDefaultWasapiFrames * 2> fullPoolPcm {};
+                fullPoolRenderer->renderPcm16(
+                    fullPoolPcm.data(), kDefaultWasapiFrames);
+                int fullPoolJobs = 0;
+                for (int lane = 0;
+                     lane < fullPoolRenderer->renderWorkerCountForTesting(); ++lane)
+                    fullPoolJobs += fullPoolRenderer->laneVoiceJobsForTesting(lane);
+                if (fullPoolRenderer->renderWorkerCountForTesting() != 16 ||
+                    fullPoolRenderer->activeVoiceCountForTesting() != kVoiceCount ||
+                    fullPoolJobs != kVoiceCount)
+                    return false;
+                std::printf(
+                    "16-lane worker pool stress: lanes=%d, voice_jobs=%d\\n",
+                    fullPoolRenderer->renderWorkerCountForTesting(), fullPoolJobs);
             }
 
             // Sustained 128-note benchmark: collect per-callback latency over

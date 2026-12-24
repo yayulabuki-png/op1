@@ -455,6 +455,40 @@ int main() {
               initialFrequencyUpdates + 1,
           "oscillator coefficients refresh after 64 audio samples");
 
+    // Compare the optimized 64-sample refresh against a 32-sample reference
+    // at the target 96 kHz rate to bound the audible trajectory difference.
+    PianoVoice refresh64Voice, refresh32Reference;
+    refresh64Voice.prepare(96000.0);
+    refresh32Reference.prepare(96000.0);
+    refresh64Voice.start(0, 60, 112, tone, 313);
+    refresh32Reference.start(0, 60, 112, tone, 313);
+    refresh32Reference.setOscillatorRefreshPeriodForTesting(32);
+    double refreshDifferenceEnergy = 0.0;
+    double refreshReferenceEnergy = 0.0;
+    bool refreshOutputsFinite = true;
+    constexpr int kRefreshComparisonBlocks = 256;
+    for (int block = 0; block < kRefreshComparisonBlocks; ++block) {
+        float optimizedL[kChunk] = {}, optimizedR[kChunk] = {};
+        float referenceL[kChunk] = {}, referenceR[kChunk] = {};
+        refresh64Voice.render(optimizedL, optimizedR, kChunk);
+        refresh32Reference.render(referenceL, referenceR, kChunk);
+        refreshOutputsFinite = refreshOutputsFinite &&
+            finiteBuffer(optimizedL, kChunk) && finiteBuffer(optimizedR, kChunk) &&
+            finiteBuffer(referenceL, kChunk) && finiteBuffer(referenceR, kChunk);
+        for (int frame = 0; frame < kChunk; ++frame) {
+            const double deltaL = optimizedL[frame] - referenceL[frame];
+            const double deltaR = optimizedR[frame] - referenceR[frame];
+            refreshDifferenceEnergy += deltaL * deltaL + deltaR * deltaR;
+            refreshReferenceEnergy +=
+                double(referenceL[frame]) * referenceL[frame] +
+                double(referenceR[frame]) * referenceR[frame];
+        }
+    }
+    const double refreshRelativeError = std::sqrt(
+        refreshDifferenceEnergy / std::max(1e-18, refreshReferenceEnergy));
+    check(refreshOutputsFinite && refreshRelativeError < 0.025,
+          "64-sample oscillator refresh stays within 2.5% relative RMS of 32-sample reference");
+
     float peak = 0;
     for (int block = 0; block < 24; ++block) {
         float left[kChunk] = {}, right[kChunk] = {};
