@@ -432,7 +432,7 @@ private:
                         setError(error, "A partial frequency curve is truncated or invalid.");
                         return false;
                     }
-                    value = std::clamp(value, 0.25f, 4.00f);
+                    value = std::clamp(value, 0.25f, 32.00f);
                 }
                 for (float& value : partial.stereo) {
                     if (!readFloat(input, value)) {

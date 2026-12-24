@@ -29,7 +29,7 @@ public:
             const auto measuredNote = PianoModel::sympatheticParameters(note);
             const double cents = measuredNote.cents;
             const double b = std::clamp(
-                double(measuredNote.inharmonicity), 1e-7, 0.03);
+                double(measuredNote.inharmonicity), 1e-7, 0.25);
             const double base = 440.0 * std::pow(
                 2.0, (note - 69) / 12.0 + cents / 1200.0);
             // Keep the measured fundamental tuning and add a small stiffness

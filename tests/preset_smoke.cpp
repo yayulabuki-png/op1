@@ -93,9 +93,10 @@ bool writePreset(const std::filesystem::path& path, float cents,
     writeU32(output, layer);
     auto custom = fmvst::pianodata::kNotes[midi - 21][layer];
     custom.cents = cents;
+    custom.inharmonicity = 0.06f;
     // Prove that high-inharmonicity partial ratios survive binary loading;
     // the previous 0.90..1.10 clamp silently discarded this information.
-    custom.partial[12].ratio[10] = 2.75f;
+    custom.partial[12].ratio[10] = 6.55f;
     custom.partial[13].ratio[10] = 0.40f;
     if (aliasSweep) {
         custom.inharmonicity = 0.06f;
@@ -132,12 +133,16 @@ bool hasCents(float expected) {
     const float noteCents = fmvst::PianoModel::lookup(60, 80).cents;
     const float sympatheticCents =
         fmvst::PianoModel::sympatheticParameters(60).cents;
-    return near(noteCents, expected) && near(sympatheticCents, expected);
+    const float noteB = fmvst::PianoModel::lookup(60, 80).inharmonicity;
+    const float sympatheticB =
+        fmvst::PianoModel::sympatheticParameters(60).inharmonicity;
+    return near(noteCents, expected) && near(sympatheticCents, expected) &&
+           near(noteB, 0.06f) && near(sympatheticB, 0.06f);
 }
 
 bool hasExtendedRatios() {
     const auto measured = fmvst::PianoModel::lookup(60, 80);
-    return near(measured.partial[12].ratio[10], 2.75f) &&
+    return near(measured.partial[12].ratio[10], 6.55f) &&
            near(measured.partial[13].ratio[10], 0.40f);
 }
 

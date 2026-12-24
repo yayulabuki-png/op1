@@ -427,13 +427,15 @@ def analyze_wav(name: str, payload: bytes, strict_format: bool = True):
     # two harmonic indices. This estimate then predicts high-order search
     # centres instead of assuming every partial is at h * f0.
     b_values = []
-    # Use only partials 2 and 3 for this initial fit. Their bounded search
-    # intervals do not overlap neighboring harmonic slots; extending the
-    # bootstrap to high orders would let a very stretched low-order partial
-    # be counted again as a neighboring higher harmonic.
+    # The second partial provides the wide-range estimate (B <= 0.25).
+    # The third partial is only used for small B, with a narrow interval that
+    # cannot capture the second partial when it is strongly stretched.
     for h in range(2, min(3, PARTIAL_COUNT) + 1):
         target = h * f0
-        bootstrap_tolerance = max(4.0, min(target * 0.24, f0 * 0.48))
+        if h == 2:
+            bootstrap_tolerance = max(4.0, min(target * 0.40, f0 * 0.72))
+        else:
+            bootstrap_tolerance = max(4.0, min(target * 0.08, f0 * 0.24))
         picked = peak_in_band(freqs, amp, target, bootstrap_tolerance)
         if picked is None or picked[1] < sample_rms * 0.00015:
             continue
@@ -979,7 +981,7 @@ def create_header(measurements, output: Path, archive_name: str):
                     )
                 else:
                     amps = [min(4.0, max(0.0, v)) for v in partial["amplitude"]]
-                    ratios = [float(np.clip(v, 0.25, 4.0)) for v in partial["ratio"]]
+                    ratios = [float(np.clip(v, 0.25, 32.0)) for v in partial["ratio"]]
                     stereos = partial["stereo"]
                     has_amplitude = partial_curve_has_energy(amps)
                     lines.append(

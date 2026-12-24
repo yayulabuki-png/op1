@@ -118,43 +118,42 @@ class StrongInharmonicSampleTests(unittest.TestCase):
         sample_rate = 96000
         duration = 2.0
         time = np.arange(int(sample_rate * duration), dtype=np.float64) / sample_rate
-        midi_note = 57
         fundamental = 220.0
-        stiffness = 0.06
-        signal = np.zeros_like(time)
-        for harmonic in range(1, 19):
-            frequency = fundamental * harmonic * np.sqrt(
-                1.0 + stiffness * (harmonic * harmonic - 1)
+        for stiffness in (0.06, 0.25):
+            signal = np.zeros_like(time)
+            for harmonic in range(1, 19):
+                frequency = fundamental * harmonic * np.sqrt(
+                    1.0 + stiffness * (harmonic * harmonic - 1)
+                )
+                amplitude = 0.75 / (harmonic ** 1.15)
+                decay_seconds = 1.4 / (1.0 + 0.035 * harmonic)
+                signal += amplitude * np.sin(
+                    2.0 * np.pi * frequency * time + 0.17 * harmonic
+                ) * np.exp(-time / decay_seconds)
+            stereo = np.column_stack((signal, signal * 0.83))
+            stream = io.BytesIO()
+            sf.write(
+                stream, stereo, sample_rate,
+                format="WAV", subtype="DOUBLE",
             )
-            amplitude = 0.75 / (harmonic ** 1.15)
-            decay_seconds = 1.4 / (1.0 + 0.035 * harmonic)
-            signal += amplitude * np.sin(
-                2.0 * np.pi * frequency * time + 0.17 * harmonic
-            ) * np.exp(-time / decay_seconds)
-        stereo = np.column_stack((signal, signal * 0.83))
-        stream = io.BytesIO()
-        sf.write(
-            stream, stereo, sample_rate,
-            format="WAV", subtype="DOUBLE",
-        )
-        measured = MEASUREMENT.analyze_wav(
-            "INSPiano_Vel03_A3_01.wav",
-            stream.getvalue(),
-            strict_format=False,
-        )
-        self.assertAlmostEqual(
-            measured["inharmonicity"], stiffness, delta=0.00025
-        )
-        # The thirteenth partial is far beyond the old +/-2.5% harmonic
-        # search window. It must be found at its measured stiff-string ratio.
-        partial = measured["partials"][12]
-        self.assertIsNotNone(partial)
-        expected_ratio = np.sqrt(
-            1.0 + stiffness * (13 * 13 - 1)
-        )
-        self.assertAlmostEqual(
-            partial["stable_ratio"], expected_ratio, delta=0.001
-        )
+            measured = MEASUREMENT.analyze_wav(
+                "INSPiano_Vel03_A3_01.wav",
+                stream.getvalue(),
+                strict_format=False,
+            )
+            self.assertAlmostEqual(
+                measured["inharmonicity"], stiffness, delta=0.00035
+            )
+            # The thirteenth partial moves far from the harmonic centre;
+            # preserve its measured ratio all the way to the supported B cap.
+            partial = measured["partials"][12]
+            self.assertIsNotNone(partial)
+            expected_ratio = np.sqrt(
+                1.0 + stiffness * (13 * 13 - 1)
+            )
+            self.assertAlmostEqual(
+                partial["stable_ratio"], expected_ratio, delta=0.0015
+            )
 
 
 class ExpandedSamplePrecisionTests(unittest.TestCase):

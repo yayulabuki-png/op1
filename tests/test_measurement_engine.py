@@ -91,7 +91,7 @@ class PresetWriterTests(unittest.TestCase):
             }
 
         item["inharmonicity"] = 0.06
-        item["partials"][12] = partial_fixture(2.75)
+        item["partials"][12] = partial_fixture(6.55)
         item["partials"][13] = partial_fixture(0.40)
         body_metadata = {
             "body_mode_hz": [50.0 + 80.0 * i for i in range(24)],
@@ -119,7 +119,7 @@ class PresetWriterTests(unittest.TestCase):
             ratio_offset = first_partial_offset + 5 * 4 + 22 * 4
             self.assertAlmostEqual(
                 struct.unpack_from("<f", payload, ratio_offset + 12 * partial_stride)[0],
-                2.75, places=6,
+                6.55, places=6,
             )
             self.assertAlmostEqual(
                 struct.unpack_from("<f", payload, ratio_offset + 13 * partial_stride)[0],
@@ -136,7 +136,7 @@ class PresetWriterTests(unittest.TestCase):
             self.assertEqual(quality["profiles"][0]["analysis_channel"], "unknown")
             self.assertEqual(quality["clipped_profile_count"], 0)
             self.assertAlmostEqual(quality["profiles"][0]["partial_frequency_ratio_max"],
-                                   2.75, places=6)
+                                   6.55, places=6)
             self.assertAlmostEqual(quality["profiles"][0]["partial_frequency_ratio_min"],
                                    0.40, places=6)
             self.assertEqual(

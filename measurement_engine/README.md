@@ -106,7 +106,7 @@ pass. The analyzer estimates the stiff-string coefficient from low-order
 partials and uses that estimate to position higher-order partial searches;
 each detected partial is still independently refined with the time-domain
 DFT. The current parameter bank preserves measured partial-frequency ratios
-from 0.25x to 4.0x of the corresponding harmonic slot and stiff-string
+from 0.25x to 32.0x of the corresponding harmonic slot and stiff-string
 coefficients up to 0.25. Frequencies above the synthesis engine's audible
 partial limit are not rendered. This is designed to retain strongly stretched
 string and some struck-bar resonances; arbitrary non-harmonic spectra still

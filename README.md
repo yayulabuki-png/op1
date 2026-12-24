@@ -99,7 +99,7 @@ spectral centroid/flatness, FFT-bin spacing, refinement offsets, partial
 coverage, and per-partial decay-fit coverage.
 The analyzer estimates low-order stiff-string inharmonicity to locate stretched
 high-order partials and preserves each measured partial-frequency ratio from
-0.25x to 4.0x through the generated data and preset paths. The runtime oscillator
+0.25x to 32.0x through the generated data and preset paths. The runtime oscillator
 still omits partials above its audible frequency limit. The same-version binary
 parameter layout remains version 1; older plugin builds may clamp these expanded
 values, so use the matching current build for strongly inharmonic presets.
