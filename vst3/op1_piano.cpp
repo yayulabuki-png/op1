@@ -6,6 +6,7 @@
 #include "pluginterfaces/vst/ivstparameterchanges.h"
 #include "pluginterfaces/vst/ivsteditcontroller.h"
 #include "pluginterfaces/vst/ivstmidicontrollers.h"
+#include "pluginterfaces/gui/iplugview.h"
 #include "base/source/fstreamer.h"
 #include "pluginterfaces/base/ustring.h"
 
@@ -16,6 +17,11 @@
 #include <array>
 #include <cmath>
 #include <cstdint>
+#include <filesystem>
+#include <fstream>
+#include <iterator>
+#include <mutex>
+#include <vector>
 
 namespace Steinberg {
 namespace Vst {
@@ -34,7 +40,8 @@ enum ParameterId : ParamID {
 };
 
 constexpr int kVoiceCount = 128;
-constexpr int32 kStateMagic = 0x4F503150; // "OP1P"
+constexpr int32 kStateMagicV1 = 0x4F503150; // "OP1P"
+constexpr int32 kStateMagic = 0x4F503250;   // "OP2P", includes measured preset data
 
 struct ParameterCursor {
     IParamValueQueue* queue = nullptr;
@@ -53,6 +60,8 @@ public:
     static FUnknown* createInstance(void*) {
         return static_cast<IAudioProcessor*>(new FmvstPiano());
     }
+
+    IPlugView* PLUGIN_API createView(FIDString name) SMTG_OVERRIDE;
 
     tresult PLUGIN_API initialize(FUnknown* context) SMTG_OVERRIDE {
         const auto result = SingleComponentEffect::initialize(context);
@@ -78,13 +87,18 @@ public:
         parameters.addParameter(USTRING("Soft Pedal"), nullptr,
                                 kStepCountToggle, 0.0, flags, kSoftPedalId);
 
-        resetEngine();
+        {
+            PianoModel::PresetScope presetScope(presetStore);
+            resetEngine();
+        }
         return kResultOk;
     }
 
     tresult PLUGIN_API setActive(TBool state) SMTG_OVERRIDE {
-        if (state)
+        if (state) {
+            PianoModel::PresetScope presetScope(presetStore);
             resetEngine();
+        }
         return kResultOk;
     }
 
@@ -98,6 +112,7 @@ public:
             return kResultFalse;
 
         sampleRate = setup.sampleRate;
+        PianoModel::PresetScope presetScope(presetStore);
         resetEngine();
         return kResultOk;
     }
@@ -137,6 +152,15 @@ public:
     }
 
     tresult PLUGIN_API process(ProcessData& data) SMTG_OVERRIDE {
+        PianoModel::PresetScope presetScope(presetStore);
+        const uint64_t currentPresetGeneration = PianoModel::presetGeneration();
+        if (currentPresetGeneration != preparedPresetGeneration) {
+            // Preset changes are prepared once at a block boundary. No file I/O,
+            // heap allocation, or preset mutex is performed on the audio thread.
+            strings.prepare(sampleRate, 1.7);
+            preparedPresetGeneration = currentPresetGeneration;
+        }
+        consumeUiNoteEvents();
         if (data.numSamples <= 0 || data.numOutputs <= 0 || data.outputs == nullptr)
             return kResultOk;
         if (data.symbolicSampleSize != kSample32)
@@ -238,11 +262,34 @@ public:
         IBStreamer streamer(state, kLittleEndian);
         int32 magic = 0;
         float values[7] {};
-        if (!streamer.readInt32(magic) || magic != kStateMagic)
+        if (!streamer.readInt32(magic) ||
+            (magic != kStateMagicV1 && magic != kStateMagic))
             return kResultFalse;
         for (float& value : values) {
             if (!streamer.readFloat(value) || !std::isfinite(value))
                 return kResultFalse;
+        }
+
+        std::vector<char> presetBytes;
+        if (magic == kStateMagic) {
+            int32 presetSize = 0;
+            if (!streamer.readInt32(presetSize) || presetSize < 0 ||
+                presetSize > 32 * 1024 * 1024)
+                return kResultFalse;
+            presetBytes.resize(static_cast<size_t>(presetSize));
+            if (presetSize > 0 &&
+                !streamer.readRaw(presetBytes.data(), presetSize))
+                return kResultFalse;
+        }
+
+        PianoModel::PresetScope presetScope(presetStore);
+        std::string presetError;
+        if (magic == kStateMagic && !presetBytes.empty()) {
+            if (!PianoModel::loadPresetFromBytes(
+                    presetBytes.data(), presetBytes.size(), &presetError))
+                return kResultFalse;
+        } else {
+            PianoModel::resetPreset();
         }
 
         const ParamValue brightness = std::clamp<double>(values[0], 0.0, 1.0);
@@ -268,6 +315,11 @@ public:
         applyParameter(kOutputId, output);
         applyParameter(kSustainId, sustainValue);
         applyParameter(kSoftPedalId, softValue);
+        {
+            std::lock_guard<std::mutex> guard(presetStateMutex);
+            activePresetBytes = std::move(presetBytes);
+        }
+        resetEngine();
         return kResultOk;
     }
 
@@ -284,7 +336,59 @@ public:
         streamer.writeFloat(outputGain);
         streamer.writeFloat(globalSustain);
         streamer.writeFloat(globalSoftPedal ? 1.0f : 0.0f);
+        std::vector<char> presetBytes;
+        {
+            std::lock_guard<std::mutex> guard(presetStateMutex);
+            presetBytes = activePresetBytes;
+        }
+        if (presetBytes.size() > 32u * 1024u * 1024u)
+            return kResultFalse;
+        streamer.writeInt32(static_cast<int32>(presetBytes.size()));
+        if (!presetBytes.empty() &&
+            !streamer.writeRaw(presetBytes.data(), static_cast<int32>(presetBytes.size())))
+            return kResultFalse;
         return kResultOk;
+    }
+
+    // Preset management is called by the embedded editor on the UI thread.
+    // Preset bytes are also embedded in the VST3 component state so DAW projects
+    // remain portable when the original .fmpreset file is moved or renamed.
+    bool loadMeasuredPresetFromFile(const std::filesystem::path& path,
+                                    std::string* error = nullptr) {
+        std::ifstream input(path, std::ios::binary);
+        if (!input) {
+            if (error) *error = "Could not open the selected measured preset.";
+            return false;
+        }
+        std::vector<char> bytes((std::istreambuf_iterator<char>(input)),
+                                std::istreambuf_iterator<char>());
+        if (bytes.empty() || bytes.size() > 32u * 1024u * 1024u) {
+            if (error) *error = "The measured preset file is empty or exceeds 32 MiB.";
+            return false;
+        }
+        PianoModel::PresetScope presetScope(presetStore);
+        if (!PianoModel::loadPresetFromBytes(bytes.data(), bytes.size(), error))
+            return false;
+        {
+            std::lock_guard<std::mutex> guard(presetStateMutex);
+            activePresetBytes = std::move(bytes);
+        }
+        return true;
+    }
+
+    void restoreFactoryMeasuredPreset() {
+        PianoModel::PresetScope presetScope(presetStore);
+        PianoModel::resetPreset();
+        std::lock_guard<std::mutex> guard(presetStateMutex);
+        activePresetBytes.clear();
+    }
+
+    bool postUiNoteOn(int note, int velocity) noexcept {
+        return postUiNoteEvent(1, note, velocity);
+    }
+
+    bool postUiNoteOff(int note) noexcept {
+        return postUiNoteEvent(0, note, 0);
     }
 
     OBJ_METHODS(FmvstPiano, SingleComponentEffect)
@@ -295,6 +399,76 @@ public:
     REFCOUNT_METHODS(SingleComponentEffect)
 
 private:
+    struct UiNoteEvent {
+        uint8_t type = 0; // 1 = note-on, 0 = note-off
+        uint8_t note = 0;
+        uint8_t velocity = 0;
+    };
+
+    bool postUiNoteEvent(uint8_t type, int note, int velocity) noexcept {
+        if (note < 21 || note > 108)
+            return false;
+        const uint32_t write = uiWriteIndex.load(std::memory_order_relaxed);
+        const uint32_t read = uiReadIndex.load(std::memory_order_acquire);
+        if (write - read >= uiNoteEvents.size()) {
+            uiQueueOverflow.store(true, std::memory_order_release);
+            return false;
+        }
+        uiNoteEvents[write % uiNoteEvents.size()] = {
+            type, static_cast<uint8_t>(note),
+            static_cast<uint8_t>(std::clamp(velocity, 1, 127))
+        };
+        uiWriteIndex.store(write + 1, std::memory_order_release);
+        return true;
+    }
+
+    void consumeUiNoteEvents() {
+        if (uiQueueOverflow.exchange(false, std::memory_order_acq_rel)) {
+            for (auto& voice : voices)
+                if (voice.active)
+                    voice.kill();
+        }
+        uint32_t read = uiReadIndex.load(std::memory_order_relaxed);
+        const uint32_t write = uiWriteIndex.load(std::memory_order_acquire);
+        while (read != write) {
+            const UiNoteEvent event = uiNoteEvents[read % uiNoteEvents.size()];
+            if (event.type == 1)
+                startVoice(0, event.note, event.velocity);
+            else
+                noteOff(0, event.note);
+            ++read;
+        }
+        uiReadIndex.store(read, std::memory_order_release);
+    }
+
+    void startVoice(int channel, int note, int velocity) {
+        PianoVoice* voice = nullptr;
+        for (auto& candidate : voices) {
+            if (!candidate.active) {
+                voice = &candidate;
+                break;
+            }
+        }
+        if (voice == nullptr) {
+            for (auto& candidate : voices) {
+                if (!candidate.held && !candidate.sustained &&
+                    (voice == nullptr || candidate.level < voice->level))
+                    voice = &candidate;
+            }
+        }
+        if (voice == nullptr) {
+            voice = &voices[0];
+            for (auto& candidate : voices) {
+                if (candidate.age < voice->age)
+                    voice = &candidate;
+            }
+        }
+        voice->start(channel, note, std::clamp(velocity, 1, 127),
+                     tone, ++voiceStamp, softPedal[static_cast<size_t>(channel)]);
+        if (sustain[static_cast<size_t>(channel)] > 0.005f)
+            voice->setSustainAmount(sustain[static_cast<size_t>(channel)]);
+    }
+
     static int32 eventOffset(const Event& event, int32 numSamples) {
         return std::clamp<int32>(event.sampleOffset, 0, numSamples);
     }
@@ -364,32 +538,8 @@ private:
                 return;
             }
 
-            PianoVoice* voice = nullptr;
-            for (auto& candidate : voices) {
-                if (!candidate.active) {
-                    voice = &candidate;
-                    break;
-                }
-            }
-            if (voice == nullptr) {
-                for (auto& candidate : voices) {
-                    if (!candidate.held && !candidate.sustained &&
-                        (voice == nullptr || candidate.level < voice->level))
-                        voice = &candidate;
-                }
-            }
-            if (voice == nullptr) {
-                voice = &voices[0];
-                for (auto& candidate : voices) {
-                    if (candidate.age < voice->age)
-                        voice = &candidate;
-                }
-            }
-
-            voice->start(channel, note, std::max(1, static_cast<int>(velocity * 127.0f + 0.5f)),
-                         tone, ++voiceStamp, softPedal[static_cast<size_t>(channel)]);
-            if (sustain[static_cast<size_t>(channel)] > 0.005f)
-                voice->setSustainAmount(sustain[static_cast<size_t>(channel)]);
+            startVoice(channel, note,
+                       std::max(1, static_cast<int>(velocity * 127.0f + 0.5f)));
             return;
         }
 
@@ -447,6 +597,7 @@ private:
         softPedal.fill(globalSoftPedal ? 1.0f : 0.0f);
         voiceStamp = 0;
         strings.prepare(sampleRate, 1.7);
+        preparedPresetGeneration = PianoModel::presetGeneration();
         reverb.prepare(sampleRate, 2.4, 4800.0);
     }
 
@@ -515,6 +666,14 @@ private:
     std::array<float, 16> softPedal {};
     Sympathetic strings;
     Reverb reverb;
+    detail::RuntimePresetStore presetStore;
+    uint64_t preparedPresetGeneration = 0;
+    std::mutex presetStateMutex;
+    std::vector<char> activePresetBytes;
+    std::array<UiNoteEvent, 256> uiNoteEvents {};
+    std::atomic<uint32_t> uiWriteIndex {0};
+    std::atomic<uint32_t> uiReadIndex {0};
+    std::atomic<bool> uiQueueOverflow {false};
 };
 
 } // namespace
