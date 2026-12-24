@@ -37,8 +37,10 @@ Samples/C3-very-hard.wav,48,4
 ~~~
 
 A full 88-key / four-layer map gives the best coverage. Sparse maps are allowed;
-unmeasured key/layer profiles fall back to the factory piano bank. The preset
-sidecar report lists coverage and source SHA-256 hashes.
+unmeasured key/layer profiles retain factory tuning, partial, envelope and noise
+parameters. If a preset defines its own body-mode frequencies, only measured
+profiles excite those modes. The preset sidecar report lists coverage and
+source SHA-256 hashes.
 
 ## Output and compatibility
 
