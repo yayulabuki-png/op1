@@ -199,6 +199,8 @@ def write_preset(measurements, output: Path, preset_name: str,
             "peak_dbfs": float(item.get("peak_dbfs", 0.0)),
             "clipping_fraction": float(item.get("clipping_fraction", 0.0)),
             "dc_offset": float(item.get("dc_offset", 0.0)),
+            "dc_offset_to_rms": abs(float(item.get("dc_offset", 0.0))) /
+                                max(float(item.get("sample_rms", 0.0)), 1e-15),
             "spectral_centroid_hz": float(item.get("spectral_centroid_hz", 0.0)),
             "spectral_flatness": float(item.get("spectral_flatness", 0.0)),
             "mid_side_cancellation_db": float(item.get("mid_side_cancellation_db", 0.0)),
@@ -224,7 +226,7 @@ def write_preset(measurements, output: Path, preset_name: str,
     recommendations = []
     if any(p["clipping_fraction"] > 1e-5 for p in profile_quality):
         recommendations.append("One or more source recordings contain near-full-scale clipping; re-record or lower the input gain before measurement.")
-    if any(p["dc_offset"] > 0.01 for p in profile_quality):
+    if any(p["dc_offset_to_rms"] > 0.01 for p in profile_quality):
         recommendations.append("Review source DC offsets; remove hardware or interface bias before capturing precision measurements.")
     if any(p["mid_side_cancellation_db"] < -12.0 for p in profile_quality):
         recommendations.append("Some stereo sources have strong mid-channel cancellation; inspect microphone polarity and phase alignment.")
