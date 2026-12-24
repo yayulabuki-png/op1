@@ -401,7 +401,7 @@ int main() {
             PianoModel::partialAmplitude(full, 0, 0.40f);
         check(std::fabs(source.cents - full.cents) <= 1e-6f,
               "direct sympathetic pitch equals full velocity-80 lookup");
-        check(std::fabs(std::clamp(source.inharmonicity, 1e-7f, 0.03f) -
+        check(std::fabs(std::clamp(source.inharmonicity, 1e-7f, 0.25f) -
                         full.inharmonicity) <= 1e-6f,
               "direct sympathetic stiffness equals full velocity-80 lookup");
         check(std::fabs(source.decayT20 - full.decayT20) <= 1e-6f,
