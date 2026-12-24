@@ -8,6 +8,7 @@
 #include "pluginterfaces/vst/ivstmidicontrollers.h"
 #include "pluginterfaces/gui/iplugview.h"
 #include "base/source/fstreamer.h"
+#include "base/source/fobject.h"
 #include "pluginterfaces/base/ustring.h"
 
 #include "src/engine/Piano.h"
@@ -1379,8 +1380,10 @@ private:
             keyHeld_[static_cast<size_t>(mouseNote_)] = true;
             processor_->postUiNoteOn(mouseNote_, 92);
         }
-        if (hwnd_ != nullptr)
-            InvalidateRect(hwnd_, &keyboardBounds(), FALSE);
+        if (hwnd_ != nullptr) {
+            RECT bounds = keyboardBounds();
+            InvalidateRect(hwnd_, &bounds, FALSE);
+        }
     }
 
     void releaseKeyboardNotes() {
