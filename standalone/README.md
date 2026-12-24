@@ -81,8 +81,6 @@ CMake downloads the Steinberg ASIO SDK for the build when it is not already inst
 
 The VST3 audio device and buffer are controlled by the host application; these selectors apply only to the standalone app.
 
-For Kontakt-export preparation, sample mapping and format limitations, see [docs/KONTAKT_SAMPLE_MEASUREMENT.md](../docs/KONTAKT_SAMPLE_MEASUREMENT.md).
-
 The standalone currently supports Windows x64. It shares the measured piano voice engine and DSP with the VST3 build.
 ## Interface layout
 
