@@ -264,6 +264,7 @@ public:
 private:
     static constexpr int kMaxRenderWorkers = 8;
     static constexpr int kParallelVoiceThreshold = 24;
+    static constexpr int kParallelFrameThreshold = 128;
 
     struct RenderLane {
         std::array<float, kRenderDispatchFrames> left {};
@@ -406,7 +407,8 @@ private:
 
         int laneCount = 1;
         if (parallelRenderingEnabled && renderWorkerCount > 1 &&
-            activeVoices >= kParallelVoiceThreshold) {
+            activeVoices >= kParallelVoiceThreshold &&
+            frames >= kParallelFrameThreshold) {
             const int usefulLanes = std::max(2, (activeVoices + 15) / 16);
             laneCount = std::min(renderWorkerCount, usefulLanes);
         }
@@ -2977,6 +2979,23 @@ public:
             int maximumPcmDelta = 0;
             double serialMilliseconds = 0.0;
             double parallelMilliseconds = 0.0;
+
+            // Even at maximum polyphony, a small callback stays serial so
+            // worker wake-up and barrier costs cannot dominate tiny buffers.
+            std::array<short, 64 * 2> serialSmallPcm {};
+            std::array<short, 64 * 2> parallelSmallPcm {};
+            serialRenderer.renderPcm16(serialSmallPcm.data(), 64);
+            parallelRenderer.renderPcm16(parallelSmallPcm.data(), 64);
+            for (size_t sample = 0; sample < serialSmallPcm.size(); ++sample) {
+                const int delta = std::abs(
+                    static_cast<int>(serialSmallPcm[sample]) -
+                    static_cast<int>(parallelSmallPcm[sample]));
+                maximumPcmDelta = std::max(maximumPcmDelta, delta);
+            }
+            if (maximumPcmDelta > 4 ||
+                parallelRenderer.parallelBlocksForTesting() != 0)
+                return false;
+
             constexpr int comparisonBlocks = 4;
             for (int block = 0; block < comparisonBlocks; ++block) {
                 const auto serialStart = std::chrono::steady_clock::now();
