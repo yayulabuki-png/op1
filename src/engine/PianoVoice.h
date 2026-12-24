@@ -456,10 +456,10 @@ public:
             }
             phaseCorrectionSamples = 0;
         } else {
-            constexpr double twoPi = 6.283185307179586476925286766559;
             for (int i = 0; i < count; ++i) {
-                oscillatorPhase[i] = std::remainder(
-                    oscillatorPhase[i] + oscillatorOmega[i] * double(n), twoPi);
+                // The voice lifetime is bounded, so an unwrapped double phase
+                // is accurate enough between periodic modulo reductions.
+                oscillatorPhase[i] += oscillatorOmega[i] * double(n);
             }
         }
 
