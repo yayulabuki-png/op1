@@ -15,6 +15,10 @@ import sys
 from pathlib import Path
 from typing import Optional
 
+# Running this file directly from the packaged measurement_engine folder must
+# still resolve sibling project packages such as tools/.
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
 from tools import generate_meta_piano_data as analysis
 from measurement_engine.preset import write_preset
 
@@ -32,7 +36,7 @@ def canonical_filename(midi: int, layer: int) -> str:
 def normalize_layer(value: int) -> int:
     if 1 <= value <= 4:
         return value
-    if value <= 32:
+    if 16 <= value <= 32:
         return 1
     if value <= 64:
         return 2
@@ -103,7 +107,7 @@ def load_mapping(root: Path, mapping_file: Optional[Path]):
             result[key] = (midi, layer)
     return result
 
-def discover_profiles(root: Path, mapping_file: Path | None):
+def discover_profiles(root: Path, mapping_file: Optional[Path]):
     mapping = load_mapping(root, mapping_file)
     profiles = []
     errors = []
@@ -131,7 +135,7 @@ def discover_profiles(root: Path, mapping_file: Path | None):
     return profiles
 
 def measure_folder(input_dir: Path, output: Path, preset_name: str,
-                   mapping_file: Path | None, body_modes_file: Optional[Path]):
+                   mapping_file: Optional[Path], body_modes_file: Optional[Path]):
     root = input_dir.resolve()
     profiles = discover_profiles(root, mapping_file)
     measurements = []
@@ -174,9 +178,6 @@ def main(argv=None) -> int:
     args = parser.parse_args(argv)
     try:
         body_modes = args.body_modes
-        if body_modes is None:
-            bundled_modes = Path(__file__).resolve().parent.parent / "MetaPianoBodyModes.json"
-            body_modes = bundled_modes if bundled_modes.is_file() else None
         report = measure_folder(args.input_dir, args.output, args.name,
                                 args.mapping, body_modes)
         print(json.dumps(report, ensure_ascii=False, indent=2))
