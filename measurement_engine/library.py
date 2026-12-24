@@ -300,7 +300,13 @@ def measure_library_manifest(
     body_metadata = None
     if body_modes_file is not None and body_modes_file.is_file():
         body_metadata = json.loads(body_modes_file.read_text(encoding="utf-8"))
-    report = write_preset(measured_notes, output, preset_name, body_metadata)
+    acoustic_metadata = {
+        "event_takes": event_takes,
+        "microphones": microphone_profiles,
+    }
+    report = write_preset(
+        measured_notes, output, preset_name, body_metadata, acoustic_metadata
+    )
     source_hashes = {r["file"]: r["sha256"] for r in recordings}
     sidecar = {
         "format": "Fmvst parameter-only acoustic library extension",

@@ -201,15 +201,20 @@ public:
             if (bank_ == nullptr)
                 return false;
             const AcousticEventRecord* selected = nullptr;
-            int bestDistance = 1000;
+            int bestMidiRank = 2;
+            int bestVelocityDistance = 1000;
+            const int requestedVelocity = std::clamp(velocity, 1, 127);
             for (const auto& record : bank_->acousticEvents) {
                 if (record.eventId != eventId || record.variant != variant ||
                     (record.midi != 0 && record.midi != static_cast<std::uint32_t>(midi)))
                     continue;
-                const int distance = record.velocity == 0 ? 0 :
-                    std::abs(int(record.velocity) - std::clamp(velocity, 1, 127));
-                if (distance < bestDistance) {
-                    bestDistance = distance;
+                const int midiRank = record.midi == static_cast<std::uint32_t>(midi) ? 0 : 1;
+                const int velocityDistance = record.velocity == 0 ? 128 :
+                    std::abs(int(record.velocity) - requestedVelocity);
+                if (midiRank < bestMidiRank ||
+                    (midiRank == bestMidiRank && velocityDistance < bestVelocityDistance)) {
+                    bestMidiRank = midiRank;
+                    bestVelocityDistance = velocityDistance;
                     selected = &record;
                 }
             }
@@ -223,18 +228,24 @@ public:
             std::uint32_t eventId, int midi, int velocity) const noexcept {
             if (bank_ == nullptr)
                 return 0;
-            int bestDistance = 1000;
+            int bestMidiRank = 2;
+            int bestVelocityDistance = 1000;
             std::uint32_t count = 0;
+            const int requestedVelocity = std::clamp(velocity, 1, 127);
             for (const auto& record : bank_->acousticEvents) {
                 if (record.eventId != eventId ||
                     (record.midi != 0 && record.midi != static_cast<std::uint32_t>(midi)))
                     continue;
-                const int distance = record.velocity == 0 ? 0 :
-                    std::abs(int(record.velocity) - std::clamp(velocity, 1, 127));
-                if (distance < bestDistance) {
-                    bestDistance = distance;
+                const int midiRank = record.midi == static_cast<std::uint32_t>(midi) ? 0 : 1;
+                const int velocityDistance = record.velocity == 0 ? 128 :
+                    std::abs(int(record.velocity) - requestedVelocity);
+                if (midiRank < bestMidiRank ||
+                    (midiRank == bestMidiRank && velocityDistance < bestVelocityDistance)) {
+                    bestMidiRank = midiRank;
+                    bestVelocityDistance = velocityDistance;
                     count = record.variant + 1;
-                } else if (distance == bestDistance) {
+                } else if (midiRank == bestMidiRank &&
+                           velocityDistance == bestVelocityDistance) {
                     count = std::max(count, record.variant + 1);
                 }
             }

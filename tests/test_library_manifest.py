@@ -140,7 +140,7 @@ class LibraryManifestTests(unittest.TestCase):
             self.assertTrue(output.is_file())
             import struct
             preset_bytes = output.read_bytes()
-            self.assertEqual(preset_bytes[:8], b"FMVSTP4\\0")
+            self.assertEqual(preset_bytes[:8], b"FMVSTP4\0")
             header = struct.unpack_from("<9I", preset_bytes, 8)
             self.assertEqual(header[0], 4)
             self.assertEqual(struct.unpack_from("<II", preset_bytes, 8 + 9 * 4), (2, 2))
