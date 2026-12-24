@@ -1,11 +1,14 @@
 #!/usr/bin/env python3
 """Offline Meta Piano acoustic-parameter measurement generator.
 
-Reads the complete 352-file 24-bit/48 kHz stereo release only during analysis.
-The output contains scalar model parameters: per-partial amplitude/frequency/
-phase trajectories, attack/envelope measurements, residual-noise band levels,
-stereo balances, decay estimates and soundboard-mode excitation. It never emits
-PCM audio, waveform tables, multisamples or playback assets.
+Reads source recordings only during offline analysis. Input is preserved
+at float64 precision, with native sample rates from 22.05 to 192 kHz and mono/
+stereo channel-aware analysis. Stable spectral peaks and phase trajectories
+receive bounded time-domain DFT refinement. The output contains scalar model
+parameters: per-partial amplitude/frequency/phase trajectories, envelope
+measurements, residual-noise bands, stereo balances, decay estimates and
+soundboard-mode excitation. It never emits PCM audio, waveform tables,
+multisamples or playback assets.
 """
 from __future__ import annotations
 
