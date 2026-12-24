@@ -55,6 +55,22 @@ mapping. Do not bypass library protection. See
 [`measurement_engine/README.md`](measurement_engine/README.md) and
 [`docs/KONTAKT_SAMPLE_MEASUREMENT.md`](docs/KONTAKT_SAMPLE_MEASUREMENT.md).
 
+## VST3 editor and custom tone presets
+
+The VST3 instrument has a native embedded editor that mirrors the Standalone
+piano controls and visual layout: Brightness, Warmth, String Resonance, Room,
+Output, continuous Sustain Depth, Soft Pedal, and an interactive 88-key
+keyboard. MIDI routing and audio-device settings remain host-controlled.
+Its **Presets** and **Measurement** menus load measured-tone presets, restore
+the factory piano, and run the separate offline WAV/AIFF/AIF measurement
+worker. The worker is packaged inside the VST3 bundle under
+`Contents/Resources`. See [`vst3/INSTALL.md`](vst3/INSTALL.md) for Python
+setup and Kontakt-export workflow.
+
+Measured preset data is stored in each VST3 instance and embedded in the
+component state saved by the DAW. Separate plugin instances can therefore use
+different measured tones without changing one another or the factory piano.
+
 ## Windows build
 
 Requirements: Visual Studio 2022 C++ workload, CMake 3.25+, Git, and Python 3.8+ with NumPy and SoundFile (`python -m pip install numpy soundfile`). The first configure downloads the pinned Meta Piano v1.0.1 24-bit / 48 kHz WAV release and generates a compact measured parameter bank; keep network access available for that first configure.
