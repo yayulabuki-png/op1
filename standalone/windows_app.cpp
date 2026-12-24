@@ -52,7 +52,7 @@ constexpr int kAudioDeviceComboId = 2103;
 constexpr int kSampleRateComboId = 2104;
 constexpr int kBufferSizeComboId = 2105;
 constexpr int kRefreshAudioButtonId = 2110;
-constexpr int kVoiceCount = 64;
+constexpr int kVoiceCount = 128;
 
 enum ParameterId {
     kBrightness = 1,
@@ -164,6 +164,10 @@ class PianoRenderer {
 public:
     explicit PianoRenderer(CommandQueue& queue) : commandQueue(queue) {}
 
+    ~PianoRenderer() {
+        stopRenderWorkers();
+    }
+
     void prepare(double sampleRate) {
         rate = sampleRate;
         for (auto& voice : voices)
@@ -172,6 +176,29 @@ public:
         reverb.prepare(rate, 2.4, 4200.0);
         sustain.fill(0.f);
         softPedal.fill(0.0f);
+        startRenderWorkers();
+    }
+
+    // The main audio callback is one render lane. Up to seven persistent
+    // workers add more lanes on multi-core CPUs; no thread is created from
+    // the real-time callback.
+    int renderWorkerCountForTesting() const noexcept {
+        return renderWorkerCount;
+    }
+
+    int activeVoiceCountForTesting() const noexcept {
+        int active = 0;
+        for (const auto& voice : voices)
+            active += voice.active ? 1 : 0;
+        return active;
+    }
+
+    uint64_t parallelBlocksForTesting() const noexcept {
+        return parallelRenderBlocks.load(std::memory_order_relaxed);
+    }
+
+    void setParallelRenderingForTesting(bool enabled) noexcept {
+        parallelRenderingEnabled = enabled;
     }
 
     void renderPcm16(short* output, int frameCount) {
@@ -185,18 +212,7 @@ public:
 
             float left[kChunk] {};
             float right[kChunk] {};
-
-            for (auto& voice : voices) {
-                if (!voice.active)
-                    continue;
-                float voiceLeft[kChunk] {};
-                float voiceRight[kChunk] {};
-                voice.render(voiceLeft, voiceRight, count);
-                for (int i = 0; i < count; ++i) {
-                    left[i] += voiceLeft[i] * 0.20f;
-                    right[i] += voiceRight[i] * 0.20f;
-                }
-            }
+            renderVoices(count, left, right);
 
             strings.update([this](int note) {
                 float lift = 0.f;
@@ -229,6 +245,192 @@ public:
     }
 
 private:
+    static constexpr int kMaxRenderWorkers = 8;
+    static constexpr int kParallelVoiceThreshold = 24;
+
+    struct RenderLane {
+        std::array<float, kChunk> left {};
+        std::array<float, kChunk> right {};
+        HANDLE workEvent = nullptr;
+        HANDLE doneEvent = nullptr;
+        std::thread thread;
+        int firstVoice = 0;
+        int voiceStride = 1;
+        int frameCount = 0;
+    };
+
+    void startRenderWorkers() {
+        if (renderWorkerCount > 1 || !parallelRenderingEnabled)
+            return;
+
+        const unsigned int detected = std::thread::hardware_concurrency();
+        const int targetWorkers = std::clamp(
+            static_cast<int>(detected == 0 ? 1u : detected),
+            1, kMaxRenderWorkers);
+        if (targetWorkers <= 1)
+            return;
+
+        stopRenderWorkersFlag.store(false, std::memory_order_release);
+        int createdLanes = 1; // The audio callback itself is lane zero.
+        for (int laneIndex = 1; laneIndex < targetWorkers; ++laneIndex) {
+            auto& lane = renderLanes[static_cast<size_t>(laneIndex)];
+            lane.workEvent = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+            lane.doneEvent = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+            if (lane.workEvent == nullptr || lane.doneEvent == nullptr) {
+                if (lane.workEvent != nullptr) {
+                    CloseHandle(lane.workEvent);
+                    lane.workEvent = nullptr;
+                }
+                if (lane.doneEvent != nullptr) {
+                    CloseHandle(lane.doneEvent);
+                    lane.doneEvent = nullptr;
+                }
+                break;
+            }
+
+            try {
+                lane.thread = std::thread([this, laneIndex] {
+                    renderWorkerLoop(laneIndex);
+                });
+            } catch (...) {
+                CloseHandle(lane.workEvent);
+                CloseHandle(lane.doneEvent);
+                lane.workEvent = nullptr;
+                lane.doneEvent = nullptr;
+                break;
+            }
+            ++createdLanes;
+        }
+        renderWorkerCount = createdLanes;
+    }
+
+    void stopRenderWorkers() noexcept {
+        stopRenderWorkersFlag.store(true, std::memory_order_release);
+        for (int laneIndex = 1; laneIndex < renderWorkerCount; ++laneIndex) {
+            auto& lane = renderLanes[static_cast<size_t>(laneIndex)];
+            if (lane.workEvent != nullptr)
+                SetEvent(lane.workEvent);
+        }
+        for (int laneIndex = 1; laneIndex < renderWorkerCount; ++laneIndex) {
+            auto& lane = renderLanes[static_cast<size_t>(laneIndex)];
+            if (lane.thread.joinable())
+                lane.thread.join();
+        }
+        for (int laneIndex = 1; laneIndex < kMaxRenderWorkers; ++laneIndex) {
+            auto& lane = renderLanes[static_cast<size_t>(laneIndex)];
+            if (lane.workEvent != nullptr) {
+                CloseHandle(lane.workEvent);
+                lane.workEvent = nullptr;
+            }
+            if (lane.doneEvent != nullptr) {
+                CloseHandle(lane.doneEvent);
+                lane.doneEvent = nullptr;
+            }
+        }
+        renderWorkerCount = 1;
+        stopRenderWorkersFlag.store(false, std::memory_order_release);
+    }
+
+    void renderWorkerLoop(int laneIndex) noexcept {
+        auto& lane = renderLanes[static_cast<size_t>(laneIndex)];
+        DWORD taskIndex = 0;
+        HANDLE mmcssHandle = AvSetMmThreadCharacteristicsW(L"Pro Audio", &taskIndex);
+        if (mmcssHandle != nullptr) {
+            AvSetMmThreadPriority(mmcssHandle, AVRT_PRIORITY_HIGH);
+        } else {
+            SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);
+        }
+
+        for (;;) {
+            const DWORD waitResult = WaitForSingleObject(lane.workEvent, INFINITE);
+            if (waitResult != WAIT_OBJECT_0 ||
+                stopRenderWorkersFlag.load(std::memory_order_acquire))
+                break;
+
+            renderVoiceRange(lane.firstVoice, lane.voiceStride, lane.frameCount,
+                             lane.left.data(), lane.right.data());
+            SetEvent(lane.doneEvent);
+        }
+
+        if (mmcssHandle != nullptr)
+            AvRevertMmThreadCharacteristics(mmcssHandle);
+    }
+
+    void renderVoiceRange(int firstVoice, int voiceStride, int frames,
+                          float* mixLeft, float* mixRight) noexcept {
+        std::fill_n(mixLeft, frames, 0.0f);
+        std::fill_n(mixRight, frames, 0.0f);
+        for (int voiceIndex = firstVoice; voiceIndex < kVoiceCount;
+             voiceIndex += voiceStride) {
+            auto& voice = voices[static_cast<size_t>(voiceIndex)];
+            if (!voice.active)
+                continue;
+
+            float voiceLeft[kChunk] {};
+            float voiceRight[kChunk] {};
+            voice.render(voiceLeft, voiceRight, frames);
+            for (int frame = 0; frame < frames; ++frame) {
+                mixLeft[frame] += voiceLeft[frame] * 0.20f;
+                mixRight[frame] += voiceRight[frame] * 0.20f;
+            }
+        }
+    }
+
+    void renderVoices(int frames, float* mixLeft, float* mixRight) noexcept {
+        int activeVoices = 0;
+        for (const auto& voice : voices)
+            activeVoices += voice.active ? 1 : 0;
+
+        int laneCount = 1;
+        if (parallelRenderingEnabled && renderWorkerCount > 1 &&
+            activeVoices >= kParallelVoiceThreshold) {
+            const int usefulLanes = std::max(2, (activeVoices + 15) / 16);
+            laneCount = std::min(renderWorkerCount, usefulLanes);
+        }
+
+        for (int laneIndex = 0; laneIndex < laneCount; ++laneIndex) {
+            auto& lane = renderLanes[static_cast<size_t>(laneIndex)];
+            lane.firstVoice = laneIndex;
+            lane.voiceStride = laneCount;
+            lane.frameCount = frames;
+            if (laneIndex > 0)
+                SetEvent(lane.workEvent);
+        }
+
+        auto& mainLane = renderLanes[0];
+        renderVoiceRange(0, laneCount, frames,
+                         mainLane.left.data(), mainLane.right.data());
+
+        if (laneCount > 1) {
+            HANDLE completedEvents[kMaxRenderWorkers - 1] {};
+            for (int laneIndex = 1; laneIndex < laneCount; ++laneIndex)
+                completedEvents[laneIndex - 1] =
+                    renderLanes[static_cast<size_t>(laneIndex)].doneEvent;
+
+            const DWORD waitResult = WaitForMultipleObjects(
+                static_cast<DWORD>(laneCount - 1), completedEvents, TRUE, INFINITE);
+            if (waitResult != WAIT_OBJECT_0) {
+                // Keep the output buffer safe even if the aggregate wait API
+                // reports an unusual status: wait on each dispatched lane.
+                for (int laneIndex = 1; laneIndex < laneCount; ++laneIndex)
+                    WaitForSingleObject(completedEvents[laneIndex - 1], INFINITE);
+            }
+            parallelRenderBlocks.fetch_add(1, std::memory_order_relaxed);
+        }
+
+        for (int frame = 0; frame < frames; ++frame) {
+            float left = 0.0f;
+            float right = 0.0f;
+            for (int laneIndex = 0; laneIndex < laneCount; ++laneIndex) {
+                const auto& lane = renderLanes[static_cast<size_t>(laneIndex)];
+                left += lane.left[static_cast<size_t>(frame)];
+                right += lane.right[static_cast<size_t>(frame)];
+            }
+            mixLeft[frame] = left;
+            mixRight[frame] = right;
+        }
+    }
+
     void applyQueuedCommands() {
         // Most render chunks have no MIDI/UI traffic. A cheap atomic check
         // avoids taking even a non-blocking critical-section lock in that case.
@@ -348,6 +550,11 @@ private:
     CommandQueue& commandQueue;
     std::array<Command, 512> commandBatch {};
     std::array<PianoVoice, kVoiceCount> voices {};
+    std::array<RenderLane, kMaxRenderWorkers> renderLanes {};
+    std::atomic<bool> stopRenderWorkersFlag {false};
+    std::atomic<uint64_t> parallelRenderBlocks {0};
+    int renderWorkerCount = 1;
+    bool parallelRenderingEnabled = true;
     std::array<float, 16> sustain {};
     std::array<float, 16> softPedal {};
     PianoTone tone {};
@@ -2720,6 +2927,78 @@ public:
         }
         if (polyphonyPeak <= 10 || polyphonyTailPeak <= 1)
             return false;
+
+        // Compare the fixed-worker 128-voice path against the serial reference.
+        // Different reduction grouping can move a few PCM quantization units,
+        // so allow a small bounded difference while requiring all voices to
+        // remain active and multi-lane execution to be exercised when available.
+        {
+            CommandQueue serialQueue;
+            CommandQueue parallelQueue;
+            PianoRenderer serialRenderer(serialQueue);
+            PianoRenderer parallelRenderer(parallelQueue);
+            serialRenderer.setParallelRenderingForTesting(false);
+            serialRenderer.prepare(kDefaultWasapiRate);
+            parallelRenderer.prepare(kDefaultWasapiRate);
+
+            for (int voice = 0; voice < kVoiceCount; ++voice) {
+                const int channel = voice / 88;
+                const int note = 21 + (voice % 88);
+                const Command noteOn = {kNoteOn, channel, note, 92, 0.0f};
+                serialQueue.push(noteOn);
+                parallelQueue.push(noteOn);
+            }
+
+            std::array<short, kDefaultWasapiFrames * 2> serialPcm {};
+            std::array<short, kDefaultWasapiFrames * 2> parallelPcm {};
+            int maximumPcmDelta = 0;
+            double serialMilliseconds = 0.0;
+            double parallelMilliseconds = 0.0;
+            constexpr int comparisonBlocks = 4;
+            for (int block = 0; block < comparisonBlocks; ++block) {
+                const auto serialStart = std::chrono::steady_clock::now();
+                serialRenderer.renderPcm16(serialPcm.data(), kDefaultWasapiFrames);
+                serialMilliseconds += std::chrono::duration<double, std::milli>(
+                    std::chrono::steady_clock::now() - serialStart).count();
+
+                const auto parallelStart = std::chrono::steady_clock::now();
+                parallelRenderer.renderPcm16(parallelPcm.data(), kDefaultWasapiFrames);
+                parallelMilliseconds += std::chrono::duration<double, std::milli>(
+                    std::chrono::steady_clock::now() - parallelStart).count();
+
+                for (size_t sample = 0; sample < serialPcm.size(); ++sample) {
+                    const int delta = std::abs(
+                        static_cast<int>(serialPcm[sample]) -
+                        static_cast<int>(parallelPcm[sample]));
+                    maximumPcmDelta = std::max(maximumPcmDelta, delta);
+                }
+
+                if (block == 1) {
+                    for (int voice = 0; voice < kVoiceCount; ++voice) {
+                        const int channel = voice / 88;
+                        const int note = 21 + (voice % 88);
+                        const Command noteOff = {kNoteOff, channel, note, 0, 0.0f};
+                        serialQueue.push(noteOff);
+                        parallelQueue.push(noteOff);
+                    }
+                }
+            }
+
+            if (serialRenderer.activeVoiceCountForTesting() != kVoiceCount ||
+                parallelRenderer.activeVoiceCountForTesting() != kVoiceCount ||
+                maximumPcmDelta > 4 ||
+                (parallelRenderer.renderWorkerCountForTesting() > 1 &&
+                 parallelRenderer.parallelBlocksForTesting() == 0))
+                return false;
+
+            std::printf(
+                "128-voice multicore parity: render_lanes=%d, parallel_blocks=%llu, "
+                "max_pcm_delta=%d, serial=%.3f ms, parallel=%.3f ms\n",
+                parallelRenderer.renderWorkerCountForTesting(),
+                static_cast<unsigned long long>(
+                    parallelRenderer.parallelBlocksForTesting()),
+                maximumPcmDelta, serialMilliseconds, parallelMilliseconds);
+        }
         return true;
     }
 private:

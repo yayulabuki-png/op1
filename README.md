@@ -19,6 +19,8 @@ Download the `fmvst-piano-standalone-windows` artifact from GitHub Actions, extr
 
 The standalone currently targets Windows x64. The CI runs its headless renderer self-test before packaging.
 
+The standalone renderer supports **128 simultaneous voices**. On multi-core systems it creates up to eight persistent render lanes during engine preparation (the audio callback is one lane and up to seven worker threads provide the others). At 24 or more active voices, voice slots are distributed round-robin into private per-lane mix buffers and reduced after all lanes complete. Lower loads stay on the serial path to avoid worker wake-up overhead. Worker threads request the Windows MMCSS Pro Audio profile where available. The VST3 instrument also supports 128 voices; it renders on the host's processing thread rather than creating a private pool per plug-in instance, avoiding hidden thread oversubscription when the host schedules multiple instances.
+
 ## Windows build
 
 Requirements: Visual Studio 2022 C++ workload, CMake 3.25+, Git, and Python 3.8+ with NumPy and SoundFile (`python -m pip install numpy soundfile`). The first configure downloads the pinned Meta Piano v1.0.1 24-bit / 48 kHz WAV release and generates a compact measured parameter bank; keep network access available for that first configure.
