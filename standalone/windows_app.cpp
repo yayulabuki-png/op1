@@ -207,37 +207,53 @@ public:
 
         int offset = 0;
         while (offset < frameCount) {
-            const int count = std::min(kChunk, frameCount - offset);
+            // Dispatch once per 256-frame audio block. Each voice keeps its
+            // existing 32-frame DSP kernel limit inside the worker task.
+            const int count = std::min(kRenderDispatchFrames, frameCount - offset);
             applyQueuedCommands();
 
-            float left[kChunk] {};
-            float right[kChunk] {};
+            float left[kRenderDispatchFrames] {};
+            float right[kRenderDispatchFrames] {};
             renderVoices(count, left, right);
 
-            strings.update([this](int note) {
-                float lift = 0.f;
-                for (float pedal : sustain)
-                    lift = std::max(lift, pedal);
-                for (const auto& voice : voices) {
-                    if (!voice.active || voice.note != note)
-                        continue;
-                    if (voice.held)
-                        return 1.f;
-                    if (voice.sustained)
-                        lift = std::max(lift, voice.sustainPedalAmount());
+            // Stateful sympathetic/reverb processing remains serialized and
+            // is advanced in the original 32-frame DSP-sized segments.
+            int effectOffset = 0;
+            while (effectOffset < count) {
+                const int effectFrames = std::min(kChunk, count - effectOffset);
+                strings.update([this](int note) {
+                    float lift = 0.f;
+                    for (float pedal : sustain)
+                        lift = std::max(lift, pedal);
+                    for (const auto& voice : voices) {
+                        if (!voice.active || voice.note != note)
+                            continue;
+                        if (voice.held)
+                            return 1.f;
+                        if (voice.sustained)
+                            lift = std::max(lift, voice.sustainPedalAmount());
+                    }
+                    return lift;
+                });
+                strings.process(tone.resonance * 3.6f,
+                                left + effectOffset, right + effectOffset,
+                                effectFrames);
+
+                for (int i = 0; i < effectFrames; ++i) {
+                    const int frame = effectOffset + i;
+                    const float send =
+                        (left[frame] + right[frame]) * 0.5f * tone.space * 0.90f;
+                    reverb.process(send, left[frame], right[frame]);
+
+                    const float l = std::clamp(
+                        left[frame] * outputGain, -1.0f, 1.0f);
+                    const float r = std::clamp(
+                        right[frame] * outputGain, -1.0f, 1.0f);
+                    const int outputFrame = offset + frame;
+                    output[outputFrame * 2] = static_cast<short>(l * 32767.0f);
+                    output[outputFrame * 2 + 1] = static_cast<short>(r * 32767.0f);
                 }
-                return lift;
-            });
-            strings.process(tone.resonance * 3.6f, left, right, count);
-
-            for (int i = 0; i < count; ++i) {
-                const float send = (left[i] + right[i]) * 0.5f * tone.space * 0.90f;
-                reverb.process(send, left[i], right[i]);
-
-                const float l = std::clamp(left[i] * outputGain, -1.0f, 1.0f);
-                const float r = std::clamp(right[i] * outputGain, -1.0f, 1.0f);
-                output[(offset + i) * 2] = static_cast<short>(l * 32767.0f);
-                output[(offset + i) * 2 + 1] = static_cast<short>(r * 32767.0f);
+                effectOffset += effectFrames;
             }
 
             offset += count;
@@ -249,8 +265,8 @@ private:
     static constexpr int kParallelVoiceThreshold = 24;
 
     struct RenderLane {
-        std::array<float, kChunk> left {};
-        std::array<float, kChunk> right {};
+        std::array<float, kRenderDispatchFrames> left {};
+        std::array<float, kRenderDispatchFrames> right {};
         HANDLE workEvent = nullptr;
         HANDLE doneEvent = nullptr;
         std::thread thread;
@@ -366,12 +382,16 @@ private:
             if (!voice.active)
                 continue;
 
-            float voiceLeft[kChunk] {};
-            float voiceRight[kChunk] {};
-            voice.render(voiceLeft, voiceRight, frames);
-            for (int frame = 0; frame < frames; ++frame) {
-                mixLeft[frame] += voiceLeft[frame] * 0.20f;
-                mixRight[frame] += voiceRight[frame] * 0.20f;
+            for (int blockOffset = 0; blockOffset < frames; blockOffset += kChunk) {
+                const int blockFrames = std::min(kChunk, frames - blockOffset);
+                float voiceLeft[kChunk] {};
+                float voiceRight[kChunk] {};
+                voice.render(voiceLeft, voiceRight, blockFrames);
+                for (int frame = 0; frame < blockFrames; ++frame) {
+                    const int destination = blockOffset + frame;
+                    mixLeft[destination] += voiceLeft[frame] * 0.20f;
+                    mixRight[destination] += voiceRight[frame] * 0.20f;
+                }
             }
         }
     }
