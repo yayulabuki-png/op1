@@ -108,7 +108,7 @@ class PresetWriterTests(unittest.TestCase):
             payload = output.read_bytes()
             self.assertEqual(payload[:8], MAGIC)
             header = struct.unpack_from("<9I", payload, 8)
-            self.assertEqual(header, (1, 88, 4, 128, 27, 22, 10, 24, 1))
+            self.assertEqual(header, (2, 88, 4, 128, 27, 22, 10, 24, 1))
             offset = 8 + 9 * 4
             name_length, factory_body_modes = struct.unpack_from("<II", payload, offset)
             note_offset = offset + 8 + name_length + 4 + 2 * 24 * 4 + 8
