@@ -91,7 +91,7 @@ class PresetWriterTests(unittest.TestCase):
             }
 
         item["inharmonicity"] = 0.06
-        item["partials"][12] = partial_fixture(40.55)
+        item["partials"][12] = partial_fixture(64.006)
         item["partials"][13] = partial_fixture(0.40)
         body_metadata = {
             "body_mode_hz": [50.0 + 80.0 * i for i in range(24)],
