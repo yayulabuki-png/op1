@@ -132,7 +132,7 @@ if(WIN32 AND FMVST_BUILD_STANDALONE)
     UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN
   )
   target_link_libraries(fmvst_standalone PRIVATE
-    winmm comctl32 user32 gdi32 avrt
+    winmm comctl32 comdlg32 shell32 ole32 user32 gdi32 avrt
     ${FMVST_STANDALONE_SIMD_TARGET}
     portaudio
   )
@@ -203,6 +203,14 @@ if(BUILD_TESTING)
   target_compile_definitions(piano_engine_tests PRIVATE FMVST_ENABLE_TEST_HOOKS=1)
   target_link_libraries(piano_engine_tests PRIVATE fmvst_simd)
   add_test(NAME piano_engine_smoke COMMAND piano_engine_tests)
+
+  add_executable(piano_preset_tests tests/preset_smoke.cpp)
+  target_include_directories(piano_preset_tests PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}"
+    "${FMVST_GENERATED_DATA_DIR}"
+  )
+  target_link_libraries(piano_preset_tests PRIVATE fmvst_simd)
+  add_test(NAME piano_preset_smoke COMMAND piano_preset_tests)
 
   add_executable(piano_simd_tests tests/simd_smoke.cpp)
   target_include_directories(piano_simd_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
