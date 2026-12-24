@@ -9,4 +9,15 @@
 
 The default Windows build includes WinMM, WASAPI Shared, and WASAPI Exclusive. ASIO is not included in the default build; ASIO-enabled builds require a working driver and the applicable Steinberg licensing agreement.
 
+
+## Optional measurement and preset support
+
+The standalone package includes the offline measurement module. To enable the Measurement menu, install Python 3.8+ and its two audio-analysis dependencies from the extracted folder:
+
+```powershell
+py -3 -m pip install -r .\requirements-measurement.txt
+```
+
+The Measurement menu accepts isolated WAV/AIFF note recordings and can create a separate `.fmpreset`. Kontakt `.nki` files are not imported directly; export or render the instrument's notes to WAV/AIFF first, when the library license and protection allow it. See `measurement_engine/README.md` for the sample mapping guide.
+
 To uninstall, close the app and delete the extracted folder. User audio settings can be removed separately by deleting `%APPDATA%\\Fmvst Piano\\settings.ini`.

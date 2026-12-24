@@ -1,11 +1,14 @@
 #!/usr/bin/env python3
 """Offline Meta Piano acoustic-parameter measurement generator.
 
-Reads the complete 352-file 24-bit/48 kHz stereo release only during analysis.
-The output contains scalar model parameters: per-partial amplitude/frequency/
-phase trajectories, attack/envelope measurements, residual-noise band levels,
-stereo balances, decay estimates and soundboard-mode excitation. It never emits
-PCM audio, waveform tables, multisamples or playback assets.
+Reads source recordings only during offline analysis. Input is preserved
+at float64 precision, with native sample rates from 22.05 to 192 kHz and mono/
+stereo channel-aware analysis. Stable spectral peaks and phase trajectories
+receive bounded time-domain DFT refinement. The output contains scalar model
+parameters: per-partial amplitude/frequency/phase trajectories, envelope
+measurements, residual-noise bands, stereo balances, decay estimates and
+soundboard-mode excitation. It never emits PCM audio, waveform tables,
+multisamples or playback assets.
 """
 from __future__ import annotations
 
@@ -16,13 +19,24 @@ import json
 import math
 import re
 import statistics
+import sys
 import urllib.request
 import zipfile
 from collections import Counter
 from pathlib import Path
+from typing import Optional
 
 import numpy as np
 import soundfile as sf
+
+# The generator is also launched as a script by CMake. Add the repository or
+# packaged root so the shared measurement-engine constants resolve in both
+# script and module execution modes.
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+from measurement_engine import (
+    MIN_PARTIAL_FREQUENCY_RATIO,
+    MAX_PARTIAL_FREQUENCY_RATIO,
+)
 
 RELEASE_REPO = "facebookincubator/Meta-open-sound"
 RELEASE_TAG = "meta-piano-v1.0.1"
@@ -151,6 +165,103 @@ def peak_in_band(freqs: np.ndarray, amplitude: np.ndarray, centre: float, tolera
     return (idx + offset) * resolution, float(amplitude[idx]), idx
 
 
+def refine_frequency_peak(signal: np.ndarray, sr: int, start_s: float,
+                           stop_s: float, initial_hz: float,
+                           search_hz: Optional[float] = None,
+                           iterations: int = 5) -> float:
+    """Refine a local spectral peak with a bounded, windowed time-domain DFT.
+
+    The FFT/parabolic result chooses the local maximum; a safeguarded Newton
+    search then optimizes its squared Fourier magnitude with analytic first and
+    second derivatives. The bounded search prevents adjacent harmonics or
+    nearby unison peaks from stealing the estimate.
+    """
+    if (not math.isfinite(initial_hz) or initial_hz <= 0.0 or
+            not math.isfinite(start_s) or not math.isfinite(stop_s) or
+            stop_s <= start_s):
+        return float(initial_hz)
+
+    start = max(0, int(start_s * sr))
+    stop = min(len(signal), int(stop_s * sr))
+    if stop - start < max(32, int(0.030 * sr)):
+        return float(initial_hz)
+
+    segment = np.asarray(signal[start:stop], dtype=np.float64).copy()
+    segment -= float(np.mean(segment))
+    window = np.hanning(len(segment))
+    weighted = segment * window
+    sample_time = (np.arange(len(segment), dtype=np.float64) -
+                   0.5 * (len(segment) - 1)) / float(sr)
+    duration = len(segment) / float(sr)
+    span = (max(2.0 / duration, 0.5) if search_hz is None
+            else max(float(search_hz), 1e-6))
+    lower = max(1e-6, float(initial_hz) - span)
+    upper = float(initial_hz) + span
+    frequency = float(np.clip(initial_hz, lower, upper))
+    maximum_step = 0.5 / duration
+    two_pi = 2.0 * math.pi
+
+    for _ in range(max(1, min(int(iterations), 8))):
+        phase = np.exp((-1j * two_pi * frequency) * sample_time)
+        spectrum = np.sum(weighted * phase)
+        first = np.sum(weighted * phase * (-1j * two_pi * sample_time))
+        second = np.sum(weighted * phase *
+                        (-(two_pi * two_pi) * sample_time * sample_time))
+        gradient = 2.0 * float(np.real(np.conj(spectrum) * first))
+        curvature = 2.0 * float(np.real(
+            np.conj(spectrum) * second + np.conj(first) * first))
+        if (not math.isfinite(gradient) or not math.isfinite(curvature) or
+                curvature >= -1e-24):
+            break
+
+        step = float(np.clip(gradient / curvature,
+                             -maximum_step, maximum_step))
+        candidate = float(np.clip(frequency - step, lower, upper))
+        current_power = float(abs(spectrum) ** 2)
+        accepted = False
+        for _line_search in range(6):
+            candidate_phase = np.exp((-1j * two_pi * candidate) * sample_time)
+            candidate_power = float(abs(np.sum(weighted * candidate_phase)) ** 2)
+            tolerance = max(current_power * 1e-14, 1e-30)
+            if candidate_power + tolerance >= current_power:
+                accepted = True
+                break
+            candidate = 0.5 * (candidate + frequency)
+        if not accepted:
+            break
+        if abs(candidate - frequency) < 1e-10:
+            frequency = candidate
+            break
+        frequency = candidate
+
+    return frequency
+
+
+def phase_at_frequency(signal: np.ndarray, sr: int, start_s: float,
+                        stop_s: float, frequency_hz: float,
+                        reference_time_s: float) -> float:
+    """Estimate sine-phase at a reference time using a direct complex DFT."""
+    start = max(0, int(start_s * sr))
+    stop = min(len(signal), int(stop_s * sr))
+    if (stop - start < max(32, int(0.030 * sr)) or
+            not math.isfinite(frequency_hz) or frequency_hz <= 0.0):
+        return 0.0
+    segment = np.asarray(signal[start:stop], dtype=np.float64).copy()
+    segment -= float(np.mean(segment))
+    window = np.hanning(len(segment))
+    sample_index = np.arange(len(segment), dtype=np.float64)
+    phasor = np.sum(
+        segment * window *
+        np.exp((-1j * 2.0 * math.pi * frequency_hz / sr) * sample_index)
+    )
+    # The positive-frequency DFT coefficient of a sine is shifted by -pi/2.
+    actual_start_s = start / float(sr)
+    phase = (float(np.angle(phasor)) + 0.5 * math.pi -
+             2.0 * math.pi * frequency_hz *
+             (actual_start_s - reference_time_s))
+    return float(math.atan2(math.sin(phase), math.cos(phase)))
+
+
 def two_peak_spread(freqs, amplitude, centre, tolerance):
     """Return signed unison split (cents) and secondary/primary amplitude ratio."""
     peak = peak_in_band(freqs, amplitude, centre, tolerance)
@@ -210,19 +321,55 @@ def decay_fit_t20(env: np.ndarray, step: float, peak_idx: int):
     return float(np.clip(-20.0 / slope, 0.15, 18.0))
 
 
-def analyze_wav(name: str, payload: bytes):
+def analyze_wav(name: str, payload: bytes, strict_format: bool = True):
+    """Measure one isolated note. Strict Meta Piano validation stays enabled by default.
+
+    User-imported WAV/AIFF files may be mono/stereo and use common PCM/float
+    formats and rates. The analysis math uses the file's native sample rate;
+    source audio is never resampled or embedded in the resulting preset.
+    """
     midi, layer = parse_filename(name)
     info = sf.info(io.BytesIO(payload))
-    if info.samplerate != 48000 or info.subtype != "PCM_24" or info.channels != 2:
+    if strict_format and (
+        info.samplerate != 48000 or info.subtype != "PCM_24" or info.channels != 2
+    ):
         raise ValueError(
             f"{name}: expected 48kHz PCM_24 stereo, got "
             f"{info.samplerate}Hz {info.subtype} {info.channels}ch"
         )
-    audio, sr = sf.read(io.BytesIO(payload), dtype="float32", always_2d=True)
+    if info.samplerate < 22050 or info.samplerate > 192000:
+        raise ValueError(
+            f"{name}: supported analysis sample rates are 22050–192000 Hz, "
+            f"got {info.samplerate} Hz"
+        )
+    if info.channels < 1 or info.channels > 2:
+        raise ValueError(
+            f"{name}: only mono or stereo audio is supported, got {info.channels} channels"
+        )
+    # Read at float64 precision. A float32 read silently discards useful mantissa
+    # bits from 32-bit floating-point and double-precision source recordings.
+    audio, sr = sf.read(io.BytesIO(payload), dtype="float64", always_2d=True)
     audio = np.asarray(audio, dtype=np.float64)
-    left, right = audio[:, 0], audio[:, 1]
-    mono = 0.5 * (left + right)
-    sample_rms = float(np.sqrt(np.mean(mono * mono) + 1e-30))
+    left = audio[:, 0]
+    right = audio[:, 1] if audio.shape[1] >= 2 else left
+    mid = 0.5 * (left + right)
+    side = 0.5 * (left - right)
+    channel_candidates = {
+        "mid": mid,
+        "left": left,
+        "right": right,
+        "side": side,
+    } if info.channels == 2 else {"mono": left}
+    channel_rms = {
+        key: float(np.sqrt(np.mean(value * value) + 1e-30))
+        for key, value in channel_candidates.items()
+    }
+    analysis_channel = max(channel_rms, key=channel_rms.get)
+    # Mid-only analysis can erase a perfectly valid anti-phase stereo sample.
+    # Use the strongest non-clipped representation for pitch/envelope analysis,
+    # while retaining L/R independently for stereo and residual measurements.
+    mono = channel_candidates[analysis_channel]
+    sample_rms = channel_rms[analysis_channel]
     if sample_rms <= 1e-7:
         raise ValueError(f"{name}: silent or near-silent source")
 
@@ -255,9 +402,17 @@ def analyze_wav(name: str, payload: bytes):
         onset_s + max(0.34, stable_window * 0.70),
         max(onset_s + stable_window * 0.50, len(mono) / sr - stable_window * 0.50),
     )
-    stable = fft_profile(mono, sr, stable_centre, stable_window)
+    stable_analysis_centre = stable_centre
+    stable_analysis_window = stable_window
+    stable = fft_profile(mono, sr, stable_analysis_centre, stable_analysis_window)
     if stable is None:
-        stable = fft_profile(mono, sr, max(onset_s + 0.06, len(mono) / sr - 0.20), 0.18)
+        stable_analysis_centre = max(
+            onset_s + 0.06, len(mono) / sr - 0.20
+        )
+        stable_analysis_window = 0.18
+        stable = fft_profile(
+            mono, sr, stable_analysis_centre, stable_analysis_window
+        )
     if stable is None:
         raise ValueError(f"{name}: insufficient audio for spectral analysis")
     freqs, amp, raw_spectrum, window_sum, stable_phase, stable_start_s = stable
@@ -265,41 +420,113 @@ def analyze_wav(name: str, payload: bytes):
     if fundamental is None or fundamental[1] < 1e-7:
         raise ValueError(f"{name}: fundamental not found")
     f0, _, _ = fundamental
+    stable_stop_s = min(
+        len(mono) / float(sr),
+        stable_analysis_centre + 0.5 * stable_analysis_window,
+    )
+    f0 = refine_frequency_peak(
+        mono, sr, stable_start_s, stable_stop_s, f0,
+        search_hz=max(2.0 / max(stable_stop_s - stable_start_s, 0.03), 0.5),
+    )
 
     left_stable = fft_profile(left, sr, stable_centre, stable_window)
     right_stable = fft_profile(right, sr, stable_centre, stable_window)
-    stable_partials = []
+    # Estimate stiff-string inharmonicity from the first low-order partials.
+    # Their frequency departures remain within a bounded fraction of the
+    # neighboring-partial spacing, avoiding assignment of one spectral peak to
+    # two harmonic indices. This estimate then predicts high-order search
+    # centres instead of assuming every partial is at h * f0.
     b_values = []
+    # The second partial provides the wide-range estimate (B <= 0.25).
+    # The third partial is only used for small B, with a narrow interval that
+    # cannot capture the second partial when it is strongly stretched.
+    for h in range(2, min(3, PARTIAL_COUNT) + 1):
+        target = h * f0
+        if h == 2:
+            bootstrap_tolerance = max(4.0, min(target * 0.40, f0 * 0.72))
+        else:
+            bootstrap_tolerance = max(4.0, min(target * 0.08, f0 * 0.24))
+        picked = peak_in_band(freqs, amp, target, bootstrap_tolerance)
+        if picked is None or picked[1] < sample_rms * 0.00015:
+            continue
+        refined_hz = refine_frequency_peak(
+            mono, sr, stable_start_s, stable_stop_s, picked[0],
+            search_hz=max(
+                2.0 / max(stable_stop_s - stable_start_s, 0.03), 0.5
+            ),
+        )
+        ratio2 = (refined_hz / target) ** 2
+        # For f_h = h*f0*sqrt(1 + B*(h*h - 1)), solve directly for B.
+        candidate = (ratio2 - 1.0) / max(h * h - 1.0, 1e-9)
+        # Keep a small numerical guard above the declared B ceiling:
+        # a source exactly at B=0.25 can estimate a few 1e-8 high after
+        # float-windowing and frequency refinement. The final model value is
+        # still clipped to 0.25 below; this guard only prevents a valid edge
+        # measurement from being discarded in favour of the fallback value.
+        if 0.0 <= candidate <= 0.2505:
+            b_values.append(candidate)
+    inharmonicity = float(np.clip(
+        statistics.median(b_values) if b_values else 0.0002,
+        1e-7, 0.25,
+    ))
+
+    def predicted_partial_hz(harmonic: int) -> float:
+        return (harmonic * f0 *
+                math.sqrt(1.0 + inharmonicity *
+                          (harmonic * harmonic - 1.0)))
+
+    stable_partials = []
     for h in range(1, PARTIAL_COUNT + 1):
         target = h * f0
-        if target >= sr * 0.47:
+        predicted_hz = predicted_partial_hz(h)
+        if predicted_hz >= sr * 0.47:
             stable_partials.append(None)
             continue
-        picked = peak_in_band(freqs, amp, target, max(4.0, target * 0.025))
+        previous_hz = (predicted_partial_hz(h - 1) if h > 1 else 0.0)
+        next_hz = (predicted_partial_hz(h + 1)
+                   if h < PARTIAL_COUNT else predicted_hz +
+                   max(predicted_hz - previous_hz, f0))
+        neighbor_spacing = min(
+            predicted_hz - previous_hz,
+            next_hz - predicted_hz,
+        )
+        search_tolerance = max(
+            4.0, min(predicted_hz * 0.035, neighbor_spacing * 0.42)
+        )
+        picked = peak_in_band(
+            freqs, amp, predicted_hz, search_tolerance
+        )
         if picked is None or picked[1] < sample_rms * 0.00015:
             stable_partials.append(None)
             continue
         phz, pamp, _ = picked
-        ratio = float(phz / target)
+        refined_hz = refine_frequency_peak(
+            mono, sr, stable_start_s, stable_stop_s, phz,
+            search_hz=max(
+                2.0 / max(stable_stop_s - stable_start_s, 0.03), 0.5
+            ),
+        )
+        ratio = float(refined_hz / target)
+        frequency_correction = float(refined_hz / max(phz, 1e-12))
         if left_stable is not None and right_stable is not None:
-            lpk = peak_in_band(left_stable[0], left_stable[1], phz, max(4.0, phz * 0.025))
-            rpk = peak_in_band(right_stable[0], right_stable[1], phz, max(4.0, phz * 0.025))
+            lpk = peak_in_band(
+                left_stable[0], left_stable[1], phz,
+                max(4.0, phz * 0.025)
+            )
+            rpk = peak_in_band(
+                right_stable[0], right_stable[1], phz,
+                max(4.0, phz * 0.025)
+            )
             la = lpk[1] if lpk else 0.0
             ra = rpk[1] if rpk else 0.0
             stable_stereo = (ra - la) / max(ra + la, 1e-15)
         else:
             stable_stereo = 0.0
         stable_partials.append({
-            "ratio": ratio, "amplitude": pamp / sample_rms,
+            "ratio": ratio, "frequency_correction": frequency_correction,
+            "amplitude": pamp / sample_rms,
             "stereo": float(np.clip(stable_stereo, -0.85, 0.85))
         })
-        if h >= 2:
-            ratio2 = ratio * ratio
-            denominator = h * h - ratio2
-            candidate = (ratio2 - 1.0) / denominator if abs(denominator) > 1e-9 else -1.0
-            if 0.0 <= candidate <= 0.03:
-                b_values.append(candidate)
-    inharmonicity = float(statistics.median(b_values)) if b_values else 0.0002
 
     left_stable = fft_profile(left, sr, stable_centre, 0.24)
     right_stable = fft_profile(right, sr, stable_centre, 0.24)
@@ -310,7 +537,21 @@ def analyze_wav(name: str, payload: bytes):
             continue
         centre = h * f0 * stable_partial["ratio"]
         stable_peak = peak_in_band(freqs, amp, centre, max(4.0, centre * 0.025))
-        beat_cents, unison_level, secondary_index = two_peak_spread(freqs, amp, centre, max(4.0, centre * 0.025))
+        beat_cents, unison_level, secondary_index = two_peak_spread(
+            freqs, amp, centre, max(4.0, centre * 0.025)
+        )
+        if secondary_index is not None:
+            secondary_hz = float(freqs[secondary_index])
+            refined_secondary_hz = refine_frequency_peak(
+                mono, sr, stable_start_s, stable_stop_s, secondary_hz,
+                search_hz=max(
+                    2.0 / max(stable_stop_s - stable_start_s, 0.03), 0.5
+                ),
+            )
+            primary_hz = h * f0 * stable_partial["ratio"]
+            beat_cents = 1200.0 * math.log2(
+                max(refined_secondary_hz, 1e-6) / max(primary_hz, 1e-6)
+            )
         if left_stable is not None and right_stable is not None:
             lpk = peak_in_band(left_stable[0], left_stable[1], centre, max(4.0, centre * 0.025))
             rpk = peak_in_band(right_stable[0], right_stable[1], centre, max(4.0, centre * 0.025))
@@ -323,10 +564,11 @@ def analyze_wav(name: str, payload: bytes):
         if secondary_index is not None:
             secondary_hz = float(freqs[secondary_index])
             secondary_phase = float(np.angle(np.exp(1j * (
-                stable_phase[secondary_index] -
+                stable_phase[secondary_index] + 0.5 * math.pi -
                 2.0 * math.pi * secondary_hz * (stable_start_s - onset_s)))))
         partials.append({
             "stable_ratio": stable_partial["ratio"],
+            "frequency_correction": stable_partial["frequency_correction"],
             "stable_stereo": stable_partial["stereo"],
             "phase": 0.0,
             "secondary_phase": secondary_phase,
@@ -405,11 +647,26 @@ def analyze_wav(name: str, payload: bytes):
             frequency_peak = peak_in_band(
                 ff, fa, expected_hz, max(4.0, expected_hz * 0.025))
             measured_hz = frequency_peak[0] if frequency_peak is not None else phz
-            ratio_tracks[h - 1].append(float(measured_hz / (h * f0)))
+            # Carry the high-resolution stable-spectrum correction into every
+            # temporal ratio point. This keeps partial motion while removing
+            # systematic FFT-bin bias from the entire trajectory.
+            ratio_tracks[h - 1].append(float(
+                measured_hz / (h * f0) * p["frequency_correction"]
+            ))
             if time_index == 0:
-                p["phase"] = float(np.angle(np.exp(1j * (
-                    phase_spectrum[picked[2]] -
-                    2.0 * math.pi * phz * (window_start_s - onset_s)))))
+                phase_stop_s = min(
+                    len(mono) / float(sr), window_start_s + partial_window
+                )
+                phase_frequency = refine_frequency_peak(
+                    mono, sr, window_start_s, phase_stop_s, phz,
+                    search_hz=max(
+                        2.0 / max(phase_stop_s - window_start_s, 0.03), 0.5
+                    ),
+                )
+                p["phase"] = phase_at_frequency(
+                    mono, sr, window_start_s, phase_stop_s,
+                    phase_frequency, onset_s
+                )
             if left_profile is not None and right_profile is not None:
                 left_peak = peak_in_band(left_profile[0], left_profile[1], phz, max(4.0, phz * 0.025))
                 right_peak = peak_in_band(right_profile[0], right_profile[1], phz, max(4.0, phz * 0.025))
@@ -481,9 +738,13 @@ def analyze_wav(name: str, payload: bytes):
         p["stereo"] = np.clip(np.asarray(stereo_tracks[h], dtype=np.float64), -0.85, 0.85).tolist()
 
     detected_partial_count = sum(1 for partial in partials if partial is not None)
+    # Use the same stiff-string prediction as the actual partial search.
+    # Counting h*f0 here overstates the searchable bank for strongly
+    # inharmonic notes because upper partials can cross the analysis ceiling
+    # much earlier than an integer-harmonic model predicts.
     searchable_partial_count = sum(
         1 for harmonic in range(1, PARTIAL_COUNT + 1)
-        if harmonic * f0 < sr * 0.47
+        if predicted_partial_hz(harmonic) < sr * 0.47
     )
     partial_detection_ratio = (
         detected_partial_count / max(searchable_partial_count, 1)
@@ -511,21 +772,39 @@ def analyze_wav(name: str, payload: bytes):
     stereo_corr = 0.0
     if np.std(left) > 1e-12 and np.std(right) > 1e-12:
         stereo_corr = float(np.corrcoef(left, right)[0, 1])
-    mid = 0.5 * (left + right)
-    side = 0.5 * (left - right)
-    stereo_width_db = db(float(np.sqrt(np.mean(side * side) + 1e-30)) /
-                         max(float(np.sqrt(np.mean(mid * mid) + 1e-30)), 1e-15))
+    mid_rms = float(np.sqrt(np.mean(mid * mid) + 1e-30))
+    side_rms = float(np.sqrt(np.mean(side * side) + 1e-30))
+    stereo_width_db = db(side_rms / max(mid_rms, 1e-15))
+    clipping_fraction = float(np.count_nonzero(
+        np.abs(audio) >= (1.0 - 2.0 ** -20)
+    ) / max(audio.size, 1))
+    spectral_power = np.maximum(amp, 1e-30)
+    spectral_centroid = float(np.sum(freqs * spectral_power) /
+                              max(float(np.sum(spectral_power)), 1e-30))
+    spectral_flatness = float(
+        np.exp(np.mean(np.log(spectral_power))) /
+        max(float(np.mean(spectral_power)), 1e-30)
+    )
 
     return {
         "file": Path(name).name,
         "midi": midi, "layer": layer, "sha256": hashlib.sha256(payload).hexdigest(),
         "sample_rate": sr, "subtype": info.subtype, "channels": info.channels,
+        "analysis_channel": analysis_channel,
+        "channel_rms": channel_rms,
+        "mid_side_cancellation_db": db(mid_rms / max(sample_rms, 1e-15)),
+        "dc_offset": float(np.mean(mono)),
+        "clipping_fraction": clipping_fraction,
+        "spectral_centroid_hz": spectral_centroid,
+        "spectral_flatness": spectral_flatness,
+        "frequency_bin_spacing_hz": float(freqs[1] - freqs[0]),
         "stable_fft_window_seconds": stable_window,
         "partial_amplitude_window_seconds": partial_window,
         "frequency_tracking_window_seconds": frequency_window,
         "onset_seconds": onset_s,
         "onset_frame": int(round(onset_s * sr)),
         "duration": len(mono) / float(sr), "sample_rms": sample_rms,
+        "analysis_signal_peak": float(np.max(np.abs(mono))),
         "peak_dbfs": db(float(np.max(np.abs(audio)))),
         "pitch_cents": 1200.0 * math.log2(f0 / f0_expected),
         "partial_detected_count": detected_partial_count,
@@ -554,6 +833,16 @@ def fmt(value: float) -> str:
     return text + "f"
 
 
+def partial_frequency_ratios_for_runtime(values):
+    """Clamp generated factory-data ratios to the same limits as .fmpreset."""
+    return [
+        float(np.clip(
+            value, MIN_PARTIAL_FREQUENCY_RATIO, MAX_PARTIAL_FREQUENCY_RATIO
+        ))
+        for value in values
+    ]
+
+
 def partial_curve_has_energy(values) -> bool:
     """Match the generated float curve's runtime energy threshold."""
     energy = np.float32(0.0)
@@ -572,6 +861,11 @@ def percentile(values, q):
 def select_body_modes(measurements):
     profiles = [m for m in measurements
                 if 48 <= m["midi"] <= 84 and m["layer"] in (2, 3, 4)]
+    if not profiles:
+        # Sparse libraries may contain only one or two velocity layers.
+        profiles = [m for m in measurements if 48 <= m["midi"] <= 84]
+    if not profiles:
+        profiles = list(measurements)
     if not profiles:
         return list(BODY_FALLBACK)
     reference = np.asarray(profiles[0]["body_freqs"], dtype=np.float64)
@@ -716,7 +1010,7 @@ def create_header(measurements, output: Path, archive_name: str):
                     )
                 else:
                     amps = [min(4.0, max(0.0, v)) for v in partial["amplitude"]]
-                    ratios = [min(1.04, max(0.96, v)) for v in partial["ratio"]]
+                    ratios = partial_frequency_ratios_for_runtime(partial["ratio"])
                     stereos = partial["stereo"]
                     has_amplitude = partial_curve_has_energy(amps)
                     lines.append(
@@ -796,6 +1090,8 @@ def main():
     parser.add_argument("--report", type=Path)
     parser.add_argument("--measurements", type=Path,
                         help="optional complete per-key/velocity measurement JSON dataset")
+    parser.add_argument("--body-modes", type=Path,
+                        help="optional compact body-mode reference metadata for the runtime measurement engine")
     args = parser.parse_args()
 
     archive = args.input
@@ -823,6 +1119,15 @@ def main():
     result = create_header(measurements, args.output, archive.name)
     result["source_release"] = RELEASE_TAG
     result["source_archive"] = archive.name
+    if args.body_modes:
+        body_metadata = {
+            "body_mode_hz": result["body_modes_hz"],
+            "body_mode_tau_s": result["body_mode_tau_s"],
+            "source_release": RELEASE_TAG,
+        }
+        args.body_modes.parent.mkdir(parents=True, exist_ok=True)
+        args.body_modes.write_text(
+            json.dumps(body_metadata, indent=2), encoding="utf-8")
     result["source_zip_sha256"] = hashlib.sha256(archive.read_bytes()).hexdigest()
     result["sample_sha256"] = {
         f"{m['midi']}-{m['layer']}": m["sha256"] for m in measurements

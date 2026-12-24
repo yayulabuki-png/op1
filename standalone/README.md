@@ -26,6 +26,26 @@ The instrument is a pure synthesis engine. It does not load or play WAV/PCM samp
 - Use the Soft pedal checkbox.
 - Adjust Brightness, Warmth, String Resonance, Room, and Output.
 
+## Measurement engine and measured tone presets
+
+The **Measurement** menu contains **Measure WAV/AIFF or Kontakt-exported folder...**. The **Presets** menu lets you load a saved `.fmpreset` or restore the built-in factory piano. Measurement runs in a separate Python worker process, outside the real-time audio callback; the existing synthesis algorithms, 128-voice renderer, and factory parameter bank remain intact.
+
+For each source file, provide one isolated note recording with its full attack and decay. WAV, AIFF and AIF audio is accepted at 22.05–192 kHz, mono or stereo. Dry, unlooped recordings are preferred. The engine maps MIDI 21–108 and up to four velocity layers per key. It recognizes names such as `INSPiano_Vel01_C3_01.wav`, `C3_vel80.wav`, `C3_layer3.wav` and `MIDI60_vel80.wav`. For other naming schemes, select a CSV with columns `file,midi,layer`; a template is included in `measurement_engine/sample-map-template.csv`. A complete 88-key map and four layers provide the best coverage, but sparse collections can be measured too. Unmeasured key/layer profiles retain factory tuning, partial, envelope and noise parameters. When the preset has its own body-mode frequencies, body excitation is enabled only for profiles measured into that preset so factory coefficients are not applied to incompatible modal frequencies.
+
+The measurement worker requires Python 3.8 or later and the packages in `requirements-measurement.txt`. Install them from the extracted app folder with:
+
+```powershell
+py -3 -m pip install -r .\requirements-measurement.txt
+```
+
+The generated `.fmpreset` stores the measured synthesis parameters (partials, tuning, envelopes, residual-noise bands, stereo curves, decay and body-mode data), not the source PCM recordings. A JSON sidecar contains source names, SHA-256 hashes, key/velocity coverage and measurement summary. Presets are independent files; creating or loading one never overwrites the factory data.
+
+### Kontakt sample workflow
+
+Kontakt instrument files such as `.nki` are not parsed directly. Open the instrument in Kontakt and, where the library permits, use Kontakt's supported sample collection or batch-conversion/export workflow to produce WAV/AIFF files. Some copy-protected libraries do not permit batch conversion. For those, render isolated notes from Kontakt to audio files in a DAW, keeping the key and velocity map, then select the mapping CSV in Fmvst Piano. Do not bypass library protection or assume that an exported sample map contains audio data.
+
+See [`measurement_engine/README.md`](../measurement_engine/README.md) for the command-line workflow and input naming details.
+
 ## Audio output
 
 The standalone provides a single driver selector and a device selector. The available driver choices depend on the Windows audio host APIs built into the app and the drivers installed on the computer:

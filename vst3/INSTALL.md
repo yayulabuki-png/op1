@@ -1,5 +1,31 @@
 # Install the Fmvst Piano VST3
 
+
+## Embedded editor, measurement and presets
+
+The VST3 now opens the same Fmvst Piano control surface as the Windows
+standalone: Brightness, Warmth, String Resonance, Room, Output, continuous
+Sustain Depth, Soft Pedal, and an on-screen 88-key playing surface. MIDI input
+and audio-device selection remain owned by the DAW host.
+
+The **Presets** menu loads a measured `.fmpreset` or restores the factory
+piano. The **Measurement** menu analyzes authorized WAV/AIFF/AIF recordings
+outside the real-time audio callback. The measurement worker and its Python
+requirements are bundled under `Fmvst Piano.vst3/Contents/Resources`.
+
+To enable measurement, install Python 3.8+ and the two dependencies from that
+folder:
+
+```powershell
+py -3 -m pip install -r ".\\Fmvst Piano.vst3\\Contents\\Resources\\requirements-measurement.txt"
+```
+
+A Kontakt `.nki` or `.ncw` container is not imported directly. Export
+uncompressed WAV/AIF through Kontakt when permitted, or render isolated notes
+from Kontakt to WAV/AIFF through a DAW and provide the sample mapping CSV.
+Measured preset data is embedded in the VST3 component state so DAW projects
+retain the selected tone independently of the original preset file.
+
 ## Install
 
 1. Extract the VST3 ZIP.

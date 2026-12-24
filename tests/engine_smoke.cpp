@@ -67,7 +67,7 @@ int main() {
                 return std::fabs(a - b) <= 2e-5f * std::max(1.f, std::fabs(b));
             };
             check(near(actual.cents, source.cents) &&
-                  near(actual.inharmonicity, std::clamp(source.inharmonicity, 1e-7f, 0.03f)) &&
+                  near(actual.inharmonicity, std::clamp(source.inharmonicity, 1e-7f, 0.25f)) &&
                   near(actual.attack, source.attack) &&
                   near(actual.decayT20, source.decayT20) &&
                   near(actual.rms, source.rms) &&
@@ -401,7 +401,7 @@ int main() {
             PianoModel::partialAmplitude(full, 0, 0.40f);
         check(std::fabs(source.cents - full.cents) <= 1e-6f,
               "direct sympathetic pitch equals full velocity-80 lookup");
-        check(std::fabs(std::clamp(source.inharmonicity, 1e-7f, 0.03f) -
+        check(std::fabs(std::clamp(source.inharmonicity, 1e-7f, 0.25f) -
                         full.inharmonicity) <= 1e-6f,
               "direct sympathetic stiffness equals full velocity-80 lookup");
         check(std::fabs(source.decayT20 - full.decayT20) <= 1e-6f,
@@ -426,6 +426,58 @@ int main() {
     }
 
     PianoTone tone;
+
+    // Compare the legacy long-running float recurrence with the voice's
+    // double-phase/256-sample rebase. This test measures angular drift, not
+    // output loudness, and exercises the production oscillator rendering path.
+    constexpr double precisionRate = 48000.0;
+    constexpr double precisionHz = 440.1234;
+    constexpr int precisionSamples = 240000; // Five seconds.
+    const double precisionOmega =
+        6.283185307179586476925286766559 * precisionHz / precisionRate;
+    const float legacyCos = float(std::cos(precisionOmega));
+    const float legacySin = float(std::sin(precisionOmega));
+    float legacyRe = 1.f;
+    float legacyIm = 0.f;
+    for (int sample = 0; sample < precisionSamples; ++sample) {
+        const float nextRe = std::fma(
+            -legacyIm, legacySin, legacyRe * legacyCos);
+        const float nextIm = std::fma(
+            legacyRe, legacySin, legacyIm * legacyCos);
+        legacyRe = nextRe;
+        legacyIm = nextIm;
+    }
+    constexpr double twoPi = 6.283185307179586476925286766559;
+    const double legacyPhaseError = std::fabs(std::remainder(
+        std::atan2(double(legacyIm), double(legacyRe)) -
+            precisionOmega * precisionSamples,
+        twoPi));
+
+    PianoVoice precisionVoice;
+    precisionVoice.prepare(precisionRate);
+    PianoVoice highRatePrecisionVoice;
+    highRatePrecisionVoice.prepare(96000.0);
+    check(precisionVoice.phaseCorrectionPeriodSamplesForTesting() == 256 &&
+          highRatePrecisionVoice.phaseCorrectionPeriodSamplesForTesting() == 512,
+          "double-phase correction cadence scales with host sample rate");
+    precisionVoice.start(0, 60, 127, tone, 9001);
+    bool precisionOutputFinite = true;
+    for (int block = 0; block < precisionSamples / kChunk; ++block) {
+        float precisionLeft[kChunk] = {};
+        float precisionRight[kChunk] = {};
+        precisionVoice.render(precisionLeft, precisionRight, kChunk);
+        precisionOutputFinite = precisionOutputFinite &&
+            finiteBuffer(precisionLeft, kChunk) &&
+            finiteBuffer(precisionRight, kChunk);
+    }
+    const double correctedPhaseError =
+        precisionVoice.maxPhaseCorrectionErrorForTesting();
+    check(precisionOutputFinite && precisionVoice.active,
+          "double-phase oscillator rendering remains finite for long notes");
+    check(correctedPhaseError > 0.0 &&
+          correctedPhaseError * 2.0 < legacyPhaseError,
+          "periodic double-phase rebasing reduces long-run oscillator phase error by over 2x");
+
     PianoVoice voice;
     voice.prepare(48000.0);
     voice.start(0, 60, 96, tone, 1);
@@ -840,6 +892,7 @@ int main() {
             }
         }
     }
+
 
 
     // sympatheticT60() uses the fixed velocity-80 note decay. The scalar

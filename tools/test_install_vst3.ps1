@@ -19,6 +19,19 @@ try {
     if (-not (Test-Path -LiteralPath $installedNotices -PathType Leaf)) {
         throw 'Installed VST3 bundle does not contain THIRD_PARTY_NOTICES.md.'
     }
+    $measurementResources = Join-Path $installed 'Contents/Resources'
+    foreach ($relative in @(
+        'measurement_engine/cli.py',
+        'measurement_engine/preset.py',
+        'measurement_engine/sample-map-template.csv',
+        'requirements-measurement.txt',
+        'tools/generate_meta_piano_data.py'
+    )) {
+        $required = Join-Path $measurementResources $relative
+        if (-not (Test-Path -LiteralPath $required -PathType Leaf)) {
+            throw "Installed VST3 bundle is missing measurement resource: $relative"
+        }
+    }
     $installedBinary = Get-ChildItem -LiteralPath (Join-Path $installed 'Contents') -Recurse -File |
         Where-Object { $_.Extension -eq '.vst3' } |
         Select-Object -First 1

@@ -2,10 +2,12 @@
 // All note/velocity-dependent measurements are kept behind PianoModel.
 #pragma once
 #include "MetaPianoData.h"
+#include "PresetFile.h"
 #include <algorithm>
 #include <array>
 #include <cmath>
 #include <mutex>
+#include <vector>
 
 namespace fmvst {
 
@@ -75,9 +77,67 @@ struct PianoModel {
     static int midi(int i) { return pianodata::kMidi[i]; }
     static int velocity(int i) { return pianodata::kVelocity[i]; }
     static float noiseHz(int i) { return pianodata::kNoiseHz[i]; }
-    static float bodyModeHz(int i) { return pianodata::kBodyHz[i]; }
-    static float bodyModeTau(int i) { return pianodata::kBodyTau[i]; }
-    static float referenceRms() { return pianodata::kReferenceRms; }
+    static float bodyModeHz(int i) {
+        const auto preset = detail::RuntimePresetStore::acquire();
+        return preset.bodyModeHz(i);
+    }
+    static float bodyModeTau(int i) {
+        const auto preset = detail::RuntimePresetStore::acquire();
+        return preset.bodyModeTau(i);
+    }
+    static float referenceRms() {
+        const auto preset = detail::RuntimePresetStore::acquire();
+        return preset.referenceRms();
+    }
+
+    struct SympatheticParameters {
+        float cents = 0.0f;
+        float inharmonicity = 0.0002f;
+        float decayT20 = 2.5f;
+        float fundamentalExcitation = 0.0f;
+    };
+
+    static SympatheticParameters sympatheticParameters(int note) {
+        const int midiNote = std::clamp(note, midi(0), midi(keys() - 1));
+        const int keyIndex = midiNote - midi(0);
+        const auto preset = detail::RuntimePresetStore::acquire();
+        const auto& measured = preset.sympatheticNote(keyIndex);
+        SympatheticParameters out;
+        out.cents = measured.cents;
+        out.inharmonicity = measured.inharmonicity;
+        out.decayT20 = measured.decayT20;
+        out.fundamentalExcitation = measured.partial[0].hasAmplitude
+            ? curve(measured.partial[0].amplitude, pianodata::kPartialTimes,
+                    partialPoints(), 0.40f)
+            : 0.0f;
+        return out;
+    }
+
+    using PresetScope = detail::RuntimePresetStore::Scope;
+
+    static bool loadPresetFromFile(const std::filesystem::path& path,
+                                   std::string* error = nullptr) {
+        return detail::RuntimePresetStore::load(path, error);
+    }
+
+    static bool loadPresetFromBytes(const void* bytes, size_t size,
+                                    std::string* error = nullptr) {
+        return detail::RuntimePresetStore::loadBytes(bytes, size, error);
+    }
+
+    static bool readPresetBytes(const std::filesystem::path& path,
+                                std::vector<char>& bytes,
+                                std::string* error = nullptr) {
+        return detail::RuntimePresetStore::readFileBytes(path, bytes, error);
+    }
+
+    static uint64_t presetGeneration() noexcept {
+        return detail::RuntimePresetStore::generation();
+    }
+
+    static void resetPreset() noexcept {
+        detail::RuntimePresetStore::reset();
+    }
 
     struct Partial {
         float phase = 0.f;
@@ -109,6 +169,7 @@ struct PianoModel {
     };
 
     static Interp lookup(int note, int velocityValue) {
+        const auto preset = detail::RuntimePresetStore::acquire();
         Interp out {};
         out.cents = out.attack = out.decayT20 = out.rms = out.sustainGain = 0.f;
         out.stereoCorr = out.stereoWidthDb = 0.f;
@@ -148,10 +209,10 @@ struct PianoModel {
             kx * vUpper
         };
         const pianodata::Note* src[4] = {
-            &pianodata::kNotes[k0][v0],
-            &pianodata::kNotes[k1][v0],
-            &pianodata::kNotes[k0][v1],
-            &pianodata::kNotes[k1][v1]
+            &preset.note(k0, v0),
+            &preset.note(k1, v0),
+            &preset.note(k0, v1),
+            &preset.note(k1, v1)
         };
         // Integer MIDI notes and velocity layers usually leave half or more
         // source weights exactly zero. Build an ordered active-source list
@@ -264,7 +325,10 @@ struct PianoModel {
                         std::max(0.f, dst.amplitude[point] * invWeightPower));
                     dst.peakAmplitude = std::max(
                         dst.peakAmplitude, dst.amplitude[point]);
-                    dst.ratio[point] = std::clamp(dst.ratio[point] * inv, 0.90f, 1.10f);
+                    dst.ratio[point] = std::clamp(
+                        dst.ratio[point] * inv,
+                        detail::kMinPartialFrequencyRatio,
+                        detail::kMaxPartialFrequencyRatio);
                     dst.stereo[point] = std::clamp(dst.stereo[point] * inv, -0.85f, 0.85f);
                 }
             } else {
@@ -276,7 +340,7 @@ struct PianoModel {
 
         out.attack = std::clamp(out.attack, 0.003f, 0.18f);
         out.decayT20 = std::clamp(out.decayT20, 0.15f, 18.f);
-        out.inharmonicity = std::clamp(out.inharmonicity, 1e-7f, 0.03f);
+        out.inharmonicity = std::clamp(out.inharmonicity, 1e-7f, 0.25f);
         return out;
     }
 
@@ -500,8 +564,9 @@ struct PianoModel {
         const int k1 = k0 + 1;
         const float keyFraction = std::clamp(
             (key - midi(k0)) / float(midi(k1) - midi(k0)), 0.f, 1.f);
-        const float lower = pianodata::kNotes[k0][2].decayT20;
-        const float upper = pianodata::kNotes[k1][2].decayT20;
+        const auto preset = detail::RuntimePresetStore::acquire();
+        const float lower = preset.sympatheticNote(k0).decayT20;
+        const float upper = preset.sympatheticNote(k1).decayT20;
         return std::clamp(
             lower + (upper - lower) * keyFraction, 0.15f, 18.f);
     }

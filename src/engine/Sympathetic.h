@@ -23,25 +23,21 @@ public:
             ? std::clamp(sustainScale, 0.1, 5.0) : 1.0;
         for (int i = 0; i < kStrings; ++i) {
             const int note = kLowest + i;
-            // Sympathetic strings map directly to integer MIDI keys and use
-            // the fixed velocity-80 layer (index 2). Read its note scalars
-            // directly instead of constructing all 128 partial/noise/body curves.
-            const auto& measuredNote = pianodata::kNotes[i][2];
+            // Sympathetic strings map directly to integer MIDI keys. The model
+            // adapter prefers the measured velocity-80 profile and falls back to
+            // the nearest custom layer before using the factory profile.
+            const auto measuredNote = PianoModel::sympatheticParameters(note);
             const double cents = measuredNote.cents;
             const double b = std::clamp(
-                double(measuredNote.inharmonicity), 1e-7, 0.03);
+                double(measuredNote.inharmonicity), 1e-7, 0.25);
             const double base = 440.0 * std::pow(
                 2.0, (note - 69) / 12.0 + cents / 1200.0);
             // Keep the measured fundamental tuning and add a small stiffness
             // correction to the resonator's effective centre frequency.
             const double f = base * std::sqrt((1.0 + b) / (1.0 + 0.35 * b));
             om[i] = 6.283185307179586 * f / sr;
-            const float fundamentalExcitation = measuredNote.partial[0].hasAmplitude
-                ? PianoModel::curve(
-                    measuredNote.partial[0].amplitude, pianodata::kPartialTimes,
-                    PianoModel::partialPoints(), 0.40f)
-                : 0.f;
-            coupling[i] = std::clamp(0.20f + 0.80f * fundamentalExcitation, 0.12f, 0.95f);
+            coupling[i] = std::clamp(
+                0.20f + 0.80f * measuredNote.fundamentalExcitation, 0.12f, 0.95f);
             const double closedRadius = std::exp(-6.90775527898 / (0.075 * sr));
             const float measuredT60 = std::clamp(
                 measuredNote.decayT20 * 3.0f, 0.45f, 7.0f);

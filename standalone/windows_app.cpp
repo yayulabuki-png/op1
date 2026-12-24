@@ -1,6 +1,9 @@
 // Native Windows standalone piano with WinMM MIDI and selectable Windows audio APIs.
 #include <windows.h>
 #include <windowsx.h>
+#include <commdlg.h>
+#include <shlobj.h>
+#include <objbase.h>
 #include <mmsystem.h>
 #include <commctrl.h>
 #include <avrt.h>
@@ -26,6 +29,8 @@
 #include <memory>
 #include <iterator>
 #include <fstream>
+#include <filesystem>
+#include <mutex>
 #include <sstream>
 #include <limits>
 #include <string>
@@ -56,6 +61,10 @@ constexpr int kSampleRateComboId = 2104;
 constexpr int kBufferSizeComboId = 2105;
 constexpr int kRefreshAudioButtonId = 2110;
 constexpr int kVoiceCount = 128;
+constexpr UINT kMenuMeasureFolder = 41001;
+constexpr UINT kMenuLoadPreset = 41002;
+constexpr UINT kMenuFactoryPreset = 41003;
+constexpr UINT kMeasurementCompleteMessage = WM_APP + 12;
 
 enum ParameterId {
     kBrightness = 1,
@@ -882,6 +891,8 @@ public:
     }
 
     ~App() {
+        if (measurementWorker.joinable())
+            measurementWorker.join();
         stopMidi();
         stopAudio();
         if (portAudioInitialized) {
@@ -894,6 +905,10 @@ public:
         }
         if (backgroundBrush != nullptr)
             DeleteObject(backgroundBrush);
+        if (menuBar != nullptr) {
+            DestroyMenu(menuBar);
+            menuBar = nullptr;
+        }
         for (HGDIOBJ object : {reinterpret_cast<HGDIOBJ>(controlBackgroundBrush),
                                reinterpret_cast<HGDIOBJ>(panelBrush),
                                reinterpret_cast<HGDIOBJ>(accentBrush),
@@ -931,7 +946,7 @@ public:
         constexpr DWORD windowStyle = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU |
                                       WS_MINIMIZEBOX | WS_CLIPCHILDREN;
         RECT windowRect {0, 0, 800, 600};
-        if (!AdjustWindowRectEx(&windowRect, windowStyle, FALSE, 0))
+        if (!AdjustWindowRectEx(&windowRect, windowStyle, TRUE, 0))
             return 2;
         hwnd = CreateWindowExW(
             0, kWindowClass, kWindowTitle, windowStyle,
@@ -941,6 +956,7 @@ public:
             nullptr, nullptr, instance, this);
         if (hwnd == nullptr)
             return 2;
+        createApplicationMenu();
 
         ShowWindow(hwnd, showCommand);
         UpdateWindow(hwnd);
@@ -1029,6 +1045,10 @@ private:
                 handleCommand(LOWORD(wParam), HIWORD(wParam));
                 return 0;
 
+            case kMeasurementCompleteMessage:
+                completeMeasurement();
+                return 0;
+
             case WM_LBUTTONDOWN:
                 handleMouseDown(GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam));
                 return 0;
@@ -1091,6 +1111,338 @@ private:
                 return DefWindowProcW(hwnd, message, wParam, lParam);
         }
         return DefWindowProcW(hwnd, message, wParam, lParam);
+    }
+
+    void createApplicationMenu() {
+        if (hwnd == nullptr)
+            return;
+        menuBar = CreateMenu();
+        HMENU presetMenu = CreatePopupMenu();
+        HMENU measurementMenu = CreatePopupMenu();
+        if (menuBar == nullptr || presetMenu == nullptr || measurementMenu == nullptr) {
+            if (presetMenu != nullptr) DestroyMenu(presetMenu);
+            if (measurementMenu != nullptr) DestroyMenu(measurementMenu);
+            if (menuBar != nullptr) DestroyMenu(menuBar);
+            menuBar = nullptr;
+            return;
+        }
+
+        AppendMenuW(presetMenu, MF_STRING, kMenuLoadPreset, L"Load measured tone preset...");
+        AppendMenuW(presetMenu, MF_STRING, kMenuFactoryPreset, L"Restore factory piano");
+        AppendMenuW(measurementMenu, MF_STRING, kMenuMeasureFolder,
+                    L"Measure WAV/AIFF or Kontakt-exported folder...");
+        AppendMenuW(menuBar, MF_POPUP, reinterpret_cast<UINT_PTR>(presetMenu), L"Presets");
+        AppendMenuW(menuBar, MF_POPUP, reinterpret_cast<UINT_PTR>(measurementMenu), L"Measurement");
+        SetMenu(hwnd, menuBar);
+        DrawMenuBar(hwnd);
+    }
+
+    static bool chooseMeasurementFolder(std::filesystem::path& folder, HWND owner) {
+        BROWSEINFOW browse {};
+        browse.hwndOwner = owner;
+        browse.lpszTitle = L"Choose a folder containing isolated piano-note WAV/AIFF recordings";
+        browse.ulFlags = BIF_RETURNONLYFSDIRS | BIF_NEWDIALOGSTYLE | BIF_EDITBOX;
+
+        // SHBrowseForFolderW's new-style dialog requires an initialized COM
+        // apartment. Keep the initialization scoped to this UI-thread dialog
+        // and balance both S_OK and S_FALSE with OleUninitialize.
+        const HRESULT oleResult = OleInitialize(nullptr);
+        if (FAILED(oleResult)) {
+            MessageBoxW(owner,
+                L"The folder picker could not initialize the Windows shell dialog.",
+                L"Fmvst Measurement Engine", MB_OK | MB_ICONERROR);
+            return false;
+        }
+        PIDLIST_ABSOLUTE item = SHBrowseForFolderW(&browse);
+        OleUninitialize();
+        if (item == nullptr)
+            return false;
+        wchar_t selected[MAX_PATH] {};
+        const bool ok = SHGetPathFromIDListW(item, selected) != FALSE;
+        CoTaskMemFree(item);
+        if (!ok)
+            return false;
+        folder = selected;
+        return true;
+    }
+
+    static bool chooseOptionalMapping(std::filesystem::path& mapping, HWND owner) {
+        wchar_t fileName[32768] {};
+        OPENFILENAMEW dialog {};
+        dialog.lStructSize = sizeof(dialog);
+        dialog.hwndOwner = owner;
+        dialog.lpstrFilter = L"Sample mapping CSV (*.csv)\0*.csv\0All files (*.*)\0*.*\0\0";
+        dialog.lpstrFile = fileName;
+        dialog.nMaxFile = static_cast<DWORD>(std::size(fileName));
+        dialog.lpstrTitle = L"Optional: map exported sample filenames to MIDI keys and velocity layers";
+        dialog.Flags = OFN_EXPLORER | OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST |
+                       OFN_NOCHANGEDIR | OFN_HIDEREADONLY;
+        if (!GetOpenFileNameW(&dialog))
+            return false; // Cancel means the measurement engine will infer names.
+        mapping = fileName;
+        return true;
+    }
+
+    static bool choosePresetOutput(std::filesystem::path& output, HWND owner) {
+        wchar_t fileName[32768] = L"Measured Tone.fmpreset";
+        OPENFILENAMEW dialog {};
+        dialog.lStructSize = sizeof(dialog);
+        dialog.hwndOwner = owner;
+        dialog.lpstrFilter = L"Fmvst measured tone preset (*.fmpreset)\0*.fmpreset\0\0";
+        dialog.lpstrFile = fileName;
+        dialog.nMaxFile = static_cast<DWORD>(std::size(fileName));
+        dialog.lpstrDefExt = L"fmpreset";
+        dialog.lpstrTitle = L"Save the measured tone as a separate preset";
+        dialog.Flags = OFN_EXPLORER | OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST |
+                       OFN_NOCHANGEDIR | OFN_HIDEREADONLY;
+        if (!GetSaveFileNameW(&dialog))
+            return false;
+        output = fileName;
+        return true;
+    }
+
+    static bool choosePresetInput(std::filesystem::path& input, HWND owner) {
+        wchar_t fileName[32768] {};
+        OPENFILENAMEW dialog {};
+        dialog.lStructSize = sizeof(dialog);
+        dialog.hwndOwner = owner;
+        dialog.lpstrFilter = L"Fmvst measured tone preset (*.fmpreset)\0*.fmpreset\0All files (*.*)\0*.*\0\0";
+        dialog.lpstrFile = fileName;
+        dialog.nMaxFile = static_cast<DWORD>(std::size(fileName));
+        dialog.lpstrTitle = L"Load a measured tone preset";
+        dialog.Flags = OFN_EXPLORER | OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST |
+                       OFN_NOCHANGEDIR | OFN_HIDEREADONLY;
+        if (!GetOpenFileNameW(&dialog))
+            return false;
+        input = fileName;
+        return true;
+    }
+
+    static std::wstring quoteProcessArgument(const std::wstring& value) {
+        std::wstring quoted = L"\"";
+        for (wchar_t character : value) {
+            if (character == L'\"')
+                quoted += L'\\';
+            quoted += character;
+        }
+        quoted += L'\"';
+        return quoted;
+    }
+
+    static std::wstring findExecutableOnPath(const wchar_t* name) {
+        std::vector<wchar_t> buffer(32768, L'\0');
+        const DWORD length = SearchPathW(
+            nullptr, name, nullptr, static_cast<DWORD>(buffer.size()),
+            buffer.data(), nullptr);
+        if (length == 0 || length >= buffer.size())
+            return {};
+        return std::wstring(buffer.data(), length);
+    }
+
+    void beginMeasurementWorkflow() {
+        if (measurementRunning.load(std::memory_order_acquire)) {
+            MessageBoxW(hwnd, L"The measurement engine is already running.",
+                        L"Fmvst Piano", MB_OK | MB_ICONINFORMATION);
+            return;
+        }
+
+        std::filesystem::path inputFolder;
+        if (!chooseMeasurementFolder(inputFolder, hwnd))
+            return;
+
+        std::filesystem::path mapping;
+        const bool hasMapping = chooseOptionalMapping(mapping, hwnd);
+
+        std::filesystem::path output;
+        if (!choosePresetOutput(output, hwnd))
+            return;
+
+        if (measurementWorker.joinable())
+            measurementWorker.join();
+
+        measurementRunning.store(true, std::memory_order_release);
+        setStatus(L"Measurement engine running outside the audio callback...");
+        const std::filesystem::path folderCopy = inputFolder;
+        const std::filesystem::path mappingCopy = mapping;
+        const std::filesystem::path outputCopy = output;
+        const bool useMapping = hasMapping;
+
+        measurementWorker = std::thread([this, folderCopy, mappingCopy,
+                                         outputCopy, useMapping] {
+            DWORD exitCode = 1;
+            DWORD launchError = ERROR_SUCCESS;
+            const std::filesystem::path executablePath = [] {
+                std::vector<wchar_t> buffer(32768, L'\0');
+                const DWORD length = GetModuleFileNameW(
+                    nullptr, buffer.data(), static_cast<DWORD>(buffer.size()));
+                return length == 0 || length >= buffer.size()
+                    ? std::filesystem::path{}
+                    : std::filesystem::path(std::wstring(buffer.data(), length));
+            }();
+            const std::filesystem::path appDirectory = executablePath.empty()
+                ? std::filesystem::current_path() : executablePath.parent_path();
+            const std::filesystem::path script =
+                appDirectory / L"measurement_engine" / L"cli.py";
+            const std::filesystem::path logPath =
+                appDirectory / L"measurement-engine.log";
+
+            std::wstring python = findExecutableOnPath(L"python.exe");
+            const bool usePythonLauncher = python.empty();
+            if (usePythonLauncher)
+                python = findExecutableOnPath(L"py.exe");
+
+            if (python.empty() || !std::filesystem::exists(script)) {
+                launchError = ERROR_FILE_NOT_FOUND;
+            } else {
+                SECURITY_ATTRIBUTES security {};
+                security.nLength = sizeof(security);
+                security.bInheritHandle = TRUE;
+                HANDLE log = CreateFileW(
+                    logPath.c_str(), GENERIC_WRITE, FILE_SHARE_READ,
+                    &security, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+                STARTUPINFOW startup {};
+                startup.cb = sizeof(startup);
+                if (log != INVALID_HANDLE_VALUE) {
+                    startup.dwFlags = STARTF_USESTDHANDLES;
+                    startup.hStdInput = log; // Measurement CLI never reads stdin; keep all redirected handles valid.
+                    startup.hStdOutput = log;
+                    startup.hStdError = log;
+                }
+
+                std::wstring command = quoteProcessArgument(python);
+                command += usePythonLauncher ? L" -3 " : L" ";
+                command += quoteProcessArgument(script.wstring());
+                command += L" --input-dir " + quoteProcessArgument(folderCopy.wstring());
+                command += L" --output " + quoteProcessArgument(outputCopy.wstring());
+                command += L" --name " + quoteProcessArgument(outputCopy.stem().wstring());
+                if (useMapping)
+                    command += L" --mapping " + quoteProcessArgument(mappingCopy.wstring());
+
+                std::vector<wchar_t> mutableCommand(command.begin(), command.end());
+                mutableCommand.push_back(L'\0');
+                PROCESS_INFORMATION process {};
+                const BOOL created = CreateProcessW(
+                    python.c_str(), mutableCommand.data(), nullptr, nullptr,
+                    log != INVALID_HANDLE_VALUE, CREATE_NO_WINDOW, nullptr,
+                    appDirectory.c_str(), &startup, &process);
+                if (log != INVALID_HANDLE_VALUE)
+                    CloseHandle(log);
+
+                if (!created) {
+                    launchError = GetLastError();
+                } else {
+                    WaitForSingleObject(process.hProcess, INFINITE);
+                    if (!GetExitCodeProcess(process.hProcess, &exitCode))
+                        exitCode = 1;
+                    CloseHandle(process.hThread);
+                    CloseHandle(process.hProcess);
+                }
+            }
+
+            {
+                std::lock_guard<std::mutex> guard(measurementResultMutex);
+                measurementOutputPath = outputCopy;
+                measurementLogPath = logPath;
+                measurementExitCode = exitCode;
+                measurementLaunchError = launchError;
+            }
+            measurementRunning.store(false, std::memory_order_release);
+            if (hwnd != nullptr)
+                PostMessageW(hwnd, kMeasurementCompleteMessage, 0, 0);
+        });
+    }
+
+    void completeMeasurement() {
+        std::filesystem::path output;
+        DWORD exitCode = 1;
+        DWORD launchError = ERROR_SUCCESS;
+        {
+            std::lock_guard<std::mutex> guard(measurementResultMutex);
+            output = measurementOutputPath;
+            exitCode = measurementExitCode;
+            launchError = measurementLaunchError;
+        }
+
+        if (exitCode != 0) {
+            wchar_t message[1024] {};
+            if (launchError != ERROR_SUCCESS) {
+                swprintf_s(message,
+                    L"Could not start the offline measurement engine (Windows error %lu).\n"
+                    L"Install Python 3 and run: python -m pip install numpy soundfile",
+                    launchError);
+            } else {
+                swprintf_s(message,
+                    L"Audio measurement failed (exit code %lu).\n"
+                    L"Review measurement-engine.log in the Fmvst Piano folder.\n"
+                    L"Input files must be isolated note recordings with a MIDI/velocity mapping.",
+                    exitCode);
+            }
+            setStatus(L"Measurement failed; the previous tone remains active.");
+            MessageBoxW(hwnd, message, L"Fmvst Measurement Engine",
+                        MB_OK | MB_ICONWARNING);
+            return;
+        }
+
+        std::string error;
+        stopAudio();
+        const bool loaded = PianoModel::loadPresetFromFile(output, &error);
+        renderer->prepare(currentAudioRate);
+        startAudio();
+        if (!loaded) {
+            setStatus(L"Preset generated but could not be loaded; previous tone remains active.");
+            const std::wstring detail(error.begin(), error.end());
+            const std::wstring message =
+                L"The measurement completed, but the preset file could not be loaded.\n" + detail;
+            MessageBoxW(hwnd, message.c_str(), L"Fmvst Measurement Engine",
+                        MB_OK | MB_ICONERROR);
+            return;
+        }
+
+        const std::wstring status = L"Measured tone active: " + output.filename().wstring();
+        setStatus(status.c_str());
+        InvalidateRect(hwnd, nullptr, FALSE);
+    }
+
+    void loadMeasuredPresetDialog() {
+        if (measurementRunning.load(std::memory_order_acquire)) {
+            MessageBoxW(hwnd, L"Wait for the measurement to finish before changing presets.",
+                        L"Fmvst Piano", MB_OK | MB_ICONINFORMATION);
+            return;
+        }
+        std::filesystem::path input;
+        if (!choosePresetInput(input, hwnd))
+            return;
+        std::string error;
+        stopAudio();
+        const bool loaded = PianoModel::loadPresetFromFile(input, &error);
+        renderer->prepare(currentAudioRate);
+        startAudio();
+        if (!loaded) {
+            const std::wstring detail(error.begin(), error.end());
+            const std::wstring message =
+                L"The selected .fmpreset could not be loaded.\n" + detail;
+            MessageBoxW(hwnd, message.c_str(), L"Fmvst Piano",
+                        MB_OK | MB_ICONERROR);
+            setStatus(L"Preset load failed; previous tone remains active.");
+            return;
+        }
+        const std::wstring status = L"Measured tone active: " + input.filename().wstring();
+        setStatus(status.c_str());
+        InvalidateRect(hwnd, nullptr, FALSE);
+    }
+
+    void restoreFactoryPreset() {
+        if (measurementRunning.load(std::memory_order_acquire)) {
+            MessageBoxW(hwnd, L"Wait for the measurement to finish before changing presets.",
+                        L"Fmvst Piano", MB_OK | MB_ICONINFORMATION);
+            return;
+        }
+        stopAudio();
+        PianoModel::resetPreset();
+        renderer->prepare(currentAudioRate);
+        startAudio();
+        setStatus(L"Factory measured piano restored.");
+        InvalidateRect(hwnd, nullptr, FALSE);
     }
 
     void initializeUi() {
@@ -1278,7 +1630,13 @@ private:
     }
 
     void handleCommand(int id, int notification) {
-        if (id == 2101 && notification == CBN_SELCHANGE) {
+        if (id == kMenuMeasureFolder && notification == 0) {
+            beginMeasurementWorkflow();
+        } else if (id == kMenuLoadPreset && notification == 0) {
+            loadMeasuredPresetDialog();
+        } else if (id == kMenuFactoryPreset && notification == 0) {
+            restoreFactoryPreset();
+        } else if (id == 2101 && notification == CBN_SELCHANGE) {
             changeMidiDevice();
         } else if (id == kAudioApiComboId && notification == CBN_SELCHANGE) {
             changeAudioDriver();
@@ -3525,6 +3883,14 @@ public:
 private:
     CommandQueue commands;
     std::unique_ptr<PianoRenderer> renderer;
+    HMENU menuBar = nullptr;
+    std::thread measurementWorker;
+    std::atomic<bool> measurementRunning {false};
+    std::mutex measurementResultMutex;
+    std::filesystem::path measurementOutputPath;
+    std::filesystem::path measurementLogPath;
+    DWORD measurementExitCode = 1;
+    DWORD measurementLaunchError = ERROR_SUCCESS;
     HBRUSH backgroundBrush = nullptr;
     HBRUSH controlBackgroundBrush = nullptr;
     HBRUSH panelBrush = nullptr;

@@ -21,6 +21,118 @@ The standalone currently targets Windows x64. The CI runs its headless renderer 
 
 The standalone renderer supports **128 simultaneous voices**. On multi-core systems it creates up to sixteen persistent render lanes during engine preparation (the audio callback is one lane and up to fifteen worker threads provide the others). At 24 or more active voices and blocks of at least 128 frames, active voice slots are compacted and interleaved across sixteen pitch-spread groups to balance low- and high-register oscillator cost. The callback receives an equal fixed share while remaining jobs are dynamically claimed in eight-voice batches by worker lanes into private mix buffers; this bounds callback work and reduces atomic claim traffic. Steady-state harmonic frequency/stereo coefficients refresh every 96 samples at low polyphony and 128 samples at 64+ active voices, while pitch glides retain the original 32-sample update cadence and the 32-sample synthesis kernels, envelopes, and noise remain unchanged. Smaller blocks and lower voice counts stay on the serial path to avoid worker wake-up overhead. Worker threads request the Windows MMCSS Pro Audio profile where available. The VST3 instrument also supports 128 voices; it renders on the host's processing thread rather than creating a private pool per plug-in instance, avoiding hidden thread oversubscription when the host schedules multiple instances.
 
+## Offline measurement and custom tone presets
+
+The Windows standalone includes separate **Measurement** and **Presets** menus.
+The measurement worker is an offline Python module and never runs inside the
+real-time audio callback or rewrites the factory parameter bank. It accepts
+authorized, isolated WAV/AIFF/AIF note recordings (mono or stereo, 22.05–192 kHz)
+with MIDI/velocity mapping for keys 21–108 and up to four velocity layers.
+Use the included CSV mapping template when filenames do not identify a key and
+layer. Dry, unlooped recordings with the complete attack and natural decay are
+recommended.
+
+To enable measurement in the extracted standalone package, install its
+optional worker dependencies:
+
+```powershell
+py -3 -m pip install -r .\\requirements-measurement.txt
+```
+
+The **Measurement** menu creates a separate `.fmpreset` file containing
+measured synthesis parameters only, not the source PCM recordings. The
+**Presets** menu loads that file or restores the built-in factory piano.
+Sparse presets use factory note profiles for unmeasured key/layer pairs.
+Both the Standalone and embedded VST3 editors provide Presets and Measurement
+menus. VST3 MIDI and audio routing remain host-controlled, and measured banks
+are isolated per plug-in instance.
+
+Kontakt's `.nki`, `.nkm`, `.nkb`, `.nkx`, and `.ncw` containers are not
+parsed directly. For libraries that permit export, use Kontakt's **Collect
+Samples / Batch Compress** feature and choose **Uncompressed WAV / AIF** as
+the destination format. If extraction is restricted or unavailable, render
+isolated notes from Kontakt to WAV/AIFF in a DAW and provide their MIDI/layer
+mapping. Do not bypass library protection. See
+[`measurement_engine/README.md`](measurement_engine/README.md) and
+[`docs/KONTAKT_SAMPLE_MEASUREMENT.md`](docs/KONTAKT_SAMPLE_MEASUREMENT.md).
+
+## VST3 editor and custom tone presets
+
+The VST3 instrument has a native embedded editor that mirrors the Standalone
+piano controls and visual layout: Brightness, Warmth, String Resonance, Room,
+Output, continuous Sustain Depth, Soft Pedal, and an interactive 88-key
+keyboard. MIDI routing and audio-device settings remain host-controlled.
+Its **Presets** and **Measurement** menus load measured-tone presets, restore
+the factory piano, and run the separate offline WAV/AIFF/AIF measurement
+worker. The worker is packaged inside the VST3 bundle under
+`Contents/Resources`. See [`vst3/INSTALL.md`](vst3/INSTALL.md) for Python
+setup and Kontakt-export workflow.
+
+Measured preset data is stored in each VST3 instance and embedded in the
+component state saved by the DAW. Separate plugin instances can therefore use
+different measured tones without changing one another or the factory piano.
+
+## Precision improvements
+
+The synthesis engine keeps the existing AVX2/SSE2 float kernels for real-time
+throughput, but each oscillator now has an independent double-precision phase
+and angular-increment tracker. The rendered float oscillator state is rebased from that reference
+approximately every 5.33 ms (256 samples at 48 kHz, 512 samples at 96 kHz),
+limiting long-note phase drift and unit-circle amplitude drift without
+performing trigonometric corrections on every audio block. Pitch glides and
+the existing measured frequency/stereo refresh schedule are retained.
+
+The offline measurement engine reads source samples as float64 at their
+native rate (22.05–192 kHz), supports mono/stereo WAV and AIFF, and selects
+the strongest of mid, side, left, and right for pitch/envelope analysis so
+anti-phase stereo does not silently cancel the source. It records left/right
+measurements independently for stereo width and residual-noise position.
+The bounded time-domain DFT refinement now applies to the fundamental and
+every detected stable partial; its stable-frequency correction is carried into
+the partial's time-varying frequency trajectory. Initial sine-phase is
+estimated with a direct complex DFT at the onset reference time. The `.fmpreset`
+writer now emits format version 2 for the expanded 0.25x–65.0x partial-ratio
+range. The runtime continues to read version-1 presets with their historical
+32.0x ceiling, while older plug-in builds reject version 2 instead of silently
+truncating its higher ratios. Runtime parameters remain stored as float32.
+
+The JSON sidecar reports source sample format/rate, channel RMS and selected
+analysis channel, clipping fraction, DC bias relative to signal level,
+spectral centroid/flatness, FFT-bin spacing, refinement offsets, partial
+coverage, and per-partial decay-fit coverage.
+The analyzer estimates low-order stiff-string inharmonicity to locate stretched
+high-order partials and preserves each measured partial-frequency ratio from
+0.25x to 65.0x through the generated data and preset paths. The 65.0x
+ceiling covers the stiff-string model's theoretical maximum (about 64.006x
+at partial 128 and inharmonicity 0.25). The synthesis engine still omits
+partials above its documented audible render limit. Version-2 presets preserve
+ratios above 32.0x; older plug-in builds reject these files instead of silently
+truncating them, so use the matching current build for strongly inharmonic tones.
+ It warns about clipped, biased,
+phase-cancelled, short, or weakly measured sources instead of presenting every
+import as a complete model.
+
+Precision regression targets are explicit and unchanged: synthetic inharmonic
+piano tones from bass through treble must show at least a 2x reduction in
+fundamental-frequency error relative to the previous FFT/parabolic estimate;
+multirate partial-frequency estimates and onset-referenced sine phase have
+separate regression coverage; the synthesis test compares the corrected
+phase-drift bound with a five-second uncorrected float recurrence and still
+requires at least a 2x improvement. These are controlled numerical regression
+targets, not a claim that every source recording or playback environment has
+universally halved perceptual error.
+
+The synthesis model remains a pitched 88-key/four-layer instrument with 128
+partial slots, ten residual-noise bands, and 24 resonant body modes. It cannot
+infer missing key/velocity recordings, separate arbitrary polyphonic mixtures,
+or reproduce unknown microphone/room processing exactly. Capture isolated
+notes with the full attack and natural decay for every intended key/layer.
+Mono/stereo source files are supported; multichannel surround audio requires a
+documented downmix or isolated stereo render before measurement. High-resolution
+recording cannot restore harmonics lost to clipping, noisy capture, phase
+cancellation, or missing source material; those limitations remain visible in
+the measurement-quality report.
+
 ## Windows build
 
 Requirements: Visual Studio 2022 C++ workload, CMake 3.25+, Git, and Python 3.8+ with NumPy and SoundFile (`python -m pip install numpy soundfile`). The first configure downloads the pinned Meta Piano v1.0.1 24-bit / 48 kHz WAV release and generates a compact measured parameter bank; keep network access available for that first configure.
