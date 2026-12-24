@@ -18,8 +18,8 @@ public:
     static constexpr int kOsc = PianoModel::partials() * 2;
     static constexpr int kBody = PianoModel::bodyModes();
     // Measured pitch/stereo trajectories are smooth; refresh expensive
-    // oscillator sin/cos coefficients at 64-sample intervals, while keeping
-    // the audio/envelope/noise kernels at their native 32-sample granularity.
+    // oscillator sin/cos coefficients at 96-sample intervals in steady state,
+    // while retaining 32-sample updates during pitch glide and for audio kernels.
     static constexpr int kOscillatorRefreshPeriodSamples = 96;
 
     bool active = false, held = false, sustained = false, dying = false;

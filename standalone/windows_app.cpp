@@ -452,18 +452,13 @@ private:
         }
     }
 
-    // Dynamic batched voice claiming balances notes with different oscillator
-    // counts and decay states. Only active slots enter the job list, and each
-    // lane writes to its own preallocated mix buffer.
-    void renderVoiceJobs(int frames, int activeVoiceCount,
-                         float* mixLeft, float* mixRight,
-                         int& processedVoiceJobs) noexcept {
-        std::fill_n(mixLeft, frames, 0.0f);
-        std::fill_n(mixRight, frames, 0.0f);
-        processedVoiceJobs = 0;
+    void renderVoiceJobsClaimRemaining(
+        int frames, int activeVoiceCount,
+        float* mixLeft, float* mixRight,
+        int& processedVoiceJobs) noexcept {
         for (;;) {
-            // Claim two adjacent active slots per atomic operation. This halves
-            // contention while retaining small batches for dynamic load balance.
+            // Claim four adjacent active slots per atomic operation while
+            // retaining small batches for dynamic load balance.
             const int firstJob =
                 nextVoiceIndex.fetch_add(kVoiceClaimBatch, std::memory_order_relaxed);
             if (firstJob >= activeVoiceCount)
@@ -473,6 +468,19 @@ private:
             renderVoiceJobRange(firstJob, lastJob, frames, mixLeft, mixRight,
                                 processedVoiceJobs);
         }
+    }
+
+    // Dynamic batched voice claiming balances notes with different oscillator
+    // counts and decay states. Only active slots enter the job list, and each
+    // lane writes to its own preallocated mix buffer.
+    void renderVoiceJobs(int frames, int activeVoiceCount,
+                         float* mixLeft, float* mixRight,
+                         int& processedVoiceJobs) noexcept {
+        std::fill_n(mixLeft, frames, 0.0f);
+        std::fill_n(mixRight, frames, 0.0f);
+        processedVoiceJobs = 0;
+        renderVoiceJobsClaimRemaining(frames, activeVoiceCount,
+                                      mixLeft, mixRight, processedVoiceJobs);
     }
 
     void renderVoiceJobsSerial(int frames, int activeVoiceCount,
@@ -505,16 +513,11 @@ private:
             laneCount = std::min(renderWorkerCount, usefulLanes);
         }
 
-        // Reset the lock-free job counter before waking any worker. Each voice
-        // slot is claimed exactly once; the callback thread is also a worker.
-        nextVoiceIndex.store(0, std::memory_order_relaxed);
         for (int laneIndex = 0; laneIndex < laneCount; ++laneIndex) {
             auto& lane = renderLanes[static_cast<size_t>(laneIndex)];
             lane.frameCount = frames;
             lane.activeVoiceCount = activeVoices;
             lane.processedVoiceJobs = 0;
-            if (laneIndex > 0)
-                SetEvent(lane.workEvent);
         }
 
         auto& mainLane = renderLanes[0];
@@ -522,9 +525,26 @@ private:
             ? std::chrono::steady_clock::now()
             : std::chrono::steady_clock::time_point{};
         if (laneCount > 1) {
-            renderVoiceJobs(frames, activeVoices,
-                            mainLane.left.data(), mainLane.right.data(),
-                            mainLane.processedVoiceJobs);
+            // Reserve an equal initial share for the real-time callback before
+            // waking the sleeping workers. This guarantees the audio thread
+            // participates even when worker wake-up wins the next job claim.
+            const int mainQuota =
+                (activeVoices + laneCount - 1) / laneCount;
+            std::fill_n(mainLane.left.data(), frames, 0.0f);
+            std::fill_n(mainLane.right.data(), frames, 0.0f);
+            mainLane.processedVoiceJobs = 0;
+            renderVoiceJobRange(0, mainQuota, frames,
+                                mainLane.left.data(), mainLane.right.data(),
+                                mainLane.processedVoiceJobs);
+            nextVoiceIndex.store(mainQuota, std::memory_order_relaxed);
+
+            // The callback now has useful DSP work in progress; wake workers
+            // and let every lane, including the callback, pull remaining jobs.
+            for (int laneIndex = 1; laneIndex < laneCount; ++laneIndex)
+                SetEvent(renderLanes[static_cast<size_t>(laneIndex)].workEvent);
+            renderVoiceJobsClaimRemaining(
+                frames, activeVoices, mainLane.left.data(), mainLane.right.data(),
+                mainLane.processedVoiceJobs);
         } else {
             // Serial fallback avoids atomic job claims altogether.
             renderVoiceJobsSerial(frames, activeVoices,
