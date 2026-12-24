@@ -38,11 +38,11 @@ def normalize_layer(value: int) -> int:
         return value
     if 16 <= value <= 32:
         return 1
-    if value <= 64:
+    if 33 <= value <= 64:
         return 2
-    if value <= 96:
+    if 65 <= value <= 96:
         return 3
-    if value <= 127:
+    if 97 <= value <= 127:
         return 4
     raise ValueError(f"invalid velocity/layer value: {value}")
 
