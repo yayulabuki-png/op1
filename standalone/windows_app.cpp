@@ -3364,7 +3364,8 @@ public:
         // Exercise actual callback sizes used by the UI. A 1024-frame buffer
         // must trigger one worker dispatch, not four 256-frame dispatches.
         // Record callback tail latency at each size as well as dispatch count.
-        for (const int callbackFrames : {256, 512, 1024}) {
+        constexpr std::array<int, 3> callbackSizes = {256, 512, 1024};
+        for (const int callbackFrames : callbackSizes) {
             CommandQueue bufferQueue;
             auto bufferRenderer =
                 std::make_unique<PianoRenderer>(bufferQueue);
@@ -3395,6 +3396,7 @@ public:
             callbackTimes.reserve(measuredBlocks);
             double callbackTotal = 0.0;
             double callbackMaximum = 0.0;
+            size_t clippedPcmSamples = 0;
             for (int block = 0; block < measuredBlocks; ++block) {
                 const auto begin = std::chrono::steady_clock::now();
                 bufferRenderer->renderPcm16(bufferPcm.data(), callbackFrames);
@@ -3403,6 +3405,10 @@ public:
                 callbackTimes.push_back(elapsed);
                 callbackTotal += elapsed;
                 callbackMaximum = std::max(callbackMaximum, elapsed);
+                for (const short sample : bufferPcm) {
+                    if (sample == 32767 || sample == -32767)
+                        ++clippedPcmSamples;
+                }
             }
             if (bufferRenderer->activeVoiceCountForTesting() != kVoiceCount)
                 return false;
@@ -3417,11 +3423,81 @@ public:
             std::printf(
                 "128-voice buffer jitter: frames=%d, internal_dispatches=%llu, "
                 "mean=%.3f ms, p95=%.3f ms, max=%.3f ms, deadline=%.3f ms, "
-                "misses=%zu\\n",
+                "misses=%zu, clipped_samples=%zu\\n",
                 callbackFrames,
                 static_cast<unsigned long long>(initialDispatches),
                 callbackTotal / measuredBlocks, callbackP95, callbackMaximum,
-                callbackDeadline, callbackMisses);
+                callbackDeadline, callbackMisses, clippedPcmSamples);
+        }
+        // Repeat the 1024-frame sustained test with all sixteen lanes. This
+        // separates callback block-size effects from worker-count/scheduling
+        // effects on machines with more than four logical processors.
+        {
+            CommandQueue fullPoolQueue;
+            auto fullPoolRenderer =
+                std::make_unique<PianoRenderer>(fullPoolQueue);
+            fullPoolRenderer->setRenderWorkerCountForTesting(16);
+            fullPoolRenderer->setProfilingEnabledForTesting(true);
+            fullPoolRenderer->prepare(kDefaultWasapiRate);
+            for (int voice = 0; voice < kVoiceCount; ++voice) {
+                const int channel = voice / 88;
+                const int note = 21 + (voice % 88);
+                fullPoolQueue.push({kNoteOn, channel, note, 92, 0.0f});
+            }
+
+            constexpr int fullPoolFrames = 1024;
+            constexpr int fullPoolWarmup = 48;
+            constexpr int fullPoolMeasured = 192;
+            std::vector<short> fullPoolPcm(
+                static_cast<size_t>(fullPoolFrames) * 2u, 0);
+            for (int block = 0; block < fullPoolWarmup; ++block)
+                fullPoolRenderer->renderPcm16(
+                    fullPoolPcm.data(), fullPoolFrames);
+
+            const uint64_t dispatchesBefore =
+                fullPoolRenderer->parallelBlocksForTesting();
+            fullPoolRenderer->renderPcm16(fullPoolPcm.data(), fullPoolFrames);
+            const uint64_t fullPoolDispatches =
+                fullPoolRenderer->parallelBlocksForTesting() - dispatchesBefore;
+            if (fullPoolDispatches != 1 ||
+                fullPoolRenderer->activeVoiceCountForTesting() != kVoiceCount)
+                return false;
+
+            std::vector<double> fullPoolTimes;
+            fullPoolTimes.reserve(fullPoolMeasured);
+            double fullPoolTotal = 0.0;
+            double fullPoolMaximum = 0.0;
+            size_t fullPoolClipped = 0;
+            for (int block = 0; block < fullPoolMeasured; ++block) {
+                const auto begin = std::chrono::steady_clock::now();
+                fullPoolRenderer->renderPcm16(
+                    fullPoolPcm.data(), fullPoolFrames);
+                const double elapsed = std::chrono::duration<double, std::milli>(
+                    std::chrono::steady_clock::now() - begin).count();
+                fullPoolTimes.push_back(elapsed);
+                fullPoolTotal += elapsed;
+                fullPoolMaximum = std::max(fullPoolMaximum, elapsed);
+                for (const short sample : fullPoolPcm) {
+                    if (sample == 32767 || sample == -32767)
+                        ++fullPoolClipped;
+                }
+            }
+            std::sort(fullPoolTimes.begin(), fullPoolTimes.end());
+            const double fullPoolP95 = fullPoolTimes[static_cast<size_t>(
+                std::ceil(0.95 * fullPoolTimes.size()) - 1)];
+            const double fullPoolDeadline =
+                1000.0 * fullPoolFrames / kDefaultWasapiRate;
+            const size_t fullPoolMisses = static_cast<size_t>(std::count_if(
+                fullPoolTimes.begin(), fullPoolTimes.end(),
+                [fullPoolDeadline](double ms) { return ms > fullPoolDeadline; }));
+            std::printf(
+                "128-voice 16-lane 1024-frame jitter: lanes=%d, "
+                "internal_dispatches=%llu, mean=%.3f ms, p95=%.3f ms, "
+                "max=%.3f ms, deadline=%.3f ms, misses=%zu, clipped_samples=%zu\\n",
+                fullPoolRenderer->renderWorkerCountForTesting(),
+                static_cast<unsigned long long>(fullPoolDispatches),
+                fullPoolTotal / fullPoolMeasured, fullPoolP95, fullPoolMaximum,
+                fullPoolDeadline, fullPoolMisses, fullPoolClipped);
         }
         return true;
     }
