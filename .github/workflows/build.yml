@@ -495,11 +495,10 @@ jobs:
           $releaseVersion = $releaseTag -replace '^v', ''
           $versionMatches = ($projectVersion -eq $vstVersion) -and
                             ($projectVersion -eq $releaseVersion)
-          if ($versionMatches) {
-            $versionStatus = "Consistent: CMake=$projectVersion, VST3=$vstVersion, release=$releaseTag"
-          } else {
-            $versionStatus = "MISMATCH: CMake=$projectVersion, VST3=$vstVersion, release=$releaseTag. Public publishing is blocked until issue #37 is resolved."
+          if (!$versionMatches) {
+            throw "Release candidate blocked by version mismatch: CMake=$projectVersion, VST3=$vstVersion, release=$releaseTag. All three must match."
           }
+          $versionStatus = "Consistent: CMake=$projectVersion, VST3=$vstVersion, release=$releaseTag"
 
           $candidateRoot = 'release-assets/candidate-root'
           if (Test-Path $candidateRoot) {
