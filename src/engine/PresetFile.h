@@ -16,6 +16,7 @@
 #include <memory>
 #include <mutex>
 #include <string>
+#include <sstream>
 #include <thread>
 
 namespace fmvst {
@@ -39,17 +40,17 @@ class RuntimePresetStore {
 public:
     class ReadView {
     public:
-        ReadView() noexcept {
+        explicit ReadView(RuntimePresetStore& store) noexcept : store_(&store) {
             for (;;) {
-                const int index = activeSlot().load(std::memory_order_acquire);
+                const int index = store_->activeSlot_.load(std::memory_order_acquire);
                 if (index < 0)
                     return;
-                auto& slot = slots()[static_cast<size_t>(index)];
+                auto& slot = store_->slots_[static_cast<size_t>(index)];
                 slot.readers.fetch_add(1, std::memory_order_acq_rel);
                 // A writer only fills the inactive slot. Validate the active
                 // index after pinning so a reader that raced a swap never
                 // dereferences a slot that is being prepared.
-                if (activeSlot().load(std::memory_order_acquire) == index &&
+                if (store_->activeSlot_.load(std::memory_order_acquire) == index &&
                     slot.bank != nullptr) {
                     index_ = index;
                     bank_ = slot.bank.get();
@@ -63,7 +64,8 @@ public:
         ReadView& operator=(const ReadView&) = delete;
 
         ReadView(ReadView&& other) noexcept
-            : index_(other.index_), bank_(other.bank_) {
+            : store_(other.store_), index_(other.index_), bank_(other.bank_) {
+            other.store_ = nullptr;
             other.index_ = -1;
             other.bank_ = nullptr;
         }
@@ -112,29 +114,86 @@ public:
     private:
         void release() noexcept {
             if (index_ >= 0) {
-                slots()[static_cast<size_t>(index_)].readers.fetch_sub(
+                store_->slots_[static_cast<size_t>(index_)].readers.fetch_sub(
                     1, std::memory_order_release);
                 index_ = -1;
                 bank_ = nullptr;
             }
         }
 
+        RuntimePresetStore* store_ = nullptr;
         int index_ = -1;
         const RuntimePresetBank* bank_ = nullptr;
     };
 
+    // Standalone uses the default store. Each VST3 instance establishes a
+    // thread-local scope around its audio processing and state/UI operations,
+    // so loading a preset in one DAW instance cannot alter another instance.
+    class Scope {
+    public:
+        explicit Scope(RuntimePresetStore& store) noexcept
+            : previous_(scopedStore()) {
+            scopedStore() = &store;
+        }
+        ~Scope() { scopedStore() = previous_; }
+        Scope(const Scope&) = delete;
+        Scope& operator=(const Scope&) = delete;
+    private:
+        RuntimePresetStore* previous_ = nullptr;
+    };
+
+    static RuntimePresetStore& defaultStore() {
+        static RuntimePresetStore value;
+        return value;
+    }
+
+    static RuntimePresetStore& current() noexcept {
+        RuntimePresetStore* selected = scopedStore();
+        return selected != nullptr ? *selected : defaultStore();
+    }
+
     static ReadView acquire() noexcept {
-        return ReadView{};
+        return ReadView(current());
     }
 
     static bool load(const std::filesystem::path& path, std::string* error) {
-        std::lock_guard<std::mutex> guard(writerMutex());
+        return current().loadFile(path, error);
+    }
+
+    static bool loadBytes(const void* bytes, size_t size, std::string* error) {
+        return current().loadMemory(bytes, size, error);
+    }
+
+    static void reset() noexcept {
+        current().resetInstance();
+    }
+
+    static uint64_t generation() noexcept {
+        return current().generation_.load(std::memory_order_acquire);
+    }
+
+private:
+    bool loadFile(const std::filesystem::path& path, std::string* error) {
         std::ifstream input(path, std::ios::binary);
         if (!input) {
             setError(error, "Could not open the measured preset file.");
             return false;
         }
+        return loadStream(input, error);
+    }
 
+    bool loadMemory(const void* bytes, size_t size, std::string* error) {
+        if (bytes == nullptr || size == 0 || size > 32u * 1024u * 1024u) {
+            setError(error, "The measured preset data is empty or too large.");
+            return false;
+        }
+        const std::string storage(static_cast<const char*>(bytes), size);
+        std::istringstream input(storage, std::ios::binary);
+        return loadStream(input, error);
+    }
+
+    bool loadStream(std::istream& input, std::string* error) {
+        std::lock_guard<std::mutex> guard(writerMutex_);
         char magic[8] {};
         input.read(magic, sizeof(magic));
         static constexpr char expected[8] = {'F','M','V','S','T','P','1','\0'};
@@ -187,9 +246,9 @@ public:
             return false;
         }
 
-        const int current = activeSlot().load(std::memory_order_acquire);
-        const int target = current == 0 ? 1 : 0;
-        auto& targetSlot = slots()[static_cast<size_t>(target)];
+        const int currentIndex = activeSlot_.load(std::memory_order_acquire);
+        const int target = currentIndex == 0 ? 1 : 0;
+        auto& targetSlot = slots_[static_cast<size_t>(target)];
         // Wait only on the UI/loader thread. The audio thread never waits for
         // disk I/O, a mutex, or this slot-reuse barrier.
         while (targetSlot.readers.load(std::memory_order_acquire) != 0)
@@ -361,17 +420,23 @@ public:
             return false;
         }
         targetSlot.bank = std::move(bank);
-        activeSlot().store(target, std::memory_order_release);
+        activeSlot_.store(target, std::memory_order_release);
+        generation_.fetch_add(1, std::memory_order_acq_rel);
         if (error != nullptr)
             error->clear();
         return true;
     }
 
-    static void reset() noexcept {
-        activeSlot().store(-1, std::memory_order_release);
+    void resetInstance() noexcept {
+        activeSlot_.store(-1, std::memory_order_release);
+        generation_.fetch_add(1, std::memory_order_acq_rel);
     }
 
-private:
+    static RuntimePresetStore*& scopedStore() noexcept {
+        static thread_local RuntimePresetStore* value = nullptr;
+        return value;
+    }
+
     static bool readU32(std::istream& input, std::uint32_t& value) {
         unsigned char bytes[4] {};
         input.read(reinterpret_cast<char*>(bytes), 4);
@@ -397,20 +462,10 @@ private:
             *error = message;
     }
 
-    static std::array<Slot, 2>& slots() {
-        static std::array<Slot, 2> value {};
-        return value;
-    }
-
-    static std::atomic<int>& activeSlot() {
-        static std::atomic<int> value {-1};
-        return value;
-    }
-
-    static std::mutex& writerMutex() {
-        static std::mutex value;
-        return value;
-    }
+    std::array<Slot, 2> slots_ {};
+    std::atomic<int> activeSlot_ {-1};
+    std::atomic<uint64_t> generation_ {0};
+    std::mutex writerMutex_;
 };
 
 } // namespace detail
