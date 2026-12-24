@@ -661,6 +661,16 @@ private:
             oscillatorOmega[i] = om;
             cr[i] = float(std::cos(om));
             ci[i] = float(std::sin(om));
+            // A measured partial can move across the audible boundary during
+            // its time-varying trajectory. Keep integrating its true phase but
+            // mute it outside the renderer's supported band instead of letting
+            // a high-inharmonicity trajectory fold back as an alias.
+            const double maximumAudibleHz = std::min(19000.0, sr * 0.46);
+            if (!std::isfinite(hz) || hz <= 0.0 || hz >= maximumAudibleHz) {
+                gl[i] = 0.f;
+                gr[i] = 0.f;
+                continue;
+            }
             const float pan = std::clamp(
                 measuredStereo[harmonic] * panScale[i], -0.8f, 0.8f);
             gl[i] = 1.f - pan;
