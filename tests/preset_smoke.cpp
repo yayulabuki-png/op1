@@ -96,7 +96,7 @@ bool writePreset(const std::filesystem::path& path, float cents,
     custom.inharmonicity = 0.06f;
     // Prove that high-inharmonicity partial ratios survive binary loading;
     // the previous 0.90..1.10 clamp silently discarded this information.
-    custom.partial[12].ratio[10] = 6.55f;
+    custom.partial[12].ratio[10] = 40.55f;
     custom.partial[13].ratio[10] = 0.40f;
     if (aliasSweep) {
         custom.inharmonicity = 0.06f;
@@ -142,7 +142,7 @@ bool hasCents(float expected) {
 
 bool hasExtendedRatios() {
     const auto measured = fmvst::PianoModel::lookup(60, 80);
-    return near(measured.partial[12].ratio[10], 6.55f) &&
+    return near(measured.partial[12].ratio[10], 40.55f) &&
            near(measured.partial[13].ratio[10], 0.40f);
 }
 
