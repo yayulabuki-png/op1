@@ -697,6 +697,8 @@ public:
             DestroyWindow(hwnd_);
         if (font_ != nullptr)
             DeleteObject(font_);
+        if (titleFont_ != nullptr)
+            DeleteObject(titleFont_);
     }
 
     OBJ_METHODS(FmvstPianoView, FObject)
