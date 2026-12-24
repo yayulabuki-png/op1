@@ -1290,10 +1290,12 @@ private:
                     &security, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
                 STARTUPINFOW startup {};
                 startup.cb = sizeof(startup);
-                startup.dwFlags = STARTF_USESTDHANDLES;
-                startup.hStdInput = GetStdHandle(STD_INPUT_HANDLE);
-                startup.hStdOutput = log;
-                startup.hStdError = log;
+                if (log != INVALID_HANDLE_VALUE) {
+                    startup.dwFlags = STARTF_USESTDHANDLES;
+                    startup.hStdInput = GetStdHandle(STD_INPUT_HANDLE);
+                    startup.hStdOutput = log;
+                    startup.hStdError = log;
+                }
 
                 std::wstring command = quoteProcessArgument(python);
                 command += usePythonLauncher ? L" -3 " : L" ";
