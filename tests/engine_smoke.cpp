@@ -455,6 +455,11 @@ int main() {
 
     PianoVoice precisionVoice;
     precisionVoice.prepare(precisionRate);
+    PianoVoice highRatePrecisionVoice;
+    highRatePrecisionVoice.prepare(96000.0);
+    check(precisionVoice.phaseCorrectionPeriodSamplesForTesting() == 256 &&
+          highRatePrecisionVoice.phaseCorrectionPeriodSamplesForTesting() == 512,
+          "double-phase correction cadence scales with host sample rate");
     precisionVoice.start(0, 60, 127, tone, 9001);
     bool precisionOutputFinite = true;
     for (int block = 0; block < precisionSamples / kChunk; ++block) {
