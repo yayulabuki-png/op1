@@ -1,15 +1,39 @@
 """Regression tests for the offline measurement module and .fmpreset writer."""
 from __future__ import annotations
 
+import io
 import struct
 import tempfile
 import unittest
 from pathlib import Path
 
 import numpy as np
+import soundfile as sf
+
+from tools import generate_meta_piano_data as analysis
 
 from measurement_engine.cli import canonical_filename, infer_mapping, normalize_layer
 from measurement_engine.preset import MAGIC, write_preset
+
+
+class MeasurementAnalysisTests(unittest.TestCase):
+    def test_mono_pcm_wav_is_accepted_for_user_imports(self):
+        sample_rate = 48000
+        time = np.arange(sample_rate * 2, dtype=np.float64) / sample_rate
+        envelope = np.exp(-time * 1.1)
+        mono = (0.6 * np.sin(2.0 * np.pi * 440.0 * time) +
+                0.18 * np.sin(2.0 * np.pi * 880.0 * time)) * envelope
+        stream = io.BytesIO()
+        sf.write(stream, mono.astype(np.float32), sample_rate,
+                 format="WAV", subtype="PCM_16")
+        payload = stream.getvalue()
+        with self.assertRaises(ValueError):
+            analysis.analyze_wav("INSPiano_Vel03_A4_01.wav", payload)
+        measured = analysis.analyze_wav(
+            "INSPiano_Vel03_A4_01.wav", payload, strict_format=False)
+        self.assertEqual(measured["midi"], 69)
+        self.assertEqual(measured["layer"], 3)
+        self.assertGreater(measured["partial_detected_count"], 0)
 
 
 class MeasurementMappingTests(unittest.TestCase):
