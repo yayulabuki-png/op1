@@ -20,7 +20,7 @@ Do not describe PortAudio's reported output latency as round-trip latency. A rea
 From PowerShell in the folder containing `Fmvst Piano.exe`, run:
 
 ```powershell
-.\'Fmvst Piano.exe' --audio-backend-self-test
+& '.\Fmvst Piano.exe' --audio-backend-self-test
 Get-Content .\wasapi-96k-256-probe.txt
 ```
 
