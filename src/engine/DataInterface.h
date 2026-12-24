@@ -543,8 +543,8 @@ struct PianoModel {
         const float keyFraction = std::clamp(
             (key - midi(k0)) / float(midi(k1) - midi(k0)), 0.f, 1.f);
         const auto preset = detail::RuntimePresetStore::acquire();
-        const float lower = preset.note(k0, 2).decayT20;
-        const float upper = preset.note(k1, 2).decayT20;
+        const float lower = preset.sympatheticNote(k0).decayT20;
+        const float upper = preset.sympatheticNote(k1).decayT20;
         return std::clamp(
             lower + (upper - lower) * keyFraction, 0.15f, 18.f);
     }
