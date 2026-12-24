@@ -107,7 +107,7 @@ class PresetWriterTests(unittest.TestCase):
             self.assertEqual(header, (1, 88, 4, 128, 27, 22, 10, 24, 1))
             offset = 8 + 9 * 4
             name_length, factory_body_modes = struct.unpack_from("<II", payload, offset)
-            note_offset = offset + 8 + name_length + 4 + 2 * 24 * 4
+            note_offset = offset + 8 + name_length + 4 + 2 * 24 * 4 + 8
             self.assertAlmostEqual(
                 struct.unpack_from("<f", payload, note_offset + 4)[0], 0.06, places=6
             )
