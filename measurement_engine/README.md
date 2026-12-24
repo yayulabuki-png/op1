@@ -58,4 +58,7 @@ measurement dimensions, preset label, body-mode metadata, and sparse
 MIDI/layer profiles. Each note profile contains measured tuning, attack,
 envelope, partial amplitude/frequency/stereo trajectories, residual-noise
 bands, unison phase/split data, decay estimates, and body excitation. The
-factory bank is used as a fallback for unmeasured note/layer pairs.
+Unmeasured note/layer pairs keep factory tuning, partial, envelope and noise
+parameters. If a custom preset uses a different global body-mode set, body
+excitation is disabled for those unmeasured pairs rather than applying factory
+excitation coefficients to incompatible custom mode frequencies.
