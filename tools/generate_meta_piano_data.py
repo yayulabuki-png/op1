@@ -322,6 +322,19 @@ def decay_fit_t20(env: np.ndarray, step: float, peak_idx: int):
     return float(np.clip(-20.0 / slope, 0.15, 18.0))
 
 
+
+def sha256_audio_source(payload: bytes | str | os.PathLike, chunk_bytes: int = 1024 * 1024) -> str:
+    """Hash a memory payload or stream a path without duplicating a large audio file."""
+    digest = hashlib.sha256()
+    if isinstance(payload, (str, os.PathLike)):
+        with Path(payload).open("rb") as stream:
+            for chunk in iter(lambda: stream.read(chunk_bytes), b""):
+                digest.update(chunk)
+    else:
+        digest.update(payload)
+    return digest.hexdigest()
+
+
 def analyze_wav(name: str, payload: bytes | Path, strict_format: bool = True):
     """Measure one isolated note. Strict Meta Piano validation stays enabled by default.
 
@@ -791,7 +804,7 @@ def analyze_wav(name: str, payload: bytes | Path, strict_format: bool = True):
 
     return {
         "file": Path(name).name,
-        "midi": midi, "layer": layer, "sha256": hashlib.sha256(payload).hexdigest(),
+        "midi": midi, "layer": layer, "sha256": sha256_audio_source(payload),
         "sample_rate": sr, "subtype": info.subtype, "channels": info.channels,
         "analysis_channel": analysis_channel,
         "channel_rms": channel_rms,

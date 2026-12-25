@@ -35,9 +35,10 @@ EVENT_TYPES = frozenset({
 
 def _read(payload: bytes | Path) -> tuple[np.ndarray, int]:
     if isinstance(payload, (str, os.PathLike)):
-        if not payload.is_file() or payload.stat().st_size <= 0:
+        source_path = Path(os.fspath(payload))
+        if not source_path.is_file() or source_path.stat().st_size <= 0:
             raise ValueError("empty event recording")
-        source = os.fspath(payload)
+        source = os.fspath(source_path)
     else:
         if not payload:
             raise ValueError("empty event recording")
