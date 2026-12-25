@@ -149,6 +149,23 @@ jobs:
             build/generated-data/MetaPianoMeasurements.json
           key: meta-piano-measured-v1.0.1-windows-py312-${{ hashFiles('tools/generate_meta_piano_data.py', 'measurement_engine/**', 'requirements-measurement.txt') }}-${{ steps.measurement-env.outputs.fingerprint }}
 
+      - name: Report Meta Piano cache selection
+        if: always()
+        shell: pwsh
+        env:
+          MEASURED_DATA_CACHE_HIT: ${{ steps.restore-meta-piano-data.outputs.cache-hit }}
+          SOURCE_ARCHIVE_CACHE_HIT: ${{ steps.restore-meta-piano-source.outputs.cache-hit }}
+        run: |
+          Write-Host "Measured parameter cache hit: $env:MEASURED_DATA_CACHE_HIT"
+          Write-Host "Source archive cache hit: $env:SOURCE_ARCHIVE_CACHE_HIT"
+          if ($env:MEASURED_DATA_CACHE_HIT -eq 'true') {
+            Write-Host 'No Meta Piano WAV download or re-measurement was required.'
+          } elseif ($env:SOURCE_ARCHIVE_CACHE_HIT -eq 'true') {
+            Write-Host 'Source WAV archive was restored; measurement was regenerated.'
+          } else {
+            Write-Host 'Cache seed path: source WAV archive download and measurement were run.'
+          }
+
       - name: Configure
         run: cmake -B build -DCMAKE_BUILD_TYPE=Release -DFMVST_BUILD_VST3=ON
 
