@@ -324,7 +324,9 @@ public:
         sustained = note < 90 &&
             (sustainAmount > 0.005f || sostenutoLatched);
         if (kontaktPlayback_.active()) {
-            if (sustained)
+            // Kontakt's sample voice sustain is independent of the acoustic
+            // damper/string note-range bookkeeping below (including notes 90–108).
+            if (sustainAmount > 0.005f || sostenutoLatched)
                 pendingKontaktRelease_ = true;
             else
                 kontaktPlayback_.noteOff();
@@ -351,7 +353,8 @@ public:
         sustainAmount = std::isfinite(amount) ? std::clamp(amount, 0.f, 1.f) : 0.f;
         sustained = note < 90 && !held &&
             (sustainAmount > 0.005f || sostenutoLatched);
-        if (!held && !sustained && pendingKontaktRelease_) {
+        if (!held && pendingKontaktRelease_ &&
+            sustainAmount <= 0.005f && !sostenutoLatched) {
             kontaktPlayback_.noteOff();
             pendingKontaktRelease_ = false;
         }
@@ -376,13 +379,17 @@ public:
         }
         const bool wasLatched = sostenutoLatched;
         sostenutoLatched = false;
-        if (!wasLatched || held || note >= 90)
+        if (!wasLatched || held)
             return;
-        sustained = sustainAmount > 0.005f;
-        if (!sustained && pendingKontaktRelease_) {
+        sustained = note < 90 && sustainAmount > 0.005f;
+        if (!pendingKontaktRelease_ || sustainAmount > 0.005f)
+            pendingKontaktRelease_ = pendingKontaktRelease_ && sustainAmount > 0.005f;
+        else if (pendingKontaktRelease_) {
             kontaktPlayback_.noteOff();
             pendingKontaktRelease_ = false;
         }
+        if (note >= 90)
+            return;
         // Once sostenuto is lifted, resume the current continuous sustain-pedal
         // depth rather than treating every nonzero value as fully open.
         if (!damping)
