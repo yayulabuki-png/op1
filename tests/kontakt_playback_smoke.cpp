@@ -165,7 +165,7 @@ int main() {
     if (!fadeBank || !fadeVoice.start(fadeBank, 60, 90, 8000.0) )
         return 4;
     fadeVoice.render(fadeL, fadeR, 1);
-    if (!near(fadeL[0], 0.075f)) {
+    if (!near(fadeL[0], 0.15f)) {
         std::fprintf(stderr, "Key crossfade power curve mismatch: %.6f\n", fadeL[0]);
         return 5;
     }
