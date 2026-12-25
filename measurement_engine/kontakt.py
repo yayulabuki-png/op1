@@ -611,11 +611,14 @@ def measure_kontakt_zone_map(
     interpretation = (
         "Each Kontakt zone is measured for every key in its key range. Its "
         "velocity zone is represented by the integer midpoint. Overlapping "
-        "zones, including round-robin alternatives, are measured as separate "
-        "takes and median-aggregated into one key/velocity parameter profile. "
-        "The current PURE PIANO renderer does not replay Kontakt round-robin "
-        "selection, zone crossfade curves, sample-start modulation, or sample "
-        "loops; these settings are preserved as audit metadata."
+        "zone takes remain median-aggregated in the parameter-only .fmpreset, "
+        "while the companion .kontaktbank retains each authorized source sample "
+        "and its runtime Zone mapping. The sample playback layer supports ordered "
+        "Cycle Round Robin classes, key/velocity equal-power fades, sample-start "
+        "offset from MIDI CC1, loop modes 1-4, loop repeat counts, loop tuning, "
+        "and microsecond loop crossfades. It does not import arbitrary Kontakt "
+        "Group Start logic, random-cycle conditions, modulator routing, group "
+        "envelopes/effects, or one-shot mode."
     )
     sidecar_path = output.with_suffix(output.suffix + ".acoustics.json")
     sidecar = json.loads(sidecar_path.read_text(encoding="utf-8"))
@@ -632,14 +635,22 @@ def measure_kontakt_zone_map(
         }),
         "source_sample_sha256": source_hashes,
         "zone_metadata": expanded_metadata,
-        "runtime_limitations": [
-            "Kontakt group Cycle Round Robin classes and ordered positions are stored in the separate playback bank.",
-            "Kontakt key/velocity fades are rendered by the sample playback engine using equal-power sine curves.",
-            "Kontakt loop modes 1-4, microsecond crossfades, repeat counts and loop tuning are stored for playback.",
-            "Sample-start modulation range is mapped to normalized MIDI CC1; arbitrary Kontakt modulation routing is not imported.",
+        "playback_capabilities": [
+            "Kontakt group Cycle Round Robin classes; zone alternatives are ordered by their exported group indices.",
+            "Key and velocity fade ranges are mixed with equal-power sine weighting.",
+            "Loop modes 1-4, loop repeat counts, loop-local tuning and microsecond crossfades.",
+            "Sample-start modulation range is controlled by normalized MIDI CC1.",
+        ],
+        "playback_limitations": [
+            "Only the first active loop on each zone is selected by the current runtime.",
+            "Kontakt random-cycle, keyswitch/controller group-start logic, arbitrary modulator routing, group envelopes/effects and one-shot playback mode are not imported.",
+            "Zone and loop crossfade curves use equal-power sine weighting; exact Kontakt DSP curves and phase behavior are not guaranteed.",
+            "The KSP exporter must be run and checked in the target Kontakt installation; live Kontakt-version validation is still required.",
         ],
         "interpretation": interpretation,
         "contains_pcm_audio": False,
+        "pcm_asset_file": playback_bank_report["file"],
+        "pcm_asset_sha256": playback_bank_report["sha256"],
     }
     sidecar["kontakt_zone_measurement"] = kontakt_metadata
     sidecar_path.write_text(json.dumps(sidecar, ensure_ascii=False, indent=2),
