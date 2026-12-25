@@ -9,6 +9,7 @@ from pathlib import Path
 
 from tools.inspect_kontakt_library import (
     inspect_library,
+    inspect_ncw_header,
     inspect_nicnt,
     inspect_nki,
     inventory_library,
@@ -71,6 +72,79 @@ def make_opaque_native_nki(path: Path) -> None:
     data.extend(bytes(range(1, 65)))
     struct.pack_into("<I", data, 0, len(data))
     path.write_bytes(data)
+
+
+def make_ncw(
+    path: Path,
+    channels: int = 2,
+    bits_per_sample: int = 24,
+    sample_rate: int = 48000,
+    frames: int = 513,
+) -> None:
+    block_count = (frames + 511) // 512
+    blocks_offset = 120
+    data_offset = blocks_offset + (block_count + 1) * 4
+    block_group_bytes = channels * 80
+    offsets = [index * block_group_bytes for index in range(block_count)]
+    data_size = block_count * block_group_bytes
+
+    header = bytearray(120)
+    header[:8] = bytes.fromhex("01 A8 9E D6 31 01 00 00")
+    struct.pack_into(
+        "<HHIIIII",
+        header,
+        8,
+        channels,
+        bits_per_sample,
+        sample_rate,
+        frames,
+        blocks_offset,
+        data_offset,
+        data_size,
+    )
+    struct.pack_into("<I", header, 32, 0)
+
+    table = b"".join(struct.pack("<I", value) for value in offsets + [data_size])
+    path.write_bytes(bytes(header) + table + bytes(data_size))
+
+
+class NcwHeaderInspectionTests(unittest.TestCase):
+    def test_reads_header_and_offset_table_without_reading_audio_payload(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "C4.ncw"
+            make_ncw(path)
+            result = inspect_ncw_header(path)
+
+        self.assertEqual(result["status"], "header_and_block_table_valid")
+        self.assertEqual(result["channels"], 2)
+        self.assertEqual(result["bits_per_sample"], 24)
+        self.assertEqual(result["sample_rate_hz"], 48000)
+        self.assertEqual(result["frames_per_channel"], 513)
+        self.assertEqual(result["block_count"], 2)
+        self.assertEqual(result["audio_payload_bytes"], 320)
+        self.assertEqual(result["metadata_bytes_read"], 132)
+        self.assertFalse(result["audio_payload_read"])
+        self.assertFalse(result["measurement_ready"])
+
+    def test_rejects_unknown_signature_without_reading_payload(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "unknown.ncw"
+            make_ncw(path)
+            with path.open("r+b") as stream:
+                stream.write(b"NOT-NCW!")
+            with self.assertRaisesRegex(ValueError, "signature"):
+                inspect_ncw_header(path)
+
+    def test_rejects_inconsistent_terminal_offset(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "bad-table.ncw"
+            make_ncw(path)
+            with path.open("r+b") as stream:
+                stream.seek(120 + 2 * 4)
+                stream.write(struct.pack("<I", 1))
+            with self.assertRaisesRegex(ValueError, "terminal block offset"):
+                inspect_ncw_header(path)
+
 
 
 class NicntInspectionTests(unittest.TestCase):
@@ -139,7 +213,7 @@ class LibraryInventoryTests(unittest.TestCase):
             (root / "Library.nicnt").write_bytes(b"metadata")
             (root / "Piano.nki").write_bytes(b"metadata")
             (root / "sample-a.nkx").write_bytes(b"sample container placeholder")
-            (root / "sample-b.ncw").write_bytes(b"sample placeholder")
+            make_ncw(root / "sample-b.ncw")
             inventory = inventory_library(root)
 
         self.assertEqual(inventory["files_scanned"], 4)
@@ -151,7 +225,7 @@ class LibraryInventoryTests(unittest.TestCase):
             root = Path(directory)
             make_nicnt(root / "Example.nicnt")
             make_xml_nki(root / "Piano.nki")
-            (root / "C4.ncw").write_bytes(b"not decoded by inspector")
+            make_ncw(root / "C4.ncw")
             report = inspect_library(root)
 
         self.assertEqual(report["summary"]["nicnt_count"], 1)
@@ -159,6 +233,12 @@ class LibraryInventoryTests(unittest.TestCase):
         self.assertEqual(report["summary"]["nki_xml_parsed_count"], 1)
         self.assertEqual(report["summary"]["parsed_zone_count"], 1)
         self.assertEqual(report["inventory"]["kontakt_and_audio_files"][".ncw"], 1)
+        ncw_scan = report["inventory"]["ncw_header_inspection"]
+        self.assertEqual(ncw_scan["files_inspected"], 1)
+        self.assertEqual(ncw_scan["files"][0]["status"], "header_and_block_table_valid")
+        self.assertFalse(ncw_scan["audio_payloads_read"])
+        self.assertFalse(report["ncw_sample_payload_read_or_copied"])
+        self.assertIn("direct NCW decoding", report["recommendation"])
         self.assertTrue(report["read_only"])
         self.assertFalse(report["sample_audio_uploaded_or_copied"])
 
@@ -172,7 +252,7 @@ class LibraryInventoryTests(unittest.TestCase):
             nki = instruments / "Piano.nki"
             make_xml_nki(nki)
             (root / "Samples").mkdir()
-            (root / "Samples" / "C4.ncw").write_bytes(b"placeholder")
+            make_ncw(root / "Samples" / "C4.ncw")
             report = inspect_library(nki)
 
             self.assertTrue(Path(report["source_root"]).samefile(root))
