@@ -51,6 +51,7 @@ public:
         for (auto& eventVoice : eventVoices_)
             eventVoice.prepare(sr);
         kontaktPlayback_.reset();
+        kontaktPlaybackMode_ = false;
         pendingKontaktRelease_ = false;
         age = 0;
         level = 0.f;
@@ -158,6 +159,7 @@ public:
         sostenutoLatched = false;
         pendingKontaktRelease_ = false;
         kontaktPlayback_.reset();
+        kontaktPlaybackMode_ = false;
         sustainAmount = 0.f;
         t = 0;
         envelopeCurveSegment = partialCurveSegment = 0;
@@ -174,7 +176,7 @@ public:
         fade = 1.f;
         rng = (uint32_t(stamp) * 2654435761u) | 1u;
         softAmt = std::clamp(softPedal, 0.f, 1.f);
-        kontaktPlayback_.start(
+        kontaktPlaybackMode_ = kontaktPlayback_.start(
             PianoModel::kontaktPlaybackBank(), n, velocity, sr,
             sampleStartModulation);
 
@@ -422,19 +424,21 @@ public:
     void render(float* left, float* right, int n) {
         if (n <= 0 || n > kChunk || left == nullptr || right == nullptr)
             return;
-        if (kontaktPlayback_.active()) {
-            kontaktPlayback_.render(left, right, n);
-            float peak = 0.0f;
-            for (int i = 0; i < n; ++i) {
-                peak = std::max(peak, std::fabs(left[i]) + std::fabs(right[i]));
-            }
+        if (kontaktPlaybackMode_) {
+            if (kontaktPlayback_.active())
+                kontaktPlayback_.render(left, right, n);
             for (auto& eventVoice : eventVoices_)
                 if (eventVoice.active())
                     eventVoice.render(left, right, n);
+            float peak = 0.0f;
+            for (int i = 0; i < n; ++i)
+                peak = std::max(peak, std::fabs(left[i]) + std::fabs(right[i]));
             t += n;
             level = std::max(peak, level * 0.90f);
-            if (!kontaktPlayback_.active() && !hasActiveTransientEvents())
+            if (!kontaktPlayback_.active() && !hasActiveTransientEvents()) {
                 active = false;
+                kontaktPlaybackMode_ = false;
+            }
             return;
         }
         if (!held && !sustained && !damping && note < 90)
@@ -655,6 +659,7 @@ private:
 
     std::array<ParametricTransientVoice, 10> eventVoices_ {};
     KontaktPlaybackVoice kontaktPlayback_ {};
+    bool kontaktPlaybackMode_ = false;
     bool pendingKontaktRelease_ = false;
     bool sostenutoLatched = false;
     PianoModel::Interp measured {};
