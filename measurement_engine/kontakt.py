@@ -10,6 +10,7 @@ import csv
 import hashlib
 import json
 import math
+import struct
 import tempfile
 import time
 from collections import OrderedDict
@@ -49,6 +50,7 @@ def parse_kontakt_nka(path: Path) -> tuple[list[dict[str, Any]], list[dict[str, 
 
     zones: dict[int, dict[str, Any]] = {}
     loops: list[dict[str, Any]] = []
+    round_robin_groups: dict[int, int] = {}
     for row_number, row in enumerate(rows[marker_index + 1 :], start=marker_index + 2):
         kind = row[0].strip().upper()
         if kind == "ZONE":
@@ -81,6 +83,8 @@ def parse_kontakt_nka(path: Path) -> tuple[list[dict[str, Any]], list[dict[str, 
                 "sample_end": _integer(row[19], "sample end"),
                 "sample_mod_range": _integer(row[20], "sample start modulation range"),
                 "sample_rate": _integer(row[21], "sample rate"),
+                "round_robin_class": 0,
+                "round_robin_position": 0,
                 "loops": [],
             }
             if zone["zone_id"] in zones:
@@ -94,6 +98,18 @@ def parse_kontakt_nka(path: Path) -> tuple[list[dict[str, Any]], list[dict[str, 
             if not (1 <= zone["low_velocity"] <= zone["high_velocity"] <= 127):
                 raise ValueError(f"Zone {zone['zone_id']}: invalid velocity range.")
             zones[zone["zone_id"]] = zone
+        elif kind == "GROUP":
+            if len(row) != 3:
+                raise ValueError(
+                    f"Kontakt map row {row_number}: expected 3 GROUP fields, got {len(row)}."
+                )
+            group_index = _integer(row[1], "group index")
+            cycle_class = _integer(row[2], "round-robin cycle class")
+            if group_index < 0 or cycle_class < 0:
+                raise ValueError(f"Kontakt map row {row_number}: invalid round-robin group.")
+            if group_index in round_robin_groups:
+                raise ValueError(f"Duplicate Kontakt group metadata: {group_index}")
+            round_robin_groups[group_index] = cycle_class
         elif kind == "LOOP":
             if len(row) != 9:
                 raise ValueError(
@@ -111,6 +127,18 @@ def parse_kontakt_nka(path: Path) -> tuple[list[dict[str, Any]], list[dict[str, 
             })
         else:
             raise ValueError(f"Kontakt map row {row_number}: unknown record type {kind!r}.")
+
+    groups_by_class: dict[int, list[int]] = {}
+    for group_index, cycle_class in round_robin_groups.items():
+        groups_by_class.setdefault(cycle_class, []).append(group_index)
+    group_round_robin_position = {}
+    for cycle_class, group_indices in groups_by_class.items():
+        for position, group_index in enumerate(sorted(group_indices), start=1):
+            group_round_robin_position[group_index] = (cycle_class + 1, position)
+    for zone in zones.values():
+        round_robin = group_round_robin_position.get(zone["group_index"])
+        if round_robin is not None:
+            zone["round_robin_class"], zone["round_robin_position"] = round_robin
 
     for loop in loops:
         zone = zones.get(loop["zone_id"])
@@ -312,6 +340,178 @@ def _apply_zone_playback(
     }
 
 
+def write_kontakt_playback_bank(
+    root: Path,
+    zones: list[dict[str, Any]],
+    sample_paths: dict[int, Path],
+    output: Path,
+) -> dict[str, Any]:
+    """Write authorized Kontakt WAV/AIFF assets and Zone playback data.
+
+    This is a separate PCM asset package. The .fmpreset remains parameter-only.
+    """
+    root = root.resolve()
+    unique_samples: list[Path] = []
+    sample_indices: dict[Path, int] = {}
+    for zone in zones:
+        source = sample_paths.get(zone["zone_id"])
+        if source is None:
+            continue
+        source = source.resolve()
+        if source not in sample_indices:
+            sample_indices[source] = len(unique_samples)
+            unique_samples.append(source)
+    if not unique_samples:
+        raise ValueError("Kontakt playback bank has no source samples.")
+
+    sample_metadata = []
+    total_frames = 0
+    total_pcm_bytes = 0
+    for source in unique_samples:
+        info = sf.info(str(source))
+        if info.subtype not in LOSSLESS_AUDIO_SUBTYPES:
+            raise ValueError(
+                f"Kontakt playback source {source.name} uses {info.subtype}; "
+                "linear PCM or IEEE float is required."
+            )
+        if not 22050 <= info.samplerate <= 192000 or info.channels not in (1, 2):
+            raise ValueError(
+                f"Kontakt playback source {source.name} must be mono/stereo at "
+                "22050–192000 Hz."
+            )
+        if info.frames <= 0 or info.frames > 100_000_000:
+            raise ValueError(f"Kontakt playback source {source.name} has an invalid frame count.")
+        total_frames += int(info.frames)
+        total_pcm_bytes += int(info.frames) * int(info.channels) * 4
+        if total_frames > 200_000_000 or total_pcm_bytes > 900 * 1024 * 1024:
+            raise ValueError(
+                "Kontakt playback package exceeds the 200-million-frame / 900 MiB PCM limit."
+            )
+        sample_metadata.append({
+            "path": source,
+            "sample_rate": int(info.samplerate),
+            "channels": int(info.channels),
+            "frames": int(info.frames),
+            "subtype": str(info.subtype),
+        })
+
+    bank_path = Path(output).with_suffix(".kontaktbank")
+    bank_path.parent.mkdir(parents=True, exist_ok=True)
+    digest = hashlib.sha256()
+    bytes_written = 0
+
+    def write_bytes(stream, data: bytes):
+        nonlocal bytes_written
+        if bytes_written + len(data) > 1024 * 1024 * 1024:
+            raise ValueError("Kontakt playback bank exceeds the 1 GiB package limit.")
+        stream.write(data)
+        digest.update(data)
+        bytes_written += len(data)
+
+    def write_u32(stream, value: int):
+        value = int(value)
+        if value < 0 or value > 0xFFFFFFFF:
+            raise ValueError(f"Kontakt playback integer is outside uint32 range: {value}")
+        write_bytes(stream, struct.pack("<I", value))
+
+    def write_f32(stream, value: float):
+        value = float(value)
+        if not math.isfinite(value):
+            raise ValueError("Kontakt playback metadata contains a non-finite float.")
+        write_bytes(stream, struct.pack("<f", value))
+
+    try:
+        with bank_path.open("wb") as stream:
+            write_bytes(stream, b"PPKTBK1\0")
+            write_u32(stream, 1)
+            write_u32(stream, len(unique_samples))
+            write_u32(stream, len(zones))
+
+            for zone in zones:
+                sample_index = sample_indices.get(
+                    sample_paths[zone["zone_id"]].resolve()
+                )
+                if sample_index is None:
+                    raise ValueError(
+                        f"Kontakt zone {zone['zone_id']} has no playback sample mapping."
+                    )
+                fields = [
+                    zone["zone_id"], sample_index, zone["group_index"],
+                    zone.get("round_robin_class", 0),
+                    zone.get("round_robin_position", 0),
+                    zone["low_key"], zone["high_key"], zone["root_key"],
+                    zone["low_velocity"], zone["high_velocity"],
+                    zone["fade_low_key"], zone["fade_high_key"],
+                    zone["fade_low_velocity"], zone["fade_high_velocity"],
+                    zone["sample_start"], zone["sample_end"],
+                    zone["sample_mod_range"], zone["sample_rate"],
+                ]
+                for value in fields:
+                    write_u32(stream, value)
+                write_f32(stream, float(zone["tune_raw"]))
+                write_f32(stream, float(zone["volume_raw"]) / 100.0)
+                write_f32(stream, float(zone["pan_raw"]) / 10.0)
+                loops = zone.get("loops", [])[:8]
+                write_u32(stream, len(loops))
+                for loop in loops:
+                    for value in (
+                        loop["mode"], loop["start"], loop["length"],
+                        loop["crossfade"], loop["count"],
+                    ):
+                        write_u32(stream, value)
+                    write_f32(stream, float(loop["tuning"]))
+
+            for sample in sample_metadata:
+                write_u32(stream, sample["sample_rate"])
+                write_u32(stream, sample["channels"])
+                write_u32(stream, sample["frames"])
+                with sf.SoundFile(str(sample["path"]), mode="r") as audio:
+                    remaining = sample["frames"]
+                    while remaining > 0:
+                        block = audio.read(
+                            min(262144, remaining),
+                            dtype="float32",
+                            always_2d=True,
+                        )
+                        if block.size == 0 or not np.isfinite(block).all():
+                            raise ValueError(
+                                f"Kontakt playback source {sample['path'].name} "
+                                "ended early or contains non-finite PCM."
+                            )
+                        block = np.asarray(block, dtype="<f4", order="C")
+                        write_bytes(stream, block.tobytes(order="C"))
+                        remaining -= int(block.shape[0])
+            stream.flush()
+    except Exception:
+        try:
+            bank_path.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
+
+    return {
+        "file": bank_path.name,
+        "sha256": digest.hexdigest(),
+        "bytes": bytes_written,
+        "zone_count": len(zones),
+        "unique_source_sample_count": len(unique_samples),
+        "sample_frame_count": total_frames,
+        "sample_rate_range_hz": [
+            min(item["sample_rate"] for item in sample_metadata),
+            max(item["sample_rate"] for item in sample_metadata),
+        ],
+        "source_samples": [item["path"].name for item in sample_metadata],
+        "contains_pcm_audio": True,
+        "playback_controls": {
+            "round_robin": "Kontakt group Cycle Round Robin classes; positions derived from group order",
+            "sample_start_modulation": "normalized CC1 mapped across exported sample-start modulation range",
+            "loop_modes": [1, 2, 3, 4],
+            "loop_crossfade_unit": "microseconds",
+            "zone_key_velocity_fades": "equal-power sine law",
+        },
+    }
+
+
 def measure_kontakt_zone_map(
     input_dir: Path,
     map_file: Path,
@@ -367,6 +567,8 @@ def measure_kontakt_zone_map(
                 "zone_index": zone["zone_index"],
                 "zone_id": zone["zone_id"],
                 "group_index": zone["group_index"],
+                "round_robin_class": zone.get("round_robin_class", 0),
+                "round_robin_position": zone.get("round_robin_position", 0),
                 "key_range": [zone["low_key"], zone["high_key"]],
                 "velocity_range": [zone["low_velocity"], zone["high_velocity"]],
                 "velocity_anchor": velocity,
@@ -399,6 +601,10 @@ def measure_kontakt_zone_map(
             workers=workers,
         )
 
+    playback_bank_report = write_kontakt_playback_bank(
+        root, zones, sample_paths, output
+    )
+
     interpretation = (
         "Each Kontakt zone is measured for every key in its key range. Its "
         "velocity zone is represented by the integer midpoint. Overlapping "
@@ -416,15 +622,18 @@ def measure_kontakt_zone_map(
         "zone_count": len(zones),
         "active_loop_record_count": len(loops),
         "expanded_zone_key_velocity_take_count": len(expanded),
+        "round_robin_group_count": len(round_robin_groups),
+        "playback_bank": playback_bank_report,
         "unique_key_velocity_profile_count": len({
             (midi, velocity) for _, midi, velocity in expanded
         }),
         "source_sample_sha256": source_hashes,
         "zone_metadata": expanded_metadata,
         "runtime_limitations": [
-            "Kontakt round-robin playback is not reproduced; zone takes are median-aggregated.",
-            "Kontakt key/velocity crossfade curves are recorded but not synthesized.",
-            "Kontakt loops and sample-start modulation are recorded but are not playback instructions for PURE PIANO.",
+            "Kontakt group Cycle Round Robin classes and ordered positions are stored in the separate playback bank.",
+            "Kontakt key/velocity fades are rendered by the sample playback engine using equal-power sine curves.",
+            "Kontakt loop modes 1-4, microsecond crossfades, repeat counts and loop tuning are stored for playback.",
+            "Sample-start modulation range is mapped to normalized MIDI CC1; arbitrary Kontakt modulation routing is not imported.",
         ],
         "interpretation": interpretation,
         "contains_pcm_audio": False,
@@ -438,6 +647,7 @@ def measure_kontakt_zone_map(
     }
     report["kontakt_zone_measurement"]["zone_metadata_record_count"] = len(expanded_metadata)
     report["kontakt_zone_measurement"]["zone_metadata"] = expanded_metadata
+    report["kontakt_playback_bank"] = playback_bank_report
     report["kontakt_runtime_scope"] = interpretation
     report["kontakt_measurement_performance"] = {
         "elapsed_seconds": round(max(time.perf_counter() - started, 1e-9), 4),
