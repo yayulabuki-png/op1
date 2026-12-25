@@ -67,6 +67,7 @@ class PureSynthesisContractTests(unittest.TestCase):
         # read by the measurement preset or the ordinary parameter synth path.
         self.assertIn("'P','P','K','T','B','K','1'", playback)
         self.assertIn('kontaktPlayback_.start(', voice)
+        self.assertIn('kontaktPlaybackMode_ = static_cast<bool>(kontaktBank)', voice)
         self.assertIn('if (kontaktPlaybackMode_)', voice)
         self.assertIn('PianoModel::lookup(', voice)
         self.assertIn('bankPath.replace_extension(".kontaktbank")', preset_store)
