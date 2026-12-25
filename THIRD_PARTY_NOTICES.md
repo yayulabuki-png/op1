@@ -72,3 +72,27 @@ The PortAudio community also makes these non-binding requests:
 
 - Any person wishing to distribute modifications to the Software is requested to send the modifications to the original developer so that they can be incorporated into the canonical version.
 - It is also requested that these non-binding requests be included along with the license above.
+
+## VCSL Kawai Grand Piano measurement source
+
+Preset 3 is measured offline from the **Grand Piano, Kawai** sustain recordings
+in the Versilian Community Sample Library (VCSL):
+
+- Repository: https://github.com/sgossner/VCSL
+- SFZ mapping: `Chordophones/Zithers/Grand Piano, Kawai.sfz`
+- Pinned source revision: `dfcf4a4918771eee884b96ad4493de82ef84daf6`
+- License: CC0 1.0 (public-domain dedication)
+- Source samples: 138 sustain WAV files across 38 recorded root pitches
+
+The measurement workflow applies the SFZ key ranges, velocity zones, tuning,
+region gain, and sample offset. For neighboring keys that the SFZ maps to a
+recorded root sample, the workflow resamples the WAV at the SFZ playback pitch
+ratio before running the shared analyzer. The resulting 88-key profiles are
+therefore derived mapped-key measurements; they are not 88 independently
+recorded notes. The release sample zones are not included in this note-only
+preset. The generated `.fmpreset` and JSON sidecar contain acoustic model
+parameters and hashes, not the original PCM recordings.
+
+VCSL is explicitly published under CC0; this project records the source
+provenance here even though CC0 does not require attribution. See
+[docs/VCSL_KAWAI_GRAND_PRESET3.md](docs/VCSL_KAWAI_GRAND_PRESET3.md).
