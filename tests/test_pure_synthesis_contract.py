@@ -10,7 +10,7 @@ RUNTIME_FILES = (
     "src/engine/DataInterface.h",
     "src/engine/Sympathetic.h",
     "standalone/windows_app.cpp",
-    "vst3/op1_piano.cpp",
+    "vst3/pure_piano.cpp",
 )
 FORBIDDEN = (
     "MetaPianoAttackBank",
@@ -22,7 +22,6 @@ FORBIDDEN = (
     "sndfile.h",
     "dr_wav",
     "miniaudio",
-    "std::ifstream",
     "fopen(",
     "wavetable",
     "wave_table",
@@ -57,6 +56,27 @@ class PureSynthesisContractTests(unittest.TestCase):
         render_body = voice[render_start:render_end]
         self.assertNotIn("PianoModel::lookup(", render_body)
         self.assertIn("measured = PianoModel::lookup(", voice)
+
+    def test_optional_kontakt_playback_isolated_from_parametric_default(self):
+        voice = (ROOT / "src/engine/PianoVoice.h").read_text(encoding="utf-8")
+        playback = (ROOT / "src/engine/KontaktPlayback.h").read_text(encoding="utf-8")
+        preset_store = (ROOT / "src/engine/PresetFile.h").read_text(encoding="utf-8")
+        vst = (ROOT / "vst3/pure_piano.cpp").read_text(encoding="utf-8")
+
+        # Kontakt samples are a separate, opt-in companion bank. They are not
+        # read by the measurement preset or the ordinary parameter synth path.
+        self.assertIn("'P','P','K','T','B','K','1'", playback)
+        self.assertIn('kontaktPlayback_.start(', voice)
+        self.assertIn('kontaktPlaybackMode_ = static_cast<bool>(kontaktBank)', voice)
+        self.assertIn('if (kontaktPlaybackMode_)', voice)
+        self.assertIn('PianoModel::lookup(', voice)
+        self.assertIn('bankPath.replace_extension(".kontaktbank")', preset_store)
+        self.assertIn('bankPath.replace_extension(".kontaktbank")', vst)
+        self.assertIn('loadKontaktPlaybackBankFromBytes(', vst)
+        self.assertIn('bank->serialize(kontaktBytes', vst)
+        self.assertNotIn('sf_read', playback.lower())
+        self.assertNotIn('sf_open', playback.lower())
+        self.assertNotIn('miniaudio', playback.lower())
 
     def test_generator_exports_only_measurement_parameter_data(self):
         generator = (ROOT / "tools/generate_meta_piano_data.py").read_text(

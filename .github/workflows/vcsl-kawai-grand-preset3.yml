@@ -1,0 +1,84 @@
+name: VCSL Kawai Grand Preset 3 measurement
+
+on:
+  push:
+    branches:
+      - feature/vcsl-kawai-grand-preset3
+    paths:
+      - 'tools/measure_vcsl_kawai.py'
+      - 'tests/test_vcsl_kawai_measurement.py'
+      - '.github/workflows/vcsl-kawai-grand-preset3.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  measure:
+    name: Measure VCSL Kawai Grand SFZ zones
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    steps:
+      - name: Check out shared parametric engine
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: 'pip'
+          cache-dependency-path: requirements-measurement.txt
+
+      - name: Install measurement and resampling dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements-measurement.txt scipy
+
+      - name: Test SFZ mapping expansion
+        run: python -m unittest discover -s tests -p 'test_vcsl_kawai_measurement.py' -v
+
+      - name: Download, map, and measure Kawai Grand source
+        run: |
+          python tools/measure_vcsl_kawai.py \
+            --work-dir build/vcsl-kawai-grand-source \
+            --output "build/Preset 3 - VCSL Kawai Grand.fmpreset"
+
+      - name: Validate preset and measurement report
+        run: |
+          python - <<'PY'
+          import json
+          import pathlib
+          import struct
+
+          preset = pathlib.Path("build/Preset 3 - VCSL Kawai Grand.fmpreset")
+          report = json.loads(preset.with_suffix(preset.suffix + ".json").read_text(encoding="utf-8"))
+          payload = preset.read_bytes()
+          assert payload[:8] == b"FMVSTP3\0", "unexpected preset signature"
+          header = struct.unpack_from("<9I", payload, 8)
+          assert header[0] == 3 and header[1] == 88 and header[8] > 200, header
+          assert report["key_coverage_count"] == 88
+          assert report["source_audio_profiles"] == report["source_library"]["measured_profile_count"]
+          assert report["source_library"]["sustain_source_sample_count"] == 138
+          assert report["source_library"]["sustain_root_key_count"] == 38
+          assert report["source_library"]["license"] == "CC0-1.0"
+          assert report["contains_pcm_audio"] is False
+          print("| Metric | Result |")
+          print("|---|---:|")
+          print(f'| Source sustain WAV files | {report["source_library"]["sustain_source_sample_count"]} |')
+          print(f'| Recorded root pitches | {report["source_library"]["sustain_root_key_count"]} |')
+          print(f'| Mapped key/velocity profiles | {report["source_audio_profiles"]} |')
+          print(f'| Keyboard coverage | {report["key_coverage_count"]}/88 |')
+          print(f'| Preset size | {preset.stat().st_size:,} bytes |')
+          print(f'| SHA-256 | {report["sha256"]} |')
+          print(f'| Original-source hashes | {len(report["source_library"]["source_sample_sha256"])} |')
+          PY
+
+      - name: Upload Preset 3 and measurement audit
+        uses: actions/upload-artifact@v4
+        with:
+          name: preset-3-vcsl-kawai-grand
+          path: |
+            build/Preset 3 - VCSL Kawai Grand.fmpreset
+            build/Preset 3 - VCSL Kawai Grand.fmpreset.json
+          if-no-files-found: error
+          retention-days: 90

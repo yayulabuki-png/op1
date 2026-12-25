@@ -1,4 +1,4 @@
-// Windows VST 3 instrument wrapper for the Fmvst piano engine.
+// Windows VST 3 instrument wrapper for the PURE PIANO engine.
 #include "public.sdk/source/vst/vstsinglecomponenteffect.h"
 #include "public.sdk/source/main/pluginfactory.h"
 #include "pluginterfaces/base/funknownimpl.h"
@@ -43,12 +43,16 @@ enum ParameterId : ParamID {
     kSpaceId      = 1004,
     kOutputId     = 1005,
     kSustainId    = 1006,
-    kSoftPedalId  = 1007
+    kSoftPedalId  = 1007,
+    kMicrophoneId = 1008,
+    kMicrophoneMixId = 1009
 };
 
 constexpr int kVoiceCount = 128;
 constexpr int32 kStateMagicV1 = 0x4F503150; // "OP1P"
-constexpr int32 kStateMagic = 0x4F503250;   // "OP2P", includes measured preset data
+constexpr int32 kStateMagic = 0x4F503250;   // "OP2P", measured preset data
+constexpr int32 kStateMagicV3 = 0x4F503350; // "OP3P", microphone selection and blend
+constexpr int32 kStateMagicV4 = 0x4F503450; // "OP4P", Kontakt playback bank assets
 
 struct ParameterCursor {
     IParamValueQueue* queue = nullptr;
@@ -60,12 +64,12 @@ struct ParameterCursor {
     bool hasPoint = false;
 };
 
-class FmvstPiano final : public SingleComponentEffect, public IMidiMapping {
+class PurePiano final : public SingleComponentEffect, public IMidiMapping {
 public:
-    FmvstPiano() = default;
+    PurePiano() = default;
 
     static FUnknown* createInstance(void*) {
-        return static_cast<IAudioProcessor*>(new FmvstPiano());
+        return static_cast<IAudioProcessor*>(new PurePiano());
     }
 
     IPlugView* PLUGIN_API createView(FIDString name) SMTG_OVERRIDE;
@@ -93,6 +97,10 @@ public:
                                 kStepCountContinuous, 0.0, flags, kSustainId);
         parameters.addParameter(USTRING("Soft Pedal"), nullptr,
                                 kStepCountToggle, 0.0, flags, kSoftPedalId);
+        parameters.addParameter(USTRING("Microphone Profile"), nullptr,
+                                kStepCountContinuous, 0.0, flags, kMicrophoneId);
+        parameters.addParameter(USTRING("Microphone Blend"), USTRING("%"),
+                                kStepCountContinuous, 0.0, flags, kMicrophoneMixId);
 
         {
             PianoModel::PresetScope presetScope(presetStore);
@@ -161,11 +169,18 @@ public:
     tresult PLUGIN_API process(ProcessData& data) SMTG_OVERRIDE {
         PianoModel::PresetScope presetScope(presetStore);
         const uint64_t currentPresetGeneration = PianoModel::presetGeneration();
-        if (currentPresetGeneration != preparedPresetGeneration) {
-            // Preset changes are prepared once at a block boundary. No file I/O,
-            // heap allocation, or preset mutex is performed on the audio thread.
-            strings.prepare(sampleRate, 1.7);
+        const size_t requestedMicrophone =
+            selectedMicrophoneProfile.load(std::memory_order_relaxed);
+        const float requestedBlend = microphoneBlend.load(std::memory_order_relaxed);
+        if (currentPresetGeneration != preparedPresetGeneration ||
+            requestedMicrophone != preparedMicrophoneProfile) {
+            if (currentPresetGeneration != preparedPresetGeneration)
+                strings.prepare(sampleRate, 1.7);
+            configureMicrophoneProfile();
             preparedPresetGeneration = currentPresetGeneration;
+        } else if (std::fabs(requestedBlend - preparedMicrophoneBlend) > 1.0e-5f) {
+            microphoneMixer.setBlend(requestedBlend);
+            preparedMicrophoneBlend = requestedBlend;
         }
         consumeUiNoteEvents();
         if (data.numSamples <= 0 || data.numOutputs <= 0 || data.outputs == nullptr)
@@ -187,7 +202,7 @@ public:
         float* outLeft = output.channelBuffers32[0];
         float* outRight = output.numChannels > 1 ? output.channelBuffers32[1] : nullptr;
 
-        std::array<ParameterCursor, 8> parameterCursors {};
+        std::array<ParameterCursor, 16> parameterCursors {};
         int32 parameterCursorCount = 0;
         if (data.inputParameterChanges != nullptr) {
             const int32 queueCount = std::min<int32>(
@@ -268,20 +283,24 @@ public:
 
         IBStreamer streamer(state, kLittleEndian);
         int32 magic = 0;
-        float values[7] {};
+        float values[9] {};
         if (!streamer.readInt32(magic) ||
-            (magic != kStateMagicV1 && magic != kStateMagic))
+            (magic != kStateMagicV1 && magic != kStateMagic &&
+             magic != kStateMagicV3 && magic != kStateMagicV4))
             return kResultFalse;
-        for (float& value : values) {
-            if (!streamer.readFloat(value) || !std::isfinite(value))
+        const int stateValueCount =
+            (magic == kStateMagicV3 || magic == kStateMagicV4) ? 9 : 7;
+        for (int i = 0; i < stateValueCount; ++i) {
+            if (!streamer.readFloat(values[i]) || !std::isfinite(values[i]))
                 return kResultFalse;
         }
 
         std::vector<char> presetBytes;
-        if (magic == kStateMagic) {
+        if (magic == kStateMagic || magic == kStateMagicV3 ||
+            magic == kStateMagicV4) {
             int32 presetSize = 0;
             if (!streamer.readInt32(presetSize) || presetSize < 0 ||
-                presetSize > 32 * 1024 * 1024)
+                presetSize > 256 * 1024 * 1024)
                 return kResultFalse;
             presetBytes.resize(static_cast<size_t>(presetSize));
             if (presetSize > 0 &&
@@ -289,14 +308,36 @@ public:
                 return kResultFalse;
         }
 
+        std::vector<char> kontaktBytes;
+        if (magic == kStateMagicV4) {
+            int32 kontaktSize = 0;
+            if (!streamer.readInt32(kontaktSize) || kontaktSize < 0 ||
+                static_cast<uint64_t>(kontaktSize) >
+                    KontaktPlaybackBank::kMaximumBytes)
+                return kResultFalse;
+            kontaktBytes.resize(static_cast<size_t>(kontaktSize));
+            if (kontaktSize > 0 &&
+                !streamer.readRaw(kontaktBytes.data(), kontaktSize))
+                return kResultFalse;
+        }
+
         PianoModel::PresetScope presetScope(presetStore);
         std::string presetError;
-        if (magic == kStateMagic && !presetBytes.empty()) {
+        if ((magic == kStateMagic || magic == kStateMagicV3 ||
+             magic == kStateMagicV4) &&
+            !presetBytes.empty()) {
             if (!PianoModel::loadPresetFromBytes(
                     presetBytes.data(), presetBytes.size(), &presetError))
                 return kResultFalse;
         } else {
             PianoModel::resetPreset();
+        }
+        if (!kontaktBytes.empty()) {
+            if (!PianoModel::loadKontaktPlaybackBankFromBytes(
+                    kontaktBytes.data(), kontaktBytes.size(), &presetError))
+                return kResultFalse;
+        } else {
+            PianoModel::clearKontaktPlaybackBank();
         }
 
         const ParamValue brightness = std::clamp<double>(values[0], 0.0, 1.0);
@@ -306,6 +347,12 @@ public:
         const ParamValue output = std::clamp<double>(values[4], 0.0, 1.0);
         const ParamValue sustainValue = std::clamp<ParamValue>(values[5], 0.0, 1.0);
         const ParamValue softValue = values[6] >= 0.5f ? 1.0 : 0.0;
+        const bool hasMicrophoneState =
+            magic == kStateMagicV3 || magic == kStateMagicV4;
+        const ParamValue microphoneValue = hasMicrophoneState
+            ? std::clamp<ParamValue>(values[7], 0.0, 1.0) : 0.0;
+        const ParamValue microphoneMixValue = hasMicrophoneState
+            ? std::clamp<ParamValue>(values[8], 0.0, 1.0) : 0.0;
 
         setParamNormalized(kBrightnessId, brightness);
         setParamNormalized(kWarmthId, warmth);
@@ -314,6 +361,8 @@ public:
         setParamNormalized(kOutputId, output);
         setParamNormalized(kSustainId, sustainValue);
         setParamNormalized(kSoftPedalId, softValue);
+        setParamNormalized(kMicrophoneId, microphoneValue);
+        setParamNormalized(kMicrophoneMixId, microphoneMixValue);
 
         applyParameter(kBrightnessId, brightness);
         applyParameter(kWarmthId, warmth);
@@ -322,6 +371,8 @@ public:
         applyParameter(kOutputId, output);
         applyParameter(kSustainId, sustainValue);
         applyParameter(kSoftPedalId, softValue);
+        applyParameter(kMicrophoneId, microphoneValue);
+        applyParameter(kMicrophoneMixId, microphoneMixValue);
         {
             std::lock_guard<std::mutex> guard(presetStateMutex);
             activePresetBytes = std::move(presetBytes);
@@ -335,7 +386,7 @@ public:
             return kInvalidArgument;
 
         IBStreamer streamer(state, kLittleEndian);
-        streamer.writeInt32(kStateMagic);
+        streamer.writeInt32(kStateMagicV4);
         streamer.writeFloat(tone.brightness);
         streamer.writeFloat(tone.warmth);
         streamer.writeFloat(tone.resonance);
@@ -343,18 +394,53 @@ public:
         streamer.writeFloat(outputGain);
         streamer.writeFloat(globalSustain);
         streamer.writeFloat(globalSoftPedal ? 1.0f : 0.0f);
+        const size_t microphoneCount = microphoneProfileCount();
+        const size_t selectedMicrophone = selectedMicrophoneProfile.load(
+            std::memory_order_relaxed);
+        streamer.writeFloat(microphoneCount > 1
+            ? double(std::min(selectedMicrophone, microphoneCount - 1)) /
+              double(microphoneCount - 1)
+            : 0.0);
+        streamer.writeFloat(microphoneBlend.load(std::memory_order_relaxed));
         std::vector<char> presetBytes;
         {
             std::lock_guard<std::mutex> guard(presetStateMutex);
             presetBytes = activePresetBytes;
         }
-        if (presetBytes.size() > 32u * 1024u * 1024u)
+        std::vector<char> kontaktBytes;
+        {
+            PianoModel::PresetScope presetScope(presetStore);
+            const auto bank = PianoModel::kontaktPlaybackBank();
+            std::string serializationError;
+            if (bank && !bank->serialize(kontaktBytes, &serializationError))
+                return kResultFalse;
+        }
+        if (presetBytes.size() > 256u * 1024u * 1024u ||
+            kontaktBytes.size() > KontaktPlaybackBank::kMaximumBytes)
             return kResultFalse;
         streamer.writeInt32(static_cast<int32>(presetBytes.size()));
         if (!presetBytes.empty() &&
             !streamer.writeRaw(presetBytes.data(), static_cast<int32>(presetBytes.size())))
             return kResultFalse;
+        streamer.writeInt32(static_cast<int32>(kontaktBytes.size()));
+        if (!kontaktBytes.empty() &&
+            !streamer.writeRaw(kontaktBytes.data(), static_cast<int32>(kontaktBytes.size())))
+            return kResultFalse;
         return kResultOk;
+    }
+
+    size_t microphoneProfileCount() {
+        PianoModel::PresetScope scope(presetStore);
+        return PianoModel::microphoneCount();
+    }
+
+    size_t selectedMicrophoneProfileIndex() const noexcept {
+        return selectedMicrophoneProfile.load(std::memory_order_relaxed);
+    }
+
+    bool microphoneProfileInfo(size_t index, AcousticMicrophoneProfile& profile) {
+        PianoModel::PresetScope scope(presetStore);
+        return PianoModel::microphoneProfile(index, profile);
     }
 
     // Preset management is called by the embedded editor on the UI thread.
@@ -366,8 +452,39 @@ public:
         if (!PianoModel::readPresetBytes(path, bytes, error))
             return false;
         PianoModel::PresetScope presetScope(presetStore);
+        auto bankPath = path;
+        bankPath.replace_extension(".kontaktbank");
+        std::vector<char> kontaktBytes;
+        std::error_code bankError;
+        if (std::filesystem::exists(bankPath, bankError) && !bankError) {
+            const auto bankSize = std::filesystem::file_size(bankPath, bankError);
+            if (bankError || bankSize == 0 ||
+                bankSize > KontaktPlaybackBank::kMaximumBytes) {
+                if (error != nullptr)
+                    *error = "The Kontakt playback bank is unavailable, empty, or exceeds 1 GiB.";
+                return false;
+            }
+            std::ifstream bankStream(bankPath, std::ios::binary);
+            if (!bankStream) {
+                if (error != nullptr) *error = "Could not open the Kontakt playback bank.";
+                return false;
+            }
+            kontaktBytes.resize(static_cast<size_t>(bankSize));
+            bankStream.read(kontaktBytes.data(),
+                            static_cast<std::streamsize>(kontaktBytes.size()));
+            if (!bankStream ||
+                static_cast<std::uint64_t>(bankStream.gcount()) != bankSize)
+                return false;
+        }
         if (!PianoModel::loadPresetFromBytes(bytes.data(), bytes.size(), error))
             return false;
+        if (!kontaktBytes.empty()) {
+            if (!PianoModel::loadKontaktPlaybackBankFromBytes(
+                    kontaktBytes.data(), kontaktBytes.size(), error))
+                return false;
+        } else {
+            PianoModel::clearKontaktPlaybackBank();
+        }
         {
             std::lock_guard<std::mutex> guard(presetStateMutex);
             activePresetBytes = std::move(bytes);
@@ -380,6 +497,7 @@ public:
         PianoModel::resetPreset();
         std::lock_guard<std::mutex> guard(presetStateMutex);
         activePresetBytes.clear();
+        PianoModel::clearKontaktPlaybackBank();
     }
 
     bool postUiNoteOn(int note, int velocity) noexcept {
@@ -390,7 +508,7 @@ public:
         return postUiNoteEvent(0, note, 0);
     }
 
-    OBJ_METHODS(FmvstPiano, SingleComponentEffect)
+    OBJ_METHODS(PurePiano, SingleComponentEffect)
     tresult PLUGIN_API queryInterface(const TUID _iid, void** obj) SMTG_OVERRIDE {
         DEF_INTERFACE(IMidiMapping)
         return SingleComponentEffect::queryInterface(_iid, obj);
@@ -440,6 +558,45 @@ private:
         uiReadIndex.store(read, std::memory_order_release);
     }
 
+    void triggerPedalEvent(int channel, std::uint32_t eventId,
+                           int intensity) noexcept {
+        if (channel < 0 || channel >= 16 ||
+            eventId < kAcousticPedalSustainDown || eventId > kAcousticRelease)
+            return;
+        const size_t channelIndex = static_cast<size_t>(channel);
+        const size_t slot = static_cast<size_t>(eventId - kAcousticPedalSustainDown);
+        const std::uint32_t count =
+            PianoModel::acousticEventVariantCount(eventId, 0, intensity);
+        const std::uint32_t seed = ++pedalEventSequence *
+            0x9e3779b9u ^ (std::uint32_t(channel + 1) << 16) ^ eventId;
+        const std::uint32_t variant = count > 0 ? seed % count : 0;
+        AcousticEventModel model;
+        if (!PianoModel::acousticEvent(eventId, 0, intensity, model, variant))
+            return;
+        pedalEventVoices[channelIndex][slot].trigger(
+            model, std::clamp(float(intensity) / 100.0f, 0.05f, 1.2f), seed);
+    }
+
+    void configureMicrophoneProfile() noexcept {
+        const size_t count = PianoModel::microphoneCount();
+        const size_t requested = count > 0
+            ? std::min(selectedMicrophoneProfile.load(std::memory_order_relaxed), count - 1)
+            : 0;
+        MicrophoneTransferModel reference {}, target {};
+        if (count > 0)
+            PianoModel::microphoneTransfer(
+                PianoModel::referenceMicrophoneIndex(), reference);
+        if (count > 0)
+            PianoModel::microphoneTransfer(requested, target);
+        if (target.relativeDelayMs < 0.0f) {
+            reference.relativeDelayMs += -target.relativeDelayMs;
+            target.relativeDelayMs = 0.0f;
+        }
+        preparedMicrophoneBlend = microphoneBlend.load(std::memory_order_relaxed);
+        microphoneMixer.configure(reference, target, preparedMicrophoneBlend);
+        preparedMicrophoneProfile = requested;
+    }
+
     void startVoice(int channel, int note, int velocity) {
         PianoVoice* voice = nullptr;
         for (auto& candidate : voices) {
@@ -463,7 +620,8 @@ private:
             }
         }
         voice->start(channel, note, std::clamp(velocity, 1, 127),
-                     tone, ++voiceStamp, softPedal[static_cast<size_t>(channel)]);
+                     tone, ++voiceStamp, softPedal[static_cast<size_t>(channel)],
+                     sampleStartModulation[static_cast<size_t>(channel)]);
         if (sustain[static_cast<size_t>(channel)] > 0.005f)
             voice->setSustainAmount(sustain[static_cast<size_t>(channel)]);
     }
@@ -501,13 +659,34 @@ private:
             case kSpaceId:      tone.space = value; break;
             case kOutputId:     outputGain = value; break;
             case kSustainId:    setGlobalSustain(value); break;
-            case kSoftPedalId:  setGlobalSoftPedal(value >= 0.5f); break;
+            case kSoftPedalId: setGlobalSoftPedal(value >= 0.5f); break;
+            case kMicrophoneId: {
+                const size_t count = PianoModel::microphoneCount();
+                const size_t index = count > 1
+                    ? static_cast<size_t>(std::lround(value * double(count - 1))) : 0;
+                selectedMicrophoneProfile.store(index, std::memory_order_relaxed);
+                break;
+            }
+            case kMicrophoneMixId:
+                microphoneBlend.store(value, std::memory_order_relaxed);
+                break;
             default: break;
         }
     }
 
     void setGlobalSustain(float amount) {
-        globalSustain = std::clamp(amount, 0.f, 1.f);
+        const float next = std::clamp(amount, 0.f, 1.f);
+        const bool wasDown = globalSustain > 0.005f;
+        const bool isDown = next > 0.005f;
+        globalSustain = next;
+        if (wasDown != isDown) {
+            triggerPedalEvent(0, isDown ? kAcousticPedalSustainDown
+                                        : kAcousticPedalSustainUp,
+                              isDown ? 127 : 96);
+            triggerPedalEvent(0, isDown ? kAcousticDamperLift
+                                        : kAcousticDamperReturn,
+                              isDown ? 127 : 96);
+        }
         for (size_t channel = 0; channel < sustain.size(); ++channel) {
             sustain[channel] = globalSustain;
             for (auto& voice : voices) {
@@ -518,6 +697,9 @@ private:
     }
 
     void setGlobalSoftPedal(bool down) {
+        if (globalSoftPedal != down)
+            triggerPedalEvent(0, down ? kAcousticPedalSoftDown
+                                      : kAcousticPedalSoftUp, 96);
         globalSoftPedal = down;
         softPedal.fill(down ? 1.0f : 0.0f);
     }
@@ -556,14 +738,47 @@ private:
             const int value = std::clamp<int>(event.midiCCOut.value, 0, 127);
             const size_t ch = static_cast<size_t>(channel);
 
-            if (controller == 64) {
+            if (controller == 1) {
+                sampleStartModulation[ch] = float(value) / 127.0f;
+            } else if (controller == 64) {
+                const float previous = sustain[ch];
                 sustain[ch] = float(value) / 127.f;
+                if ((previous > 0.005f) != (sustain[ch] > 0.005f)) {
+                    const bool down = sustain[ch] > 0.005f;
+                    const int intensity = down ? value :
+                        std::clamp(127 - int(previous * 127.0f), 1, 127);
+                    triggerPedalEvent(channel,
+                        down ? kAcousticPedalSustainDown : kAcousticPedalSustainUp,
+                        intensity);
+                    triggerPedalEvent(channel,
+                        down ? kAcousticDamperLift : kAcousticDamperReturn,
+                        intensity);
+                }
                 for (auto& voice : voices) {
                     if (voice.active && voice.channel == channel)
                         voice.setSustainAmount(sustain[ch]);
                 }
+            } else if (controller == 66) {
+                const bool down = value >= 64;
+                if (sostenuto[ch] != down) {
+                    sostenuto[ch] = down;
+                    triggerPedalEvent(channel,
+                        down ? kAcousticPedalSostenutoDown
+                             : kAcousticPedalSostenutoUp,
+                        down ? value : 96);
+                    for (auto& voice : voices) {
+                        if (voice.active && voice.channel == channel)
+                            voice.setSostenuto(down);
+                    }
+                }
             } else if (controller == 67) {
-                softPedal[ch] = value >= 64 ? 1.0f : 0.0f;
+                const bool down = value >= 64;
+                const bool wasDown = softPedal[ch] > 0.5f;
+                if (wasDown != down)
+                    triggerPedalEvent(channel,
+                        down ? kAcousticPedalSoftDown : kAcousticPedalSoftUp,
+                        down ? value : 96);
+                softPedal[ch] = down ? 1.0f : 0.0f;
             } else if (controller == 120) {
                 for (auto& voice : voices) {
                     if (voice.active && voice.channel == channel)
@@ -592,11 +807,19 @@ private:
     void resetEngine() {
         for (auto& voice : voices)
             voice.prepare(sampleRate);
+        for (auto& channelEvents : pedalEventVoices)
+            for (auto& eventVoice : channelEvents)
+                eventVoice.prepare(sampleRate);
         sustain.fill(globalSustain);
         softPedal.fill(globalSoftPedal ? 1.0f : 0.0f);
+        sampleStartModulation.fill(0.0f);
+        sostenuto.fill(false);
+        microphoneMixer.prepare(sampleRate, 1.0);
         voiceStamp = 0;
+        pedalEventSequence = 0;
         strings.prepare(sampleRate, 1.7);
         preparedPresetGeneration = PianoModel::presetGeneration();
+        configureMicrophoneProfile();
         reverb.prepare(sampleRate, 2.4, 4800.0);
     }
 
@@ -641,10 +864,17 @@ private:
                 ? damperLift[static_cast<size_t>(index)] : 0.f;
         });
         strings.process(tone.resonance * 3.6f, left, right, samples);
+        for (auto& channelEvents : pedalEventVoices)
+            for (auto& eventVoice : channelEvents)
+                if (eventVoice.active())
+                    eventVoice.render(left, right, samples);
 
         for (int32 i = 0; i < samples; ++i) {
             const float send = (left[i] + right[i]) * 0.5f * tone.space * 0.85f;
             reverb.process(send, left[i], right[i]);
+        }
+        microphoneMixer.process(left, right, samples);
+        for (int32 i = 0; i < samples; ++i) {
             if (outRight != nullptr) {
                 outLeft[offset + i] = left[i] * outputGain;
                 outRight[offset + i] = right[i] * outputGain;
@@ -663,6 +893,15 @@ private:
     std::array<PianoVoice, kVoiceCount> voices {};
     std::array<float, 16> sustain {};
     std::array<float, 16> softPedal {};
+    std::array<float, 16> sampleStartModulation {};
+    std::array<bool, 16> sostenuto {};
+    std::array<std::array<ParametricTransientVoice, 12>, 16> pedalEventVoices {};
+    std::uint64_t pedalEventSequence = 0;
+    ParametricMicrophoneMixer microphoneMixer;
+    std::atomic<size_t> selectedMicrophoneProfile {0};
+    std::atomic<float> microphoneBlend {0.0f};
+    size_t preparedMicrophoneProfile = std::numeric_limits<size_t>::max();
+    float preparedMicrophoneBlend = -1.0f;
     Sympathetic strings;
     Reverb reverb;
     detail::RuntimePresetStore presetStore;
@@ -676,16 +915,16 @@ private:
 };
 
 // Native Win32 editor view for the VST3 build.
-// This file is included from op1_piano.cpp inside its private implementation
+// This file is included from pure_piano.cpp inside its private implementation
 // namespace so the editor can talk to the matching processor instance.
-class FmvstPianoView final : public FObject, public IPlugView {
+class PurePianoView final : public FObject, public IPlugView {
 public:
-    FmvstPianoView(FmvstPiano* processor)
+    PurePianoView(PurePiano* processor)
         : processor_(processor) {
         rect_ = {0, 0, kEditorWidth, kEditorHeight};
     }
 
-    ~FmvstPianoView() override {
+    ~PurePianoView() override {
         releaseKeyboardNotes();
         if (measurementProcess_ != nullptr) {
             if (WaitForSingleObject(measurementProcess_, 0) == WAIT_TIMEOUT)
@@ -701,7 +940,7 @@ public:
             DeleteObject(titleFont_);
     }
 
-    OBJ_METHODS(FmvstPianoView, FObject)
+    OBJ_METHODS(PurePianoView, FObject)
     REFCOUNT_METHODS(FObject)
 
     tresult PLUGIN_API queryInterface(const TUID iid, void** obj) SMTG_OVERRIDE {
@@ -802,9 +1041,9 @@ public:
 
 private:
     static constexpr int kEditorWidth = 820;
-    static constexpr int kEditorHeight = 560;
+    static constexpr int kEditorHeight = 600;
     static constexpr int kKeyboardLeft = 22;
-    static constexpr int kKeyboardTop = 408;
+    static constexpr int kKeyboardTop = 450;
     static constexpr int kKeyboardWidth = 776;
     static constexpr int kKeyboardHeight = 126;
     static constexpr int kEditorTimer = 0x5F31;
@@ -812,6 +1051,7 @@ private:
     static constexpr int kMeasurementButton = 8102;
     static constexpr int kSoftButton = 8103;
     static constexpr int kStatusLabel = 8104;
+    static constexpr int kMicrophoneCombo = 8105;
     static constexpr UINT kLoadPresetCommand = 8201;
     static constexpr UINT kRestoreFactoryCommand = 8202;
     static constexpr UINT kMeasureFolderCommand = 8203;
@@ -827,7 +1067,7 @@ private:
     };
 
     static const wchar_t* windowClassName() {
-        return L"FmvstPianoVst3EditorWindow";
+        return L"PurePianoVst3EditorWindow";
     }
 
     static bool registerWindowClass() {
@@ -837,7 +1077,7 @@ private:
             WNDCLASSEXW wc {};
             wc.cbSize = sizeof(wc);
             wc.style = CS_HREDRAW | CS_VREDRAW;
-            wc.lpfnWndProc = &FmvstPianoView::windowProc;
+            wc.lpfnWndProc = &PurePianoView::windowProc;
             wc.hInstance = GetModuleHandleW(nullptr);
             wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
             wc.lpszClassName = windowClassName();
@@ -849,11 +1089,11 @@ private:
 
     static LRESULT CALLBACK windowProc(HWND window, UINT message,
                                        WPARAM wParam, LPARAM lParam) {
-        FmvstPianoView* self = reinterpret_cast<FmvstPianoView*>(
+        PurePianoView* self = reinterpret_cast<PurePianoView*>(
             GetWindowLongPtrW(window, GWLP_USERDATA));
         if (message == WM_NCCREATE) {
             const auto* create = reinterpret_cast<const CREATESTRUCTW*>(lParam);
-            self = static_cast<FmvstPianoView*>(create->lpCreateParams);
+            self = static_cast<PurePianoView*>(create->lpCreateParams);
             if (self != nullptr) {
                 self->hwnd_ = window;
                 SetWindowLongPtrW(window, GWLP_USERDATA,
@@ -897,6 +1137,9 @@ private:
                                  SS_LEFT | SS_CENTERIMAGE, 8110);
         statusLabel_ = makeControl(L"STATIC", L"Factory measured piano active",
                                    SS_LEFT | SS_CENTERIMAGE, kStatusLabel);
+        microphoneCombo_ = makeControl(
+            L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP,
+            kMicrophoneCombo);
 
         sliders_ = {{
             {kBrightnessId, L"BRIGHTNESS", nullptr, nullptr, nullptr, 24, 142},
@@ -904,7 +1147,8 @@ private:
             {kResonanceId, L"STRING RESONANCE", nullptr, nullptr, nullptr, 24, 222},
             {kSpaceId, L"ROOM", nullptr, nullptr, nullptr, 410, 222},
             {kOutputId, L"OUTPUT", nullptr, nullptr, nullptr, 24, 302},
-            {kSustainId, L"SUSTAIN DEPTH", nullptr, nullptr, nullptr, 410, 302}
+            {kSustainId, L"SUSTAIN DEPTH", nullptr, nullptr, nullptr, 410, 302},
+            {kMicrophoneMixId, L"MICROPHONE BLEND", nullptr, nullptr, nullptr, 24, 382}
         }};
 
         for (auto& slider : sliders_) {
@@ -924,6 +1168,7 @@ private:
         if (titleFont_ != nullptr && hwnd_ != nullptr)
             SendMessageW(hostLabel_, WM_SETFONT,
                          reinterpret_cast<WPARAM>(titleFont_), TRUE);
+        refreshMicrophoneProfiles();
     }
 
     void layoutControls() {
@@ -936,6 +1181,7 @@ private:
         place(presetsButton_, 22, 18, 116, 30);
         place(measurementButton_, 148, 18, 154, 30);
         place(hostLabel_, 330, 18, 250, 30);
+        place(microphoneCombo_, 590, 18, 208, 220);
         place(statusLabel_, 22, 79, 776, 28);
 
         for (auto& slider : sliders_) {
@@ -950,6 +1196,7 @@ private:
     void syncParameters() {
         if (processor_ == nullptr)
             return;
+        refreshMicrophoneProfiles();
         for (auto& slider : sliders_) {
             const int value = static_cast<int>(std::lround(
                 std::clamp(processor_->getParamNormalized(slider.parameter),
@@ -961,6 +1208,58 @@ private:
         const bool soft = processor_->getParamNormalized(kSoftPedalId) >= 0.5;
         if (softButton_ != nullptr)
             SendMessageW(softButton_, BM_SETCHECK, soft ? BST_CHECKED : BST_UNCHECKED, 0);
+        if (microphoneCombo_ != nullptr)
+            SendMessageW(microphoneCombo_, CB_SETCURSEL,
+                         processor_->selectedMicrophoneProfileIndex(), 0);
+    }
+
+    void refreshMicrophoneProfiles() {
+        if (processor_ == nullptr || microphoneCombo_ == nullptr)
+            return;
+        const size_t count = processor_->microphoneProfileCount();
+        std::vector<std::wstring> labels;
+        labels.reserve(count);
+        std::wstring signature;
+        for (size_t i = 0; i < count; ++i) {
+            AcousticMicrophoneProfile profile;
+            if (!processor_->microphoneProfileInfo(i, profile))
+                continue;
+            const auto widen = [](const std::string& value) {
+                if (value.empty()) return std::wstring {};
+                const int needed = MultiByteToWideChar(
+                    CP_UTF8, 0, value.data(), static_cast<int>(value.size()),
+                    nullptr, 0);
+                std::wstring result(static_cast<size_t>(std::max(needed, 0)), L'\0');
+                if (needed > 0)
+                    MultiByteToWideChar(CP_UTF8, 0, value.data(),
+                        static_cast<int>(value.size()), result.data(), needed);
+                return result;
+            };
+            std::wstring label = widen(profile.id);
+            if (!profile.type.empty()) label += L" | " + widen(profile.type);
+            if (!profile.model.empty()) label += L" | " + widen(profile.model);
+            if (!profile.directivity.empty()) label += L" | " + widen(profile.directivity);
+            if (!profile.position.empty()) label += L" | " + widen(profile.position);
+            if (profile.distanceM > 0.0f) {
+                wchar_t distance[32] {};
+                swprintf_s(distance, L" | %.2fm", profile.distanceM);
+                label += distance;
+            }
+            signature += label;
+            signature.push_back(L'\n');
+            labels.push_back(std::move(label));
+        }
+        if (signature != microphoneSignature_) {
+            SendMessageW(microphoneCombo_, CB_RESETCONTENT, 0, 0);
+            for (const auto& label : labels)
+                SendMessageW(microphoneCombo_, CB_ADDSTRING, 0,
+                             reinterpret_cast<LPARAM>(label.c_str()));
+            microphoneSignature_ = std::move(signature);
+        }
+        const size_t selected = processor_->selectedMicrophoneProfileIndex();
+        SendMessageW(microphoneCombo_, CB_SETCURSEL,
+                     count > 0 ? std::min(selected, count - 1) : -1, 0);
+        EnableWindow(microphoneCombo_, count > 0);
     }
 
     void updateSliderValue(Slider& slider, int value) {
@@ -992,7 +1291,7 @@ private:
                         L"Restore factory piano");
         } else {
             AppendMenuW(menu, MF_STRING, kMeasureFolderCommand,
-                        L"Measure WAV/AIFF or Kontakt-exported folder...");
+                        L"Measure lossless audio or Kontakt-exported folder...");
         }
         HWND button = presets ? presetsButton_ : measurementButton_;
         RECT bounds {};
@@ -1015,7 +1314,7 @@ private:
             return false;
         BROWSEINFOW browse {};
         browse.hwndOwner = owner;
-        browse.lpszTitle = L"Choose a folder containing isolated piano-note WAV/AIFF recordings";
+        browse.lpszTitle = L"Choose a folder containing isolated piano-note lossless audio";
         browse.ulFlags = BIF_RETURNONLYFSDIRS | BIF_NEWDIALOGSTYLE | BIF_EDITBOX;
         PIDLIST_ABSOLUTE item = SHBrowseForFolderW(&browse);
         bool success = false;
@@ -1035,10 +1334,10 @@ private:
         OPENFILENAMEW dialog {};
         dialog.lStructSize = sizeof(dialog);
         dialog.hwndOwner = owner;
-        dialog.lpstrFilter = L"Sample mapping CSV (*.csv)\0*.csv\0All files (*.*)\0*.*\0\0";
+        dialog.lpstrFilter = L"CSV mapping or Kontakt zone map (*.csv;*.nka)\0*.csv;*.nka\0All files (*.*)\0*.*\0\0";
         dialog.lpstrFile = fileName;
         dialog.nMaxFile = static_cast<DWORD>(std::size(fileName));
-        dialog.lpstrTitle = L"Optional: map exported files to MIDI keys and velocity layers";
+        dialog.lpstrTitle = L"Optional: select a CSV mapping or Kontakt KSP zone map (.nka)";
         dialog.Flags = OFN_EXPLORER | OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST |
                        OFN_NOCHANGEDIR | OFN_HIDEREADONLY;
         if (!GetOpenFileNameW(&dialog))
@@ -1052,7 +1351,7 @@ private:
         OPENFILENAMEW dialog {};
         dialog.lStructSize = sizeof(dialog);
         dialog.hwndOwner = owner;
-        dialog.lpstrFilter = L"Fmvst measured tone preset (*.fmpreset)\0*.fmpreset\0\0";
+        dialog.lpstrFilter = L"PURE PIANO measured tone preset (*.fmpreset)\0*.fmpreset\0\0";
         dialog.lpstrFile = fileName;
         dialog.nMaxFile = static_cast<DWORD>(std::size(fileName));
         dialog.lpstrTitle = L"Load a measured tone preset";
@@ -1069,7 +1368,7 @@ private:
         OPENFILENAMEW dialog {};
         dialog.lStructSize = sizeof(dialog);
         dialog.hwndOwner = owner;
-        dialog.lpstrFilter = L"Fmvst measured tone preset (*.fmpreset)\0*.fmpreset\0\0";
+        dialog.lpstrFilter = L"PURE PIANO measured tone preset (*.fmpreset)\0*.fmpreset\0\0";
         dialog.lpstrFile = fileName;
         dialog.nMaxFile = static_cast<DWORD>(std::size(fileName));
         dialog.lpstrDefExt = L"fmpreset";
@@ -1090,7 +1389,7 @@ private:
         if (!processor_->loadMeasuredPresetFromFile(path, &error)) {
             setStatus(L"Preset load failed; the previous tone remains active.");
             const std::wstring detail(error.begin(), error.end());
-            MessageBoxW(hwnd_, detail.c_str(), L"Fmvst Piano",
+            MessageBoxW(hwnd_, detail.c_str(), L"PURE PIANO",
                         MB_OK | MB_ICONERROR);
             return;
         }
@@ -1127,7 +1426,7 @@ private:
         if (!GetModuleHandleExW(
                 GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
                 GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
-                reinterpret_cast<LPCWSTR>(&FmvstPianoView::windowProc), &module))
+                reinterpret_cast<LPCWSTR>(&PurePianoView::windowProc), &module))
             return {};
         std::vector<wchar_t> buffer(32768, L'\0');
         const DWORD length = GetModuleFileNameW(
@@ -1135,7 +1434,7 @@ private:
         if (length == 0 || length >= buffer.size())
             return {};
         const std::filesystem::path binary(buffer.data());
-        // The VST3 module is Contents/x86_64-win/Fmvst Piano.vst3.
+        // The VST3 module is Contents/x86_64-win/PURE PIANO.vst3.
         return binary.parent_path().parent_path() / L"Resources";
     }
 
@@ -1158,7 +1457,7 @@ private:
         if (resources.empty() || !std::filesystem::exists(script)) {
             MessageBoxW(hwnd_,
                 L"The measurement worker is missing from the VST3 bundle. Reinstall the complete VST3 package.",
-                L"Fmvst Measurement Engine", MB_OK | MB_ICONERROR);
+                L"PURE PIANO Measurement", MB_OK | MB_ICONERROR);
             return;
         }
         std::wstring python = findExecutable(L"python.exe");
@@ -1168,7 +1467,7 @@ private:
         if (python.empty()) {
             MessageBoxW(hwnd_,
                 L"Python 3 was not found. Install Python 3.8+ and the measurement requirements shipped with the VST3 package.",
-                L"Fmvst Measurement Engine", MB_OK | MB_ICONWARNING);
+                L"PURE PIANO Measurement", MB_OK | MB_ICONWARNING);
             return;
         }
 
@@ -1195,8 +1494,12 @@ private:
         command += L" --input-dir " + quoteArgument(inputFolder.wstring());
         command += L" --output " + quoteArgument(output.wstring());
         command += L" --name " + quoteArgument(output.stem().wstring());
-        if (hasMapping)
-            command += L" --mapping " + quoteArgument(mapping.wstring());
+        if (hasMapping) {
+            const auto extension = mapping.extension();
+            command += ((extension == L".nka" || extension == L".NKA")
+                ? L" --kontakt-map " : L" --mapping ");
+            command += quoteArgument(mapping.wstring());
+        }
         std::vector<wchar_t> mutableCommand(command.begin(), command.end());
         mutableCommand.push_back(L'\0');
 
@@ -1228,14 +1531,14 @@ private:
             setStatus(L"Measurement failed. Review measurement-engine-vst3.log.");
             MessageBoxW(hwnd_,
                 L"Audio measurement failed. Check measurement-engine-vst3.log next to the chosen preset.",
-                L"Fmvst Measurement Engine", MB_OK | MB_ICONWARNING);
+                L"PURE PIANO Measurement", MB_OK | MB_ICONWARNING);
             return;
         }
         std::string error;
         if (!processor_->loadMeasuredPresetFromFile(measurementOutputPath_, &error)) {
             setStatus(L"Preset was generated but could not be activated.");
             const std::wstring detail(error.begin(), error.end());
-            MessageBoxW(hwnd_, detail.c_str(), L"Fmvst Measurement Engine",
+            MessageBoxW(hwnd_, detail.c_str(), L"PURE PIANO Measurement",
                         MB_OK | MB_ICONERROR);
             return;
         }
@@ -1404,7 +1707,7 @@ private:
                 HGDIOBJ oldFont = titleFont_ != nullptr
                     ? SelectObject(dc, titleFont_) : nullptr;
                 RECT title {330, 66, 798, 100};
-                DrawTextW(dc, L"FMVST PIANO", -1, &title,
+                DrawTextW(dc, L"PURE PIANO", -1, &title,
                           DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
                 if (oldFont != nullptr)
                     SelectObject(dc, oldFont);
@@ -1442,6 +1745,15 @@ private:
                     const bool checked = SendMessageW(
                         softButton_, BM_GETCHECK, 0, 0) == BST_CHECKED;
                     performParameterEdit(kSoftPedalId, checked ? 1.0 : 0.0);
+                } else if (id == kMicrophoneCombo &&
+                           HIWORD(wParam) == CBN_SELCHANGE) {
+                    const LRESULT selected = SendMessageW(microphoneCombo_, CB_GETCURSEL, 0, 0);
+                    const size_t count = processor_ != nullptr
+                        ? processor_->microphoneProfileCount() : 0;
+                    if (selected >= 0 && count > 1)
+                        performParameterEdit(kMicrophoneId,
+                            double(selected) / double(count - 1));
+                    return 0;
                 }
                 return 0;
             }
@@ -1492,7 +1804,7 @@ private:
         return DefWindowProcW(hwnd_, message, wParam, lParam);
     }
 
-    FmvstPiano* processor_ = nullptr;
+    PurePiano* processor_ = nullptr;
     IPlugFrame* frame_ = nullptr;
     HWND hwnd_ = nullptr;
     HWND presetsButton_ = nullptr;
@@ -1500,9 +1812,11 @@ private:
     HWND hostLabel_ = nullptr;
     HWND statusLabel_ = nullptr;
     HWND softButton_ = nullptr;
+    HWND microphoneCombo_ = nullptr;
+    std::wstring microphoneSignature_;
     HFONT font_ = nullptr;
     HFONT titleFont_ = nullptr;
-    std::array<Slider, 6> sliders_ {};
+    std::array<Slider, 7> sliders_ {};
     ViewRect rect_ {};
     std::array<bool, 128> keyHeld_ {};
     int mouseNote_ = -1;
@@ -1513,10 +1827,10 @@ private:
 };
 
 // The combined VST3 controller and processor share this embedded editor view.
-IPlugView* PLUGIN_API FmvstPiano::createView(FIDString name) {
+IPlugView* PLUGIN_API PurePiano::createView(FIDString name) {
     if (name == nullptr || std::strcmp(name, ViewType::kEditor) != 0)
         return nullptr;
-    return new FmvstPianoView(this);
+    return new PurePianoView(this);
 }
 
 
@@ -1527,16 +1841,16 @@ IPlugView* PLUGIN_API FmvstPiano::createView(FIDString name) {
 using namespace Steinberg;
 using namespace Steinberg::Vst;
 
-BEGIN_FACTORY_DEF("Fmvst Project", "https://github.com/yayulabuki-png/op1", "")
+BEGIN_FACTORY_DEF("PURE PIANO", "https://github.com/yayulabuki-png/op1", "")
 
 DEF_CLASS2(INLINE_UID(0x4B10A1F2, 0x7D21476A, 0xA4C5214B, 0x8E6F3D90),
            PClassInfo::kManyInstances,
            kVstAudioEffectClass,
-           "Fmvst Piano",
+           "PURE PIANO",
            0,
            "Instrument|Synth",
            "1.0.0",
            kVstVersionString,
-           FmvstPiano::createInstance)
+           PurePiano::createInstance)
 
 END_FACTORY

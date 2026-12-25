@@ -4,6 +4,8 @@
 // excitation are rendered continuously at the host sample rate.
 #pragma once
 #include "DataInterface.h"
+#include "ParametricAcoustics.h"
+#include "KontaktPlayback.h"
 #include "PianoTone.h"
 #include "../dsp/SimdKernels.h"
 #include <algorithm>
@@ -45,6 +47,12 @@ public:
             ? rate : 48000.0;
         radiansPerHz = 6.283185307179586 / sr;
         active = held = sustained = dying = damping = false;
+        sostenutoLatched = false;
+        for (auto& eventVoice : eventVoices_)
+            eventVoice.prepare(sr);
+        kontaktPlayback_.reset();
+        kontaktPlaybackMode_ = false;
+        pendingKontaktRelease_ = false;
         age = 0;
         level = 0.f;
         t = 0;
@@ -137,14 +145,21 @@ public:
     }
 
     void start(int ch, int n, int velocity, const PianoTone& tone,
-               uint64_t stamp, float softPedal = 0.f) {
+               uint64_t stamp, float softPedal = 0.f,
+               float sampleStartModulation = 0.f) {
         n = std::clamp(n, 21, 108);
         velocity = std::clamp(velocity, 1, 127);
         channel = ch;
         note = n;
         age = stamp;
         active = held = true;
+        for (auto& eventVoice : eventVoices_)
+            eventVoice.prepare(sr);
         sustained = dying = damping = false;
+        sostenutoLatched = false;
+        pendingKontaktRelease_ = false;
+        kontaktPlayback_.reset();
+        kontaktPlaybackMode_ = false;
         sustainAmount = 0.f;
         t = 0;
         envelopeCurveSegment = partialCurveSegment = 0;
@@ -161,6 +176,14 @@ public:
         fade = 1.f;
         rng = (uint32_t(stamp) * 2654435761u) | 1u;
         softAmt = std::clamp(softPedal, 0.f, 1.f);
+        const auto kontaktBank = PianoModel::kontaktPlaybackBank();
+        // A loaded Kontakt instrument owns its key map. If no zone matches a
+        // note, that note is silent rather than falling back to the factory
+        // parametric piano model.
+        kontaktPlaybackMode_ = static_cast<bool>(kontaktBank);
+        if (kontaktPlaybackMode_)
+            kontaktPlayback_.start(
+                kontaktBank, n, velocity, sr, sampleStartModulation);
 
         // The measured velocity split remains the principal source of dynamics.
         // The felt soft pedal makes a small layer shift and trims the excitation.
@@ -293,13 +316,36 @@ public:
         glideTime = glideAge = 0.0;
         detune = 1.0;
         updateOscillatorFrequencies(0.f);
+        triggerMeasuredEvent(0, kAcousticKeyDown, velocity);
+        triggerMeasuredEvent(1, kAcousticHammer, velocity);
+        triggerMeasuredEvent(5, kAcousticHammerReturn, velocity);
+        triggerMeasuredEvent(6, kAcousticStringContact, velocity);
+        triggerMeasuredEvent(7, kAcousticMechanical, velocity);
+        triggerMeasuredEvent(9, kAcousticDamperLift, velocity);
     }
 
     void release() {
         held = false;
-        sustained = note < 90 && sustainAmount > 0.005f;
-        if (note < 90)
+        sustained = note < 90 &&
+            (sustainAmount > 0.005f || sostenutoLatched);
+        if (kontaktPlayback_.active()) {
+            // Kontakt's sample voice sustain is independent of the acoustic
+            // damper/string note-range bookkeeping below (including notes 90–108).
+            if (sustainAmount > 0.005f || sostenutoLatched)
+                pendingKontaktRelease_ = true;
+            else
+                kontaktPlayback_.noteOff();
+        }
+        triggerMeasuredEvent(2, kAcousticKeyUp, 80);
+        triggerMeasuredEvent(4, kAcousticRelease, 80);
+        // The sostenuto latch keeps this note's dampers lifted. Sustain
+        // pedal depth, in contrast, is continuous: even a partly raised pedal
+        // must use the corresponding interpolated damper time constant.
+        if (note < 90 && !sostenutoLatched) {
             beginDamper();
+            triggerMeasuredEvent(3, kAcousticDamperContact, 80);
+            triggerMeasuredEvent(8, kAcousticDamperReturn, 80);
+        }
         // The upper register is mapped as undamped one-shot material.
     }
 
@@ -308,14 +354,53 @@ public:
     }
 
     void setSustainAmount(float amount) {
+        const bool wasProtected = sustainAmount > 0.005f || sostenutoLatched;
         sustainAmount = std::isfinite(amount) ? std::clamp(amount, 0.f, 1.f) : 0.f;
-        sustained = note < 90 && !held && sustainAmount > 0.005f;
-        if (!held && note < 90) {
+        sustained = note < 90 && !held &&
+            (sustainAmount > 0.005f || sostenutoLatched);
+        if (!held && pendingKontaktRelease_ &&
+            sustainAmount <= 0.005f && !sostenutoLatched) {
+            kontaktPlayback_.noteOff();
+            pendingKontaktRelease_ = false;
+        }
+        if (!held && note < 90 && !sostenutoLatched) {
             if (!damping)
                 beginDamper();
             else
                 updateDamperSteps(sustainAmount);
+
+            if (wasProtected && !sustained) {
+                triggerMeasuredEvent(3, kAcousticDamperContact, 80);
+                triggerMeasuredEvent(8, kAcousticDamperReturn, 80);
+            }
         }
+    }
+
+    void setSostenuto(bool on) {
+        if (on) {
+            if (held)
+                sostenutoLatched = true;
+            return;
+        }
+        const bool wasLatched = sostenutoLatched;
+        sostenutoLatched = false;
+        if (!wasLatched || held)
+            return;
+        sustained = note < 90 && sustainAmount > 0.005f;
+        if (pendingKontaktRelease_ && sustainAmount <= 0.005f) {
+            kontaktPlayback_.noteOff();
+            pendingKontaktRelease_ = false;
+        }
+        if (note >= 90)
+            return;
+        // Once sostenuto is lifted, resume the current continuous sustain-pedal
+        // depth rather than treating every nonzero value as fully open.
+        if (!damping)
+            beginDamper();
+        else
+            updateDamperSteps(sustainAmount);
+        triggerMeasuredEvent(3, kAcousticDamperContact, 80);
+        triggerMeasuredEvent(8, kAcousticDamperReturn, 80);
     }
 
     float sustainPedalAmount() const { return sustainAmount; }
@@ -323,6 +408,8 @@ public:
 
     void kill() {
         if (!dying) {
+            if (kontaktPlaybackMode_)
+                kontaktPlayback_.kill();
             dying = true;
             fadeStep = float(1.0 / (0.006 * sr));
         }
@@ -349,6 +436,23 @@ public:
     void render(float* left, float* right, int n) {
         if (n <= 0 || n > kChunk || left == nullptr || right == nullptr)
             return;
+        if (kontaktPlaybackMode_) {
+            if (kontaktPlayback_.active())
+                kontaktPlayback_.render(left, right, n);
+            for (auto& eventVoice : eventVoices_)
+                if (eventVoice.active())
+                    eventVoice.render(left, right, n);
+            float peak = 0.0f;
+            for (int i = 0; i < n; ++i)
+                peak = std::max(peak, std::fabs(left[i]) + std::fabs(right[i]));
+            t += n;
+            level = std::max(peak, level * 0.90f);
+            if (!kontaktPlayback_.active() && !hasActiveTransientEvents()) {
+                active = false;
+                kontaktPlaybackMode_ = false;
+            }
+            return;
+        }
         if (!held && !sustained && !damping && note < 90)
             beginDamper();
 
@@ -515,6 +619,11 @@ public:
             peak = std::max(peak, std::fabs(l) + std::fabs(r));
         }
 
+        for (auto& eventVoice : eventVoices_) {
+            if (eventVoice.active())
+                eventVoice.render(left, right, n);
+        }
+
         t += n;
         // Once measured curves and pitch glide are frozen, stop accumulating
         // the refresh clock so a long-running held note cannot overflow it.
@@ -523,9 +632,10 @@ public:
         else
             samplesSinceOscillatorRefresh += n;
         level = std::max(peak, level * 0.90f);
-        if (dying && fade <= 0.f) {
+        if (dying && fade <= 0.f && !hasActiveTransientEvents()) {
             active = false;
-        } else if (t > static_cast<long>(sr * 18.5) && level < 3e-5f) {
+        } else if (t > static_cast<long>(sr * 18.5) && level < 3e-5f &&
+                   !hasActiveTransientEvents()) {
             active = false;
         } else if (++blocks >= 24) {
             blocks = 0;
@@ -536,6 +646,34 @@ public:
 private:
     using Band = dsp::NoiseBandState;
 
+    void triggerMeasuredEvent(size_t slot, std::uint32_t eventId,
+                              int velocityValue) noexcept {
+        if (slot >= eventVoices_.size())
+            return;
+        const std::uint32_t count =
+            PianoModel::acousticEventVariantCount(eventId, note, velocityValue);
+        const std::uint32_t seed = rng ^
+            (0x9e3779b9u * std::uint32_t(eventId + 1));
+        const std::uint32_t variant = count > 0 ? seed % count : 0;
+        AcousticEventModel model;
+        if (!PianoModel::acousticEvent(eventId, note, velocityValue, model, variant))
+            return;
+        eventVoices_[slot].trigger(
+            model, std::clamp(float(velocityValue) / 100.0f, 0.05f, 1.2f), seed);
+    }
+
+    bool hasActiveTransientEvents() const noexcept {
+        for (const auto& eventVoice : eventVoices_)
+            if (eventVoice.active())
+                return true;
+        return false;
+    }
+
+    std::array<ParametricTransientVoice, 10> eventVoices_ {};
+    KontaktPlaybackVoice kontaktPlayback_ {};
+    bool kontaktPlaybackMode_ = false;
+    bool pendingKontaktRelease_ = false;
+    bool sostenutoLatched = false;
     PianoModel::Interp measured {};
     std::array<float, kOsc> re {}, im {}, cr {}, ci {};
     std::array<double, kOsc> frequencyBase {};

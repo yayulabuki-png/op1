@@ -32,7 +32,7 @@ jobs:
           python-version: '3.12'
 
       - name: Install Meta Piano measurement tools
-        run: python -m pip install --upgrade numpy soundfile
+        run: python -m pip install -r requirements-measurement.txt
 
       - name: Test measurement analysis and pure-synthesis contract
         run: python -m unittest discover -s tests -p 'test_*.py'
@@ -42,7 +42,11 @@ jobs:
         run: |
           New-Item -ItemType Directory -Force -Path 'build/meta-piano-release' | Out-Null
           New-Item -ItemType Directory -Force -Path 'build/generated-data' | Out-Null
-          gh release download meta-piano-v1.0.1 --repo facebookincubator/Meta-open-sound --pattern 'meta-open-sound-meta-piano-wav.zip' --dir build/meta-piano-release
+          $sourceUrl = "https://github.com/facebookincubator/Meta-open-sound/releases/download/meta-piano-v1.0.1/meta-open-sound-meta-piano-wav.zip"
+          $outputZip = "build/meta-piano-release/meta-open-sound-meta-piano-wav.zip"
+          curl.exe --fail --location --retry 5 --retry-all-errors --output $outputZip $sourceUrl
+          if ($LASTEXITCODE -ne 0) { throw "Meta Piano WAV release download failed (curl exit $LASTEXITCODE)." }
+          if (!(Test-Path $outputZip) -or (Get-Item $outputZip).Length -lt 100MB) { throw "Meta Piano WAV archive is missing or incomplete." }
           python tools/generate_meta_piano_data.py --input build/meta-piano-release/meta-open-sound-meta-piano-wav.zip --output build/generated-data/MetaPianoData.h --report build/generated-data/MetaPianoData.provenance.json --measurements build/generated-data/MetaPianoMeasurements.json
 
       - name: Configure
@@ -86,7 +90,7 @@ jobs:
           }
 
           $errorLog = 'renderer-self-test-error.log'
-          $rendererProcess = Start-Process -FilePath 'build/Release/fmvst_standalone.exe' -ArgumentList '--self-test' -Wait -PassThru -RedirectStandardOutput $log -RedirectStandardError $errorLog
+          $rendererProcess = Start-Process -FilePath 'build/Release/PURE PIANO.exe' -ArgumentList '--self-test' -Wait -PassThru -RedirectStandardOutput $log -RedirectStandardError $errorLog
           if ($rendererProcess.ExitCode -ne 0) {
             $errorText = if (Test-Path -LiteralPath $errorLog) {
               Get-Content -LiteralPath $errorLog -Raw
@@ -233,7 +237,7 @@ jobs:
           if (Test-Path -LiteralPath $report) {
             Remove-Item -LiteralPath $report -Force
           }
-          $testProcess = Start-Process -FilePath 'build/Release/fmvst_standalone.exe' -ArgumentList '--audio-backend-self-test' -Wait -PassThru -NoNewWindow
+          $testProcess = Start-Process -FilePath 'build/Release/PURE PIANO.exe' -ArgumentList '--audio-backend-self-test' -Wait -PassThru -NoNewWindow
           if ($testProcess.ExitCode -ne 0) {
             throw "Windows audio backend self-test failed with exit code $($testProcess.ExitCode)."
           }
@@ -261,9 +265,9 @@ jobs:
         run: |
           $projectVersionMatch = [regex]::Match(
             (Get-Content 'CMakeLists.txt' -Raw),
-            'project\(\s*FmvstPiano\s+VERSION\s+([0-9]+\.[0-9]+\.[0-9]+)')
+            'project\(\s*PURE_PIANO\s+VERSION\s+([0-9]+\.[0-9]+\.[0-9]+)')
           $vstVersionMatch = [regex]::Match(
-            (Get-Content 'vst3/op1_piano.cpp' -Raw),
+            (Get-Content 'vst3/pure_piano.cpp' -Raw),
             'Instrument\|Synth",\s*"([0-9]+\.[0-9]+\.[0-9]+)"\s*,\s*kVstVersionString')
           if (!$projectVersionMatch.Success -or !$vstVersionMatch.Success) {
             throw 'Could not read project or VST3 version metadata for package provenance.'
@@ -282,7 +286,7 @@ jobs:
           $buildBranch = if ($env:GITHUB_HEAD_REF) { $env:GITHUB_HEAD_REF } else { $env:GITHUB_REF_NAME }
           $buildCommit = (git rev-parse HEAD).Trim()
           $buildInfo = @(
-            'Fmvst-Piano Windows x64 package build provenance'
+            'PURE-PIANO Windows x64 package build provenance'
             '==============================================='
             "Repository: $env:GITHUB_REPOSITORY"
             "Branch: $buildBranch"
@@ -303,34 +307,32 @@ jobs:
       - name: Package standalone Windows app
         shell: pwsh
         run: |
-          $app = Resolve-Path 'build/Release/fmvst_standalone.exe'
-          $packageRoot = 'Fmvst-Piano-Standalone-Windows-x64'
+          $app = Resolve-Path 'build/Release/PURE PIANO.exe'
+          $packageRoot = 'PURE-PIANO-Standalone-Windows-x64'
           if (Test-Path $packageRoot) {
             Remove-Item $packageRoot -Recurse -Force
           }
           New-Item -ItemType Directory -Path $packageRoot | Out-Null
           New-Item -ItemType Directory -Force -Path (Join-Path $packageRoot 'measurement_engine') | Out-Null
           New-Item -ItemType Directory -Force -Path (Join-Path $packageRoot 'tools') | Out-Null
-          Copy-Item -LiteralPath $app.Path -Destination (Join-Path $packageRoot 'Fmvst Piano.exe')
+          New-Item -ItemType Directory -Force -Path (Join-Path $packageRoot 'kontakt') | Out-Null
+          Copy-Item -LiteralPath $app.Path -Destination (Join-Path $packageRoot 'PURE PIANO.exe')
           Copy-Item -LiteralPath 'standalone/README.md' -Destination $packageRoot
           Copy-Item -LiteralPath 'standalone/INSTALL.md' -Destination $packageRoot
+          Copy-Item -LiteralPath 'kontakt/PURE_PIANO_KONTAKT_ZONE_EXPORTER.ksp' -Destination (Join-Path $packageRoot 'kontakt')
           Copy-Item -LiteralPath 'THIRD_PARTY_NOTICES.md' -Destination $packageRoot
           Copy-Item -LiteralPath 'requirements-measurement.txt' -Destination $packageRoot
-          Copy-Item -LiteralPath 'measurement_engine/__init__.py' -Destination (Join-Path $packageRoot 'measurement_engine')
-          Copy-Item -LiteralPath 'measurement_engine/cli.py' -Destination (Join-Path $packageRoot 'measurement_engine')
-          Copy-Item -LiteralPath 'measurement_engine/preset.py' -Destination (Join-Path $packageRoot 'measurement_engine')
-          Copy-Item -LiteralPath 'measurement_engine/README.md' -Destination (Join-Path $packageRoot 'measurement_engine')
-          Copy-Item -LiteralPath 'measurement_engine/sample-map-template.csv' -Destination (Join-Path $packageRoot 'measurement_engine')
+          Copy-Item -Path 'measurement_engine/*' -Destination (Join-Path $packageRoot 'measurement_engine') -Recurse -Force
           Copy-Item -LiteralPath 'tools/__init__.py' -Destination (Join-Path $packageRoot 'tools')
           Copy-Item -LiteralPath 'tools/generate_meta_piano_data.py' -Destination (Join-Path $packageRoot 'tools')
           Copy-Item -LiteralPath 'BUILD-INFO.txt' -Destination (Join-Path $packageRoot 'BUILD-INFO.txt')
-          Compress-Archive -Path "$packageRoot/*" -DestinationPath 'Fmvst-Piano-Standalone-Windows-x64.zip' -Force
+          Compress-Archive -Path "$packageRoot/*" -DestinationPath 'PURE-PIANO-Standalone-Windows-x64.zip' -Force
 
       - name: Upload standalone Windows app
         uses: actions/upload-artifact@v4
         with:
-          name: fmvst-piano-standalone-windows
-          path: Fmvst-Piano-Standalone-Windows-x64.zip
+          name: pure-piano-standalone-windows
+          path: PURE-PIANO-Standalone-Windows-x64.zip
           retention-days: 14
 
       - name: Run demo
@@ -403,24 +405,26 @@ jobs:
             throw 'VST3 binary is missing from the bundle.'
           }
 
-          $packageRoot = 'Fmvst-Piano-Windows-x64-VST3'
+          $packageRoot = 'PURE-PIANO-Windows-x64-VST3'
           if (Test-Path $packageRoot) {
             Remove-Item $packageRoot -Recurse -Force
           }
           New-Item -ItemType Directory -Path $packageRoot | Out-Null
+          New-Item -ItemType Directory -Force -Path (Join-Path $packageRoot 'kontakt') | Out-Null
           Copy-Item -LiteralPath $bundle.FullName -Destination $packageRoot -Recurse
+          Copy-Item -LiteralPath 'kontakt/PURE_PIANO_KONTAKT_ZONE_EXPORTER.ksp' -Destination (Join-Path $packageRoot 'kontakt')
           Copy-Item -LiteralPath 'tools/install_vst3.ps1' -Destination $packageRoot
           Copy-Item -LiteralPath 'tools/uninstall_vst3.ps1' -Destination $packageRoot
           Copy-Item -LiteralPath 'vst3/INSTALL.md' -Destination $packageRoot
           Copy-Item -LiteralPath 'THIRD_PARTY_NOTICES.md' -Destination $packageRoot
           Copy-Item -LiteralPath 'BUILD-INFO.txt' -Destination (Join-Path $packageRoot 'BUILD-INFO.txt')
-          Compress-Archive -Path "$packageRoot/*" -DestinationPath 'Fmvst-Piano-Windows-x64-VST3.zip' -Force
+          Compress-Archive -Path "$packageRoot/*" -DestinationPath 'PURE-PIANO-Windows-x64-VST3.zip' -Force
 
       - name: Upload VST3 package
         uses: actions/upload-artifact@v4
         with:
-          name: fmvst-piano-windows-vst3
-          path: Fmvst-Piano-Windows-x64-VST3.zip
+          name: pure-piano-windows-vst3
+          path: PURE-PIANO-Windows-x64-VST3.zip
           retention-days: 14
 
       - name: Upload demo wav
@@ -444,13 +448,13 @@ jobs:
       - name: Download VST3 package
         uses: actions/download-artifact@v4
         with:
-          name: fmvst-piano-windows-vst3
+          name: pure-piano-windows-vst3
           path: release-assets/vst3
 
       - name: Download standalone package
         uses: actions/download-artifact@v4
         with:
-          name: fmvst-piano-standalone-windows
+          name: pure-piano-standalone-windows
           path: release-assets/standalone
 
       - name: Validate package contents and build release candidate
@@ -468,8 +472,8 @@ jobs:
             throw 'RELEASE.md must start with a non-empty release tag.'
           }
 
-          $vst3Source = 'release-assets/vst3/Fmvst-Piano-Windows-x64-VST3.zip'
-          $standaloneSource = 'release-assets/standalone/Fmvst-Piano-Standalone-Windows-x64.zip'
+          $vst3Source = 'release-assets/vst3/PURE-PIANO-Windows-x64-VST3.zip'
+          $standaloneSource = 'release-assets/standalone/PURE-PIANO-Standalone-Windows-x64.zip'
           foreach ($asset in @($vst3Source, $standaloneSource)) {
             if (!(Test-Path -LiteralPath $asset) -or (Get-Item -LiteralPath $asset).Length -le 0) {
               throw "Required Windows package is missing or empty: $asset"
@@ -478,9 +482,9 @@ jobs:
 
           Expand-Archive -LiteralPath $vst3Source -DestinationPath 'release-assets/verify-vst3' -Force
           Expand-Archive -LiteralPath $standaloneSource -DestinationPath 'release-assets/verify-standalone' -Force
-          $vst3Root = 'release-assets/verify-vst3/Fmvst Piano.vst3'
+          $vst3Root = 'release-assets/verify-vst3/PURE PIANO.vst3'
           $requiredVst3Files = @(
-            "$vst3Root/Contents/x86_64-win/Fmvst Piano.vst3",
+            "$vst3Root/Contents/x86_64-win/PURE PIANO.vst3",
             "$vst3Root/Contents/Resources/measurement_engine/cli.py",
             "$vst3Root/Contents/Resources/measurement_engine/preset.py",
             "$vst3Root/Contents/Resources/measurement_engine/sample-map-template.csv",
@@ -499,7 +503,7 @@ jobs:
             }
           }
           foreach ($path in @(
-            'release-assets/verify-standalone/Fmvst Piano.exe',
+            'release-assets/verify-standalone/PURE PIANO.exe',
             'release-assets/verify-standalone/README.md',
             'release-assets/verify-standalone/INSTALL.md',
             'release-assets/verify-standalone/BUILD-INFO.txt',
@@ -519,9 +523,9 @@ jobs:
 
           $projectVersionMatch = [regex]::Match(
             (Get-Content 'CMakeLists.txt' -Raw),
-            'project\(\s*FmvstPiano\s+VERSION\s+([0-9]+\.[0-9]+\.[0-9]+)')
+            'project\(\s*PURE_PIANO\s+VERSION\s+([0-9]+\.[0-9]+\.[0-9]+)')
           $vstVersionMatch = [regex]::Match(
-            (Get-Content 'vst3/op1_piano.cpp' -Raw),
+            (Get-Content 'vst3/pure_piano.cpp' -Raw),
             'Instrument\|Synth",\s*"([0-9]+\.[0-9]+\.[0-9]+)"\s*,\s*kVstVersionString')
           if (!$projectVersionMatch.Success -or !$vstVersionMatch.Success) {
             throw 'Could not read the CMake or VST3 plug-in version.'
@@ -542,9 +546,9 @@ jobs:
           }
           New-Item -ItemType Directory -Path $candidateRoot | Out-Null
 
-          $vst3Name = 'Fmvst-Piano-Windows-x64-VST3.zip'
-          $standaloneName = 'Fmvst-Piano-Standalone-Windows-x64.zip'
-          $sourceName = "Fmvst-Piano-$releaseTag-source.zip"
+          $vst3Name = 'PURE-PIANO-Windows-x64-VST3.zip'
+          $standaloneName = 'PURE-PIANO-Standalone-Windows-x64.zip'
+          $sourceName = "PURE-PIANO-$releaseTag-source.zip"
           Copy-Item -LiteralPath $vst3Source -Destination (Join-Path $candidateRoot $vst3Name)
           Copy-Item -LiteralPath $standaloneSource -Destination (Join-Path $candidateRoot $standaloneName)
 
@@ -554,7 +558,7 @@ jobs:
             throw 'Failed to create the exact-commit source archive.'
           }
 
-          $checksumName = "Fmvst-Piano-$releaseTag-SHA256SUMS.txt"
+          $checksumName = "PURE-PIANO-$releaseTag-SHA256SUMS.txt"
           $checksumLines = @()
           foreach ($assetName in @($sourceName, $vst3Name, $standaloneName)) {
             $assetPath = Join-Path $candidateRoot $assetName
@@ -563,10 +567,10 @@ jobs:
           }
           $checksumLines | Set-Content -LiteralPath (Join-Path $candidateRoot $checksumName) -Encoding ascii
 
-          $buildInfoName = "Fmvst-Piano-$releaseTag-BUILD-INFO.txt"
+          $buildInfoName = "PURE-PIANO-$releaseTag-BUILD-INFO.txt"
           $buildBranch = if ($env:GITHUB_HEAD_REF) { $env:GITHUB_HEAD_REF } else { $env:GITHUB_REF_NAME }
           $buildInfo = @(
-            'Fmvst-Piano Windows x64 release candidate'
+            'PURE-PIANO Windows x64 release candidate'
             '=========================================='
             "Repository: $env:GITHUB_REPOSITORY"
             "Branch: $buildBranch"
@@ -581,7 +585,7 @@ jobs:
           )
           $buildInfo | Set-Content -LiteralPath (Join-Path $candidateRoot $buildInfoName) -Encoding utf8
 
-          $candidateName = "Fmvst-Piano-$releaseTag-Windows-x64-Release-Candidate.zip"
+          $candidateName = "PURE-PIANO-$releaseTag-Windows-x64-Release-Candidate.zip"
           Compress-Archive -Path "$candidateRoot/*" -DestinationPath (Join-Path 'release-assets' $candidateName) -Force
           Write-Host "Release candidate packaged: $candidateName"
           Write-Host $versionStatus
@@ -589,8 +593,8 @@ jobs:
       - name: Upload Windows release candidate
         uses: actions/upload-artifact@v4
         with:
-          name: fmvst-piano-windows-release-candidate
-          path: release-assets/Fmvst-Piano-*-Windows-x64-Release-Candidate.zip
+          name: pure-piano-windows-release-candidate
+          path: release-assets/PURE-PIANO-*-Windows-x64-Release-Candidate.zip
           retention-days: 30
 
   publish_release:
@@ -607,7 +611,7 @@ jobs:
       - name: Download Windows release candidate
         uses: actions/download-artifact@v4
         with:
-          name: fmvst-piano-windows-release-candidate
+          name: pure-piano-windows-release-candidate
           path: release-assets/candidate
 
       - name: Verify candidate, license, versions, and publish
@@ -628,9 +632,9 @@ jobs:
           $releaseTag = (Get-Content 'RELEASE.md' -TotalCount 1).Trim() -replace '^[#\s]+', ''
           $projectVersionMatch = [regex]::Match(
             (Get-Content 'CMakeLists.txt' -Raw),
-            'project\(\s*FmvstPiano\s+VERSION\s+([0-9]+\.[0-9]+\.[0-9]+)')
+            'project\(\s*PURE_PIANO\s+VERSION\s+([0-9]+\.[0-9]+\.[0-9]+)')
           $vstVersionMatch = [regex]::Match(
-            (Get-Content 'vst3/op1_piano.cpp' -Raw),
+            (Get-Content 'vst3/pure_piano.cpp' -Raw),
             'Instrument\|Synth",\s*"([0-9]+\.[0-9]+\.[0-9]+)"\s*,\s*kVstVersionString')
           if (!$projectVersionMatch.Success -or !$vstVersionMatch.Success) {
             throw 'Could not read the CMake or VST3 plug-in version.'
@@ -679,8 +683,8 @@ jobs:
           }
 
           $sourceArchives = @(Get-ChildItem -Path $candidateRoot -Filter '*-source.zip' -File)
-          $vst3Package = Join-Path $candidateRoot 'Fmvst-Piano-Windows-x64-VST3.zip'
-          $standalonePackage = Join-Path $candidateRoot 'Fmvst-Piano-Standalone-Windows-x64.zip'
+          $vst3Package = Join-Path $candidateRoot 'PURE-PIANO-Windows-x64-VST3.zip'
+          $standalonePackage = Join-Path $candidateRoot 'PURE-PIANO-Standalone-Windows-x64.zip'
           if ($sourceArchives.Count -ne 1 -or !(Test-Path $vst3Package) -or !(Test-Path $standalonePackage)) {
             throw 'Candidate must contain one source archive and both Windows binary packages.'
           }
@@ -710,9 +714,9 @@ jobs:
           }
           if ($releaseViewExitCode -ne 0) {
             if ($tagExists) {
-              gh release create $releaseTag --title "Fmvst-Piano $releaseTag" --notes-file RELEASE.md --verify-tag
+              gh release create $releaseTag --title "PURE-PIANO $releaseTag" --notes-file RELEASE.md --verify-tag
             } else {
-              gh release create $releaseTag --title "Fmvst-Piano $releaseTag" --notes-file RELEASE.md --target $headCommit
+              gh release create $releaseTag --title "PURE-PIANO $releaseTag" --notes-file RELEASE.md --target $headCommit
             }
             if ($LASTEXITCODE -ne 0) {
               throw 'Failed to create GitHub release.'

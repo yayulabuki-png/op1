@@ -10,7 +10,13 @@ parameter banks; it never copies PCM sample data into a preset.
 MIN_PARTIAL_FREQUENCY_RATIO = 0.25
 MAX_PARTIAL_FREQUENCY_RATIO = 65.0
 
+# Only linear PCM and IEEE float are accepted for precision phase/decay analysis.
+# Companded/adaptive codecs can alter waveform phase and transient/tail shape.
+LOSSLESS_AUDIO_SUBTYPES = frozenset({
+    "PCM_S8", "PCM_16", "PCM_24", "PCM_32", "PCM_U8", "FLOAT", "DOUBLE",
+})
+
 __all__ = [
     "cli", "preset",
-    "MIN_PARTIAL_FREQUENCY_RATIO", "MAX_PARTIAL_FREQUENCY_RATIO",
+    "MIN_PARTIAL_FREQUENCY_RATIO", "MAX_PARTIAL_FREQUENCY_RATIO", "LOSSLESS_AUDIO_SUBTYPES",
 ]

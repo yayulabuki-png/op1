@@ -17,10 +17,10 @@ Do not describe PortAudio's reported output latency as round-trip latency. A rea
 
 ## Run the built-in endpoint probe
 
-From PowerShell in the folder containing `Fmvst Piano.exe`, run:
+From PowerShell in the folder containing `PURE PIANO.exe`, run:
 
 ```powershell
-& '.\Fmvst Piano.exe' --audio-backend-self-test
+& '.\PURE PIANO.exe' --audio-backend-self-test
 Get-Content .\wasapi-96k-256-probe.txt
 ```
 
@@ -84,7 +84,7 @@ python tools/generate_128_voice_midi.py --output .\128-voice-stress.mid --durati
 
 The file sends 128 note-ons at the same tick: eight pitches (MIDI 36–43) on each of the sixteen MIDI channels. All 128 matching note-offs are sent after the requested duration. At the file's 120 BPM / 4/4 tempo, 300 bars holds the full 128-note workload for ten minutes.
 
-Import the MIDI file onto a track hosting Fmvst Piano VST3. Configure the DAW to preserve all sixteen MIDI channels and route them to the instrument; do not force every event onto a single channel. Play the full file through the physical output device and record the driver, buffers, underflows, audible artifacts, and loopback result. The fixture exercises the VST3 host's actual audio path, but still does not test the standalone app's separate MIDI-input path.
+Import the MIDI file onto a track hosting PURE PIANO VST3. Configure the DAW to preserve all sixteen MIDI channels and route them to the instrument; do not force every event onto a single channel. Play the full file through the physical output device and record the driver, buffers, underflows, audible artifacts, and loopback result. The fixture exercises the VST3 host's actual audio path, but still does not test the standalone app's separate MIDI-input path.
 
 ## Measurement record
 

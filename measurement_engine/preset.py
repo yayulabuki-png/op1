@@ -1,7 +1,8 @@
-"""Versioned Fmvst measured-preset writer.
+"""Versioned PURE PIANO measured-preset writer.
 
 The .fmpreset payload contains only scalar acoustic model parameters. It does
 not contain source audio, sample chunks, or Kontakt instrument content.
+Version 3 replaces the fixed four-layer index with actual MIDI velocity values.
 """
 from __future__ import annotations
 
@@ -18,10 +19,22 @@ import numpy as np
 from . import MIN_PARTIAL_FREQUENCY_RATIO, MAX_PARTIAL_FREQUENCY_RATIO
 
 LEGACY_MAGIC = b"FMVSTP1\0"
-MAGIC = b"FMVSTP2\0"
-VERSION = 2
+MAGIC = b"FMVSTP3\0"
+ACOUSTIC_MAGIC = b"FMVSTP4\0"
+VERSION = 3
+ACOUSTIC_VERSION = 4
+EVENT_TYPE_IDS = {
+    "key_down": 0, "key_up": 1, "hammer": 2, "hammer_return": 3,
+    "pedal_sustain_down": 4, "pedal_sustain_up": 5,
+    "pedal_sostenuto_down": 6, "pedal_sostenuto_up": 7,
+    "pedal_soft_down": 8, "pedal_soft_up": 9,
+    "damper_lift": 10, "damper_contact": 11, "damper_return": 12,
+    "string_contact": 13, "mechanical": 14, "release": 15,
+}
 KEYS = 88
-LAYERS = 4
+LEGACY_LAYERS = 4
+VELOCITY_CENTERS = (16, 48, 80, 112)
+MAX_VELOCITY_PROFILES = 127
 PARTIALS = 128
 ENVELOPE_POINTS = 27
 PARTIAL_POINTS = 22
@@ -47,6 +60,105 @@ def _fixed_floats(stream, values, expected: int, label: str) -> None:
     for value in values:
         _f32(stream, value)
 
+
+
+def _write_utf8(stream, value: str, limit: int, label: str) -> None:
+    encoded = str(value or "").encode("utf-8")
+    if len(encoded) > limit:
+        raise ValueError(f"{label} exceeds {limit} UTF-8 bytes")
+    _u32(stream, len(encoded))
+    stream.write(encoded)
+
+
+def _write_acoustic_models(stream, metadata: dict) -> tuple[int, int]:
+    events = list(metadata.get("event_takes", []))
+    microphones = list(metadata.get("microphones", []))
+    if len(events) > 65536 or len(microphones) > 64:
+        raise ValueError("acoustic data exceeds supported event/microphone counts")
+
+    for event in events:
+        event_type = str(event.get("event_type", "")).strip().lower()
+        if event_type not in EVENT_TYPE_IDS:
+            raise ValueError(f"unsupported acoustic event type: {event_type!r}")
+        midi = int(event.get("midi", 0) or 0)
+        velocity = int(event.get("velocity", 0) or 0)
+        variant = int(event.get("variant_index", 0) or 0)
+        if midi and not 21 <= midi <= 108:
+            raise ValueError("event MIDI must be zero or 21-108")
+        if velocity and not 1 <= velocity <= 127:
+            raise ValueError("event velocity must be zero or 1-127")
+        if not 0 <= variant <= 65535:
+            raise ValueError("event variant index is outside the supported range")
+
+        _u32(stream, EVENT_TYPE_IDS[event_type])
+        _u32(stream, midi)
+        _u32(stream, velocity)
+        _u32(stream, variant)
+        _f32(stream, np.clip(float(event.get("peak_rms", 0.0)), 0.0, 4.0))
+        _f32(stream, np.clip(float(event.get("onset_delay_seconds", 0.0)), 0.0, 3.0))
+        _f32(stream, np.clip(float(event.get("duration_seconds", 0.25)), 0.001, 12.0))
+        _f32(stream, np.clip(float(event.get("decay_t20_seconds", 0.12)), 0.01, 8.0))
+
+        times = list(event.get("envelope_times_seconds", []))
+        envelope = list(event.get("envelope", []))
+        if len(times) != len(envelope) or len(times) > 24:
+            raise ValueError("invalid acoustic event envelope dimensions")
+        previous = -1.0
+        for value in times:
+            value = float(value)
+            if not math.isfinite(value) or value < 0.0 or value <= previous:
+                raise ValueError("event envelope times must be finite and strictly increasing")
+            previous = value
+        _u32(stream, len(times))
+        _fixed_floats(stream, times, len(times), "event envelope times")
+        _fixed_floats(
+            stream, [np.clip(float(value), 0.0, 8.0) for value in envelope],
+            len(envelope), "event envelope",
+        )
+
+        centers = list(event.get("band_centers_hz", []))
+        gains = list(event.get("band_gains", []))
+        decays = list(event.get("band_decay_t20_seconds", []))
+        pans = list(event.get("band_pan", [0.0] * len(centers)))
+        if not (len(centers) == len(gains) == len(decays) == len(pans)) or len(centers) > 24:
+            raise ValueError("invalid acoustic event spectral-band dimensions")
+        _u32(stream, len(centers))
+        for center, gain, decay, pan in zip(centers, gains, decays, pans):
+            _f32(stream, np.clip(float(center), 20.0, 86000.0))
+            _f32(stream, np.clip(float(gain), 0.0, 4.0))
+            _f32(stream, np.clip(float(decay), 0.01, 8.0))
+            _f32(stream, np.clip(float(pan), -0.95, 0.95))
+
+        modes = list(event.get("modes", []))[:12]
+        _u32(stream, len(modes))
+        for mode in modes:
+            _f32(stream, np.clip(float(mode.get("frequency_hz", 1000.0)), 20.0, 86000.0))
+            _f32(stream, np.clip(float(mode.get("relative_amplitude", 0.0)), 0.0, 1.0))
+            _f32(stream, np.clip(float(mode.get("q", 8.0)), 0.5, 120.0))
+            _f32(stream, np.clip(float(mode.get("pan", 0.0)), -0.95, 0.95))
+
+    for microphone in microphones:
+        _write_utf8(stream, microphone.get("id"), 64, "microphone id")
+        _write_utf8(stream, microphone.get("type"), 64, "microphone type")
+        _write_utf8(stream, microphone.get("model"), 128, "microphone model")
+        _write_utf8(stream, microphone.get("directivity"), 64, "microphone directivity")
+        _write_utf8(stream, microphone.get("position"), 128, "microphone position")
+        _f32(stream, np.clip(float(microphone.get("distance_m", 0.0) or 0.0), 0.0, 1000.0))
+        _f32(stream, np.clip(float(microphone.get("azimuth_deg", 0.0) or 0.0), -360.0, 360.0))
+        _f32(stream, np.clip(float(microphone.get("elevation_deg", 0.0) or 0.0), -90.0, 90.0))
+        _u32(stream, 1 if microphone.get("is_reference", False) else 0)
+        _f32(stream, np.clip(float(microphone.get("relative_gain_db", 0.0)), -48.0, 24.0))
+        _f32(stream, np.clip(float(microphone.get("relative_delay_ms", 0.0)), -1000.0, 1000.0))
+        centers = list(microphone.get("band_centers_hz", []))
+        gains = list(microphone.get("relative_band_gain_db", []))
+        if len(centers) != len(gains) or len(centers) > 24:
+            raise ValueError("invalid microphone transfer-curve dimensions")
+        _u32(stream, len(centers))
+        for center, gain in zip(centers, gains):
+            _f32(stream, np.clip(float(center), 20.0, 86000.0))
+            _f32(stream, np.clip(float(gain), -36.0, 36.0))
+    return len(events), len(microphones)
+
 def _body_parameters(item, body_modes):
     residual = np.asarray(item["body_residual"], dtype=np.float64)
     freqs = np.asarray(item["body_freqs"], dtype=np.float64)
@@ -71,17 +183,34 @@ def _body_parameters(item, body_modes):
     return body_amp, body_pan
 
 def write_preset(measurements, output: Path, preset_name: str,
-                 body_metadata: Optional[dict] = None) -> dict:
+                 body_metadata: Optional[dict] = None,
+                 acoustic_metadata: Optional[dict] = None) -> dict:
     if not measurements:
         raise ValueError("no audio profiles were measured")
     keyed = {}
     for item in measurements:
-        key = (int(item["midi"]), int(item["layer"]))
-        if not (21 <= key[0] <= 108 and 1 <= key[1] <= 4):
-            raise ValueError(f"profile outside the 88-key/four-layer map: {key}")
+        midi = int(item["midi"])
+        layer = int(item.get("layer", 1))
+        if not 1 <= layer <= LEGACY_LAYERS:
+            raise ValueError(f"invalid compatibility layer: {layer}")
+        velocity = int(item.get("velocity", VELOCITY_CENTERS[layer - 1]))
+        if not (21 <= midi <= 108 and 1 <= velocity <= 127):
+            raise ValueError(
+                f"profile outside the 88-key/1-127 velocity map: {(midi, velocity)}"
+            )
+        key = (midi, velocity)
         if key in keyed:
-            raise ValueError(f"duplicate MIDI/layer profile: {key}")
+            raise ValueError(f"duplicate MIDI/velocity profile: {key}")
         keyed[key] = item
+
+    profiles_per_key = {}
+    for midi, _velocity in keyed:
+        profiles_per_key[midi] = profiles_per_key.get(midi, 0) + 1
+    max_profiles_per_key = max(profiles_per_key.values(), default=0)
+    if max_profiles_per_key > MAX_VELOCITY_PROFILES:
+        raise ValueError("too many velocity profiles for one MIDI key")
+    velocity_values = sorted({velocity for _midi, velocity in keyed})
+    min_profiles_per_key = min(profiles_per_key.values(), default=0)
 
     if body_metadata and len(body_metadata.get("body_mode_hz", [])) == BODY_MODES:
         body_modes = [float(v) for v in body_metadata["body_mode_hz"]]
@@ -113,13 +242,19 @@ def write_preset(measurements, output: Path, preset_name: str,
         raise ValueError("preset name must be at most 128 UTF-8 bytes")
 
     reference_rms = float(np.median([m["sample_rms"] for m in measurements]))
+    format_version = ACOUSTIC_VERSION if acoustic_metadata is not None else VERSION
+    event_count = len(acoustic_metadata.get("event_takes", [])) if acoustic_metadata else 0
+    microphone_count = len(acoustic_metadata.get("microphones", [])) if acoustic_metadata else 0
     output = Path(output)
     output.parent.mkdir(parents=True, exist_ok=True)
     with output.open("wb") as stream:
-        stream.write(MAGIC)
-        for value in (VERSION, KEYS, LAYERS, PARTIALS, ENVELOPE_POINTS,
+        stream.write(ACOUSTIC_MAGIC if format_version == ACOUSTIC_VERSION else MAGIC)
+        for value in (format_version, KEYS, max_profiles_per_key, PARTIALS, ENVELOPE_POINTS,
                       PARTIAL_POINTS, NOISE_BANDS, BODY_MODES, len(keyed)):
             _u32(stream, value)
+        if format_version == ACOUSTIC_VERSION:
+            _u32(stream, event_count)
+            _u32(stream, microphone_count)
         _u32(stream, len(label_bytes))
         _u32(stream, 1 if preserve_factory_body_modes else 0)
         stream.write(label_bytes)
@@ -127,9 +262,9 @@ def write_preset(measurements, output: Path, preset_name: str,
         _fixed_floats(stream, body_modes, BODY_MODES, "body-mode frequencies")
         _fixed_floats(stream, body_tau, BODY_MODES, "body-mode decay")
 
-        for (midi, layer), item in sorted(keyed.items()):
+        for (midi, velocity), item in sorted(keyed.items()):
             _u32(stream, midi)
-            _u32(stream, layer - 1)
+            _u32(stream, velocity)
             scalar = (
                 item["pitch_cents"], item["inharmonicity"], item["attack"],
                 item["decay_t20"], item["sample_rms"], item["sustain_gain"],
@@ -184,9 +319,18 @@ def write_preset(measurements, output: Path, preset_name: str,
                     has_energy = sum(v * v for v in amps) > 1e-10
                     _u32(stream, 1 if has_energy else 0)
 
+        if format_version == ACOUSTIC_VERSION:
+            actual_events, actual_microphones = _write_acoustic_models(
+                stream, acoustic_metadata or {}
+            )
+            if actual_events != event_count or actual_microphones != microphone_count:
+                raise ValueError("acoustic model counts changed while serializing")
+
     digest = hashlib.sha256(output.read_bytes()).hexdigest()
     key_coverage = len({midi for midi, _ in keyed})
-    layers_covered = sorted({layer for _, layer in keyed})
+    velocity_profiles_per_key = {
+        str(midi): count for midi, count in sorted(profiles_per_key.items())
+    }
     profile_quality = []
     for item in measurements:
         partials = [p for p in item.get("partials", []) if p is not None]
@@ -200,7 +344,8 @@ def write_preset(measurements, output: Path, preset_name: str,
         ]
         profile_quality.append({
             "midi": int(item["midi"]),
-            "layer": int(item["layer"]),
+            "layer": int(item.get("layer", 1)),
+            "velocity": int(item.get("velocity", VELOCITY_CENTERS[int(item.get("layer", 1)) - 1])),
             "sample_rate_hz": int(item.get("sample_rate", 0)),
             "sample_subtype": str(item.get("subtype", "unknown")),
             "channels": int(item.get("channels", 0)),
@@ -254,8 +399,11 @@ def write_preset(measurements, output: Path, preset_name: str,
         recommendations.append("Some notes are shorter than one second; longer natural tails improve decay and resonance estimation.")
     if key_coverage < 44:
         recommendations.append("Measure more keys across the keyboard, especially bass, middle, and treble registers.")
-    if len(layers_covered) < 4:
-        recommendations.append("Add additional velocity layers for more natural dynamic timbre changes.")
+    if min_profiles_per_key < 10:
+        recommendations.append(
+            "This library contains fewer than 10 measured velocity profiles on at least one key; "
+            "capture more velocity levels for finer dynamic timbre transitions."
+        )
     if any(p["partial_frequency_ratios_outside_0_90_1_10"] > 0
            for p in profile_quality):
         recommendations.append("Some samples contain strongly inharmonic partials; check that their high-order resonances are intentional and that the note mapping is correct.")
@@ -264,15 +412,23 @@ def write_preset(measurements, output: Path, preset_name: str,
     if decay_fit_ratios and min(decay_fit_ratios) < 0.25:
         recommendations.append("Capture longer note tails so more partial decay curves can be measured.")
     report = {
-        "format": "Fmvst measured tone preset",
-        "format_version": VERSION,
+        "format": "PURE PIANO measured tone preset",
+        "format_version": format_version,
+        "acoustic_event_count": event_count,
+        "microphone_profile_count": microphone_count,
         "preset_name": label,
         "factory_body_modes": preserve_factory_body_modes,
         "source_audio_profiles": len(keyed),
         "key_coverage_count": key_coverage,
         "key_coverage_percent": round(100.0 * key_coverage / KEYS, 2),
-        "profile_coverage_percent": round(100.0 * len(keyed) / (KEYS * LAYERS), 2),
-        "velocity_layers_covered": layers_covered,
+        "profile_coverage_percent": round(
+            100.0 * len(keyed) / (KEYS * max_profiles_per_key), 2
+        ) if max_profiles_per_key else 0.0,
+        "max_velocity_profiles_per_key": max_profiles_per_key,
+        "min_velocity_profiles_per_key": min_profiles_per_key,
+        "velocity_profiles_per_key": velocity_profiles_per_key,
+        "velocity_values_covered": velocity_values,
+        "velocity_layers_covered": len(velocity_values),
         "covered_midi_range": [min(k[0] for k in keyed), max(k[0] for k in keyed)],
         "measurement_quality": {
             "median_partial_detection_ratio": float(np.median(detection_ratios)) if detection_ratios else 0.0,

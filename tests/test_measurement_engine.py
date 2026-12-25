@@ -1,6 +1,7 @@
 """Regression tests for the offline measurement module and .fmpreset writer."""
 from __future__ import annotations
 
+import copy
 import io
 import struct
 import tempfile
@@ -12,7 +13,9 @@ import soundfile as sf
 
 from tools import generate_meta_piano_data as analysis
 
-from measurement_engine.cli import canonical_filename, infer_mapping, normalize_layer
+from measurement_engine.cli import (
+    canonical_filename, discover_profiles, infer_mapping, normalize_layer, normalize_velocity, SUPPORTED,
+)
 from measurement_engine.preset import MAGIC, write_preset
 
 
@@ -36,15 +39,53 @@ class MeasurementAnalysisTests(unittest.TestCase):
         self.assertGreater(measured["partial_detected_count"], 0)
 
 
+    def test_lossless_flac_sample_path_is_supported(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            sample_rate = 96000
+            time = np.arange(sample_rate * 2, dtype=np.float64) / sample_rate
+            envelope = np.exp(-time * 1.0)
+            audio = envelope * (
+                0.55 * np.sin(2.0 * np.pi * 261.625565 * time)
+                + 0.18 * np.sin(2.0 * np.pi * 523.25113 * time)
+            )
+            source = root / "C4_vel80.flac"
+            sf.write(source, audio, sample_rate, format="FLAC", subtype="PCM_24")
+
+            self.assertIn(".flac", SUPPORTED)
+            profiles = discover_profiles(root, None)
+            self.assertEqual(len(profiles), 1)
+            self.assertEqual((profiles[0][1], profiles[0][2]), (60, 80))
+            measured = analysis.analyze_wav(
+                "INSPiano_Vel03_C4_01.wav", source, strict_format=False
+            )
+            self.assertEqual(measured["sample_rate"], sample_rate)
+            self.assertGreater(measured["partial_detected_count"], 0)
+
+
+
+    def test_lossy_companded_audio_is_rejected_for_precision_analysis(self):
+        with tempfile.TemporaryDirectory() as directory:
+            sample_rate = 48000
+            time = np.arange(sample_rate, dtype=np.float64) / sample_rate
+            audio = 0.25 * np.sin(2.0 * np.pi * 440.0 * time)
+            source = Path(directory) / "C4_vel80-ulaw.wav"
+            sf.write(source, audio, sample_rate, format="WAV", subtype="ULAW")
+            with self.assertRaisesRegex(ValueError, "linear PCM or IEEE float"):
+                analysis.analyze_wav(
+                    "INSPiano_Vel03_C4_01.wav", source, strict_format=False
+                )
+
 class MeasurementMappingTests(unittest.TestCase):
     def test_meta_style_filename_mapping(self):
-        self.assertEqual(infer_mapping(Path("INSPiano_Vel03_C4_01.wav")), (60, 3))
-        self.assertEqual(infer_mapping(Path("INSPiano_Vel03_C4_01.aiff")), (60, 3))
-        self.assertEqual(infer_mapping(Path("INSPiano_Vel03_C4_01.aif")), (60, 3))
+        self.assertEqual(infer_mapping(Path("INSPiano_Vel03_C4_01.wav")), (60, 80))
+        self.assertEqual(infer_mapping(Path("INSPiano_Vel03_C4_01.aiff")), (60, 80))
+        self.assertEqual(infer_mapping(Path("INSPiano_Vel03_C4_01.aif")), (60, 80))
 
     def test_note_velocity_filename_mapping(self):
-        self.assertEqual(infer_mapping(Path("C3_vel80.wav")), (48, 3))
-        self.assertEqual(infer_mapping(Path("MIDI60_layer4.wav")), (60, 4))
+        self.assertEqual(infer_mapping(Path("C3_vel80.wav")), (48, 80))
+        self.assertEqual(infer_mapping(Path("MIDI60_layer4.wav")), (60, 112))
+        self.assertEqual(infer_mapping(Path("MIDI60_vel3.wav")), (60, 3))
 
     def test_canonical_filename_and_velocity_normalization(self):
         self.assertEqual(canonical_filename(60, 1), "INSPiano_Vel01_C4_01.wav")
@@ -56,6 +97,9 @@ class MeasurementMappingTests(unittest.TestCase):
             normalize_layer(5)
         with self.assertRaises(ValueError):
             normalize_layer(128)
+        self.assertEqual(normalize_velocity(127), 127)
+        with self.assertRaises(ValueError):
+            normalize_velocity(128)
 
 
 class PresetWriterTests(unittest.TestCase):
@@ -63,6 +107,7 @@ class PresetWriterTests(unittest.TestCase):
         item = {
             "midi": 60,
             "layer": 1,
+            "velocity": 16,
             "file": "C4_vel16.wav",
             "pitch_cents": 1.25,
             "inharmonicity": 0.0002,
@@ -108,7 +153,7 @@ class PresetWriterTests(unittest.TestCase):
             payload = output.read_bytes()
             self.assertEqual(payload[:8], MAGIC)
             header = struct.unpack_from("<9I", payload, 8)
-            self.assertEqual(header, (2, 88, 4, 128, 27, 22, 10, 24, 1))
+            self.assertEqual(header, (3, 88, 1, 128, 27, 22, 10, 24, 1))
             offset = 8 + 9 * 4
             name_length, factory_body_modes = struct.unpack_from("<II", payload, offset)
             note_offset = offset + 8 + name_length + 4 + 2 * 24 * 4 + 8
@@ -134,6 +179,10 @@ class PresetWriterTests(unittest.TestCase):
                 65.0, places=5,
             )
             self.assertEqual(factory_body_modes, 1)
+            self.assertEqual(
+                struct.unpack_from("<II", payload, offset + 8 + name_length + 4 + 2 * 24 * 4)[0:2],
+                (60, 16),
+            )
             self.assertEqual(payload[offset + 8:offset + 8 + name_length], b"Test Tone")
             self.assertGreater(report["preset_bytes"], 1000)
             self.assertEqual(report["preset_file"], "measured.fmpreset")
@@ -151,6 +200,26 @@ class PresetWriterTests(unittest.TestCase):
                 quality["profiles"][0]["partial_frequency_ratios_outside_0_90_1_10"], 3
             )
             self.assertTrue(output.with_suffix(".fmpreset.json").is_file())
+
+            # The writer accepts ten independently sampled velocities on one
+            # key and stores their actual MIDI values rather than fixed slots.
+            velocities = (8, 20, 32, 44, 56, 68, 80, 92, 104, 116)
+            profiles = []
+            for velocity in velocities:
+                profile = copy.deepcopy(item)
+                profile["velocity"] = velocity
+                profile["file"] = f"C4_vel{velocity}.wav"
+                profiles.append(profile)
+            expanded = Path(directory) / "ten-velocity.fmpreset"
+            expanded_report = write_preset(
+                profiles, expanded, "Ten Velocity Profiles", body_metadata
+            )
+            expanded_payload = expanded.read_bytes()
+            expanded_header = struct.unpack_from("<9I", expanded_payload, 8)
+            self.assertEqual(expanded_header, (3, 88, 10, 128, 27, 22, 10, 24, 10))
+            self.assertEqual(expanded_report["min_velocity_profiles_per_key"], 10)
+            self.assertEqual(expanded_report["velocity_values_covered"], list(velocities))
+            self.assertFalse(expanded_report["contains_pcm_audio"])
 
 
 if __name__ == "__main__":

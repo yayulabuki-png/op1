@@ -1,60 +1,50 @@
-# Measuring Kontakt-exported piano samples
+# Kontakt zone-based measurement in PURE PIANO
 
-Fmvst's offline measurement engine accepts audio files, not Kontakt's
-proprietary instrument/sample containers. It reads authorized WAV/AIFF audio
-exported or rendered from Kontakt; it does not directly parse `.nki`, `.nkm`,
-`.nkb`, `.nkx`, or `.ncw` files.
+PURE PIANO imports Kontakt zone metadata through an official KSP script and measures authorized lossless WAV/AIFF/FLAC or supported PCM audio separately available to the user. It does not parse or decrypt Kontakt instrument/sample containers (.nki, .nkm, .nkb, .nkx, .ncw).
 
-## Recommended preparation
+## Workflow
 
-1. Open the Kontakt instrument and identify its playable key range and velocity
-   zones.
-2. For libraries that permit export, use Kontakt's **Collect Samples / Batch
-   Compress** feature and select **Uncompressed WAV / AIF** as the destination
-   sample format. This is also the supported way to convert Kontakt's NCW
-   lossless audio back to an uncompressed audio file.
-3. If the library is protected, or its license does not permit extraction,
-   render one isolated note at a time from Kontakt into WAV/AIFF using a DAW.
-   Do not try to bypass protection or extract protected assets.
-4. Keep the audio dry, without reverb, delay, chorus, compression, or other
-   processing where possible. Preserve the complete attack and natural decay.
-5. Record or maintain the MIDI key and velocity/layer for every exported file.
-6. In Fmvst Piano choose **Measurement → Measure WAV/AIFF or Kontakt-exported
-   folder...**, select the folder, optionally select a mapping CSV, and save
-   the resulting `.fmpreset`.
+1. Open the Kontakt instrument whose sample content you are authorized to use.
+2. Open Kontakt's Script Editor and paste kontakt/PURE_PIANO_KONTAKT_ZONE_EXPORTER.ksp into an Instrument Script slot. Apply the script and press "Export PURE PIANO zone map (.nka)". Save the resulting NKA file.
+3. Make the underlying sample audio available as WAV/WAVE, RF64/W64, AIFF/AIFC, FLAC, CAF or AU inside a readable folder. For libraries that permit extraction, use Kontakt's supported Collect Samples / Batch Compress conversion to uncompressed WAV/AIF. If extraction is not permitted or the library is protected, render isolated notes from Kontakt to WAV/AIFF in a DAW instead. Do not bypass protection.
+4. In PURE PIANO choose Measurement → Measure WAV/AIFF or Kontakt-exported folder..., select the folder containing the audio, then select the exported .nka map. Save the generated .fmpreset.
 
-## Mapping CSV
+The KSP exporter writes metadata only; it does not extract, copy, convert, or render audio. The sample paths are resolved against the selected folder. If the map references NCW but a unique authorized WAV/AIFF file with the same basename exists in the selected folder, that exported audio is used.
 
-The CSV uses three columns: `file`, `midi`, and `layer`. The file value may be
-a relative path inside the selected folder or a filename. MIDI must be 21–108.
-Layer may be 1–4, or a velocity value mapped to one of four nominal layers.
+## Data captured
 
-Example:
+The exporter records the zone index and ID, sample path and extension, group, root key, low/high key, low/high velocity, key/velocity fade widths, zone tuning, volume, pan, sample start/end, sample-start modulation range, source sample rate, and active loop descriptors.
 
-~~~csv
-file,midi,layer
-Samples/C3-soft.wav,48,1
-Samples/C3-medium.wav,48,2
-Samples/C3-hard.wav,48,3
-Samples/C3-very-hard.wav,48,4
+Each zone is expanded across the part of its key range within MIDI 21–108. Its velocity range is represented by the integer midpoint. Source audio is pitch-rate converted from its zone root key using the zone tuning. Static zone gain and pan are applied to a temporary analysis WAV, then the shared PURE PIANO analyzer measures pitch, inharmonicity, partials, envelope, decay, stereo behavior and residual noise.
+
+## Overlapping zones and renderer scope
+
+When several zones overlap at the same key/velocity (for example, round-robin alternatives), every zone is analyzed as a separate take. The current preset writer median-aggregates those takes into one parameter profile for that key/velocity. The individual takes, their metadata and source hashes remain in the JSON acoustic sidecar.
+
+The importer now writes two separate deliverables: a parameter-only `.fmpreset` and a same-stem `.kontaktbank` playback asset containing the authorized source WAV/AIFF PCM plus runtime zone mappings. The sample playback layer supports ordered Kontakt Cycle Round Robin classes (derived from exported group Cycle Class metadata and group order), zone key/velocity fades, root-key/tuning playback, sample start/end markers, normalized MIDI CC1 sample-start offset, loop modes 1–4, loop repeat count/tuning, and microsecond loop crossfades. The VST3 component state embeds the companion bank so DAW projects can be moved without losing these samples.
+
+Important scope limits: the current runtime uses equal-power sine weighting for zone and loop fades, not Kontakt's proprietary fade/interpolation implementation; only the first active loop per zone is rendered. Random-cycle and other group-start conditions, keyswitch/controller logic, arbitrary modulator routing, group envelopes/effects, and One Shot are not imported. Velocity zones still contribute one midpoint measurement profile to the parametric preset even though their source sample mappings are retained for native zone playback. Validate the KSP exporter in the target Kontakt installation and compare real instruments before claiming exact Kontakt parity.
+
+## Audio formats, performance and protection
+
+Lossless WAV/WAVE, RF64, Wave64, AIFF/AIFF-C, FLAC, CAF and AU audio is measured. Linear PCM and floating-point data are analyzed at float64 precision and the source sample rate is preserved; companded U-law/A-law and ADPCM sources are rejected. Companded U-law/A-law, ADPCM and lossy MP3/AAC/OGG subtypes are rejected because their coding can alter phase, transients and decay measurements; the analyzer requires linear PCM or IEEE float. NCW, NKI, NKM, NKB and NKX containers are never decoded. For unprotected libraries that permit audio export, use Kontakt's supported conversion; for restricted libraries, use only audio you are authorized to render. The script never bypasses copy protection. CLI measurements use a RAM-aware worker pool; large source files reduce concurrency, and --workers 1 forces serial processing.
+
+## Command line
+
+Install the complete measurement requirements (including SciPy for sample pitch-rate conversion):
+
+~~~powershell
+py -3 -m pip install -r .\requirements-measurement.txt
+py -3 .\measurement_engine\cli.py --input-dir .\KontaktSamples --kontakt-map .\MyInstrument.nka --output .\build\PURE-PIANO-Kontakt.fmpreset --name "Kontakt Measured Piano"
 ~~~
 
-A full 88-key / four-layer map gives the best coverage. Sparse maps are allowed;
-unmeasured key/layer profiles retain factory tuning, partial, envelope and noise
-parameters. If a preset defines its own body-mode frequencies, only measured
-profiles excite those modes. The preset sidecar report lists coverage and
-source SHA-256 hashes.
+The preset contains model parameters, not source PCM or a Kontakt instrument. The JSON report and .acoustics.json sidecar record zone mappings, take aggregation, source-file hashes and known runtime limitations.
 
-## Output and compatibility
+## KSP references
 
-The `.fmpreset` file stores only measured synthesis parameters: tuning, partials,
-phase, amplitude/frequency/stereo trajectories, envelopes, residual-noise
-bands, decay, and body-mode excitation. It does not contain source PCM audio or
-a Kontakt instrument. The current version-1 preset reader requires the same
-88-key, four-layer, 128-partial parameter layout as this build. Future format
-revisions will use a new version identifier rather than silently reinterpreting
-old files.
+The exporter uses Native Instruments' documented get_num_zones(), get_zone_id(), get_sample(), get_zone_par(), get_loop_par() and save_array() APIs:
+- https://docs.native-instruments.com/ni-tech-manuals/ksp-manual/en/zone-commands
+- https://docs.native-instruments.com/ni-tech-manuals/ksp-manual/en/zone-parameters
+- https://docs.native-instruments.com/ni-tech-manuals/ksp-manual/en/load-save-commands
 
-Some Kontakt libraries are copy-protected or restricted by their license.
-Kontakt's batch conversion may be unavailable for those libraries. In that
-case, only measure audio that you are authorized to render/export.
+The KSP exporter is provided as an editable starting script. It has not been runtime-validated inside a Kontakt installation in this development environment; verify it in the Kontakt version used before exporting a large library.

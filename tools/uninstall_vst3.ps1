@@ -4,15 +4,15 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
-$target = Join-Path ([IO.Path]::GetFullPath($Destination)) 'Fmvst Piano.vst3'
+$target = Join-Path ([IO.Path]::GetFullPath($Destination)) 'PURE PIANO.vst3'
 
 if (-not (Test-Path -LiteralPath $target)) {
-    Write-Host "Fmvst Piano VST3 is not installed at: $target"
+    Write-Host "PURE PIANO VST3 is not installed at: $target"
     exit 0
 }
 
-if ($PSCmdlet.ShouldProcess($target, 'Remove Fmvst Piano VST3')) {
+if ($PSCmdlet.ShouldProcess($target, 'Remove PURE PIANO VST3')) {
     Remove-Item -LiteralPath $target -Recurse -Force
-    Write-Host "Removed Fmvst Piano VST3 from: $target"
+    Write-Host "Removed PURE PIANO VST3 from: $target"
     Write-Host 'Restart or rescan VST3 plug-ins in your DAW.'
 }

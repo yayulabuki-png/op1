@@ -1,28 +1,31 @@
-# Install the Fmvst Piano VST3
+# Install the PURE PIANO VST3
 
 
 ## Embedded editor, measurement and presets
 
-The VST3 now opens the same Fmvst Piano control surface as the Windows
+The VST3 now opens the same PURE PIANO control surface as the Windows
 standalone: Brightness, Warmth, String Resonance, Room, Output, continuous
 Sustain Depth, Soft Pedal, and an on-screen 88-key playing surface. MIDI input
 and audio-device selection remain owned by the DAW host.
 
 The **Presets** menu loads a measured `.fmpreset` or restores the factory
-piano. The **Measurement** menu analyzes authorized WAV/AIFF/AIF recordings
+piano. The **Measurement** menu analyzes authorized lossless WAV/WAVE, AIFF/AIFC, FLAC, CAF and AU recordings
 outside the real-time audio callback. The measurement worker and its Python
-requirements are bundled under `Fmvst Piano.vst3/Contents/Resources`.
+requirements are bundled under `PURE PIANO.vst3/Contents/Resources`.
 
-To enable measurement, install Python 3.8+ and the two dependencies from that
+To enable measurement, install Python 3.10+ and all measurement dependencies from that
 folder:
 
 ```powershell
-py -3 -m pip install -r ".\\Fmvst Piano.vst3\\Contents\\Resources\\requirements-measurement.txt"
+py -3 -m pip install -r ".\\PURE PIANO.vst3\\Contents\\Resources\\requirements-measurement.txt"
 ```
 
-A Kontakt `.nki` or `.ncw` container is not imported directly. Export
-uncompressed WAV/AIF through Kontakt when permitted, or render isolated notes
-from Kontakt to WAV/AIFF through a DAW and provide the sample mapping CSV.
+A Kontakt .nki or .ncw container is not imported or decrypted. Use the
+KSP zone exporter at `kontakt/PURE_PIANO_KONTAKT_ZONE_EXPORTER.ksp` in the
+extracted VST3 ZIP to save an .nka map, then provide authorized lossless WAV/AIFF/FLAC audio
+alongside it. The importer measures root-key-transposed zone
+takes and retains fades, groups and loops as metadata; round-robin takes are
+median-aggregated and are not played as rotating sample variations.
 Measured preset data is embedded in the VST3 component state so DAW projects
 retain the selected tone independently of the original preset file.
 
@@ -36,7 +39,7 @@ retain the selected tone independently of the original preset file.
    .\\install_vst3.ps1
    ```
 
-The installer copies `Fmvst Piano.vst3` to `%CommonProgramFiles%\\VST3`. If that bundle already exists, installation stops rather than overwriting it. To replace an existing copy, run:
+The installer copies `PURE PIANO.vst3` to `%CommonProgramFiles%\\VST3`. If that bundle already exists, installation stops rather than overwriting it. To replace an existing copy, run:
 
 ```powershell
 .\\install_vst3.ps1 -Force
@@ -56,7 +59,7 @@ Open PowerShell as Administrator in the extracted package folder and run:
 .\\uninstall_vst3.ps1
 ```
 
-The script removes only `Fmvst Piano.vst3` from the VST3 destination. PowerShell's `-WhatIf` option previews the removal without changing files.
+The script removes only `PURE PIANO.vst3` from the VST3 destination. PowerShell's `-WhatIf` option previews the removal without changing files.
 
 The package targets Windows x64. The included installer and uninstaller scripts can be inspected before execution.
 

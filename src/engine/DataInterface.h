@@ -139,6 +139,55 @@ struct PianoModel {
         detail::RuntimePresetStore::reset();
     }
 
+    static bool acousticEvent(std::uint32_t eventId, int note, int velocity,
+                              AcousticEventModel& output,
+                              std::uint32_t variant = 0) noexcept {
+        const auto preset = detail::RuntimePresetStore::acquire();
+        return preset.findAcousticEvent(eventId, note, velocity, variant, output);
+    }
+
+    static std::uint32_t acousticEventVariantCount(
+        std::uint32_t eventId, int note, int velocity) noexcept {
+        const auto preset = detail::RuntimePresetStore::acquire();
+        return preset.acousticEventVariantCount(eventId, note, velocity);
+    }
+
+    static bool loadKontaktPlaybackBankFromBytes(
+        const void* bytes, size_t size, std::string* error = nullptr) {
+        return detail::RuntimePresetStore::loadKontaktPlaybackBankBytes(
+            bytes, size, error);
+    }
+
+    static std::shared_ptr<const KontaktPlaybackBank> kontaktPlaybackBank() noexcept {
+        return detail::RuntimePresetStore::kontaktPlaybackBank();
+    }
+
+    static void clearKontaktPlaybackBank() noexcept {
+        detail::RuntimePresetStore::clearKontaktPlaybackBank();
+    }
+
+    static size_t microphoneCount() noexcept {
+        const auto preset = detail::RuntimePresetStore::acquire();
+        return preset.microphoneCount();
+    }
+
+    static size_t referenceMicrophoneIndex() noexcept {
+        const auto preset = detail::RuntimePresetStore::acquire();
+        return preset.referenceMicrophoneIndex();
+    }
+
+    static bool microphoneTransfer(size_t index,
+                                   MicrophoneTransferModel& output) noexcept {
+        const auto preset = detail::RuntimePresetStore::acquire();
+        return preset.microphoneTransfer(index, output);
+    }
+
+    static bool microphoneProfile(size_t index,
+                                  AcousticMicrophoneProfile& output) {
+        const auto preset = detail::RuntimePresetStore::acquire();
+        return preset.microphoneProfile(index, output);
+    }
+
     struct Partial {
         float phase = 0.f;
         float secondaryPhase = 0.f;
@@ -181,38 +230,24 @@ struct PianoModel {
         const float kx = std::clamp(
             (key - midi(k0)) / float(midi(k1) - midi(k0)), 0.f, 1.f);
 
-        const int v = std::clamp(velocityValue, 1, 127);
-        int v0 = 0, v1 = 0;
-        float vx = 0.f;
-        if (v < 24) {
-            v0 = v1 = 0;
-        } else if (v < 40) {
-            v0 = 0; v1 = 1; vx = (v - 24) / 16.f;
-        } else if (v < 56) {
-            v0 = v1 = 1;
-        } else if (v < 72) {
-            v0 = 1; v1 = 2; vx = (v - 56) / 16.f;
-        } else if (v < 88) {
-            v0 = v1 = 2;
-        } else if (v < 104) {
-            v0 = 2; v1 = 3; vx = (v - 88) / 16.f;
-        } else {
-            v0 = v1 = 3;
-        }
-
-        const float vLower = std::cos(vx * 1.57079632679f);
-        const float vUpper = std::sin(vx * 1.57079632679f);
+        const int velocity = std::clamp(velocityValue, 1, 127);
+        const auto velocityAtK0 = preset.velocitySelection(k0, velocity);
+        const auto velocityAtK1 = preset.velocitySelection(k1, velocity);
+        const float v0Lower = std::cos(velocityAtK0.fraction * 1.57079632679f);
+        const float v0Upper = std::sin(velocityAtK0.fraction * 1.57079632679f);
+        const float v1Lower = std::cos(velocityAtK1.fraction * 1.57079632679f);
+        const float v1Upper = std::sin(velocityAtK1.fraction * 1.57079632679f);
         const float w[4] = {
-            (1.f - kx) * vLower,
-            kx * vLower,
-            (1.f - kx) * vUpper,
-            kx * vUpper
+            (1.f - kx) * v0Lower,
+            kx * v1Lower,
+            (1.f - kx) * v0Upper,
+            kx * v1Upper
         };
         const pianodata::Note* src[4] = {
-            &preset.note(k0, v0),
-            &preset.note(k1, v0),
-            &preset.note(k0, v1),
-            &preset.note(k1, v1)
+            velocityAtK0.lower,
+            velocityAtK1.lower,
+            velocityAtK0.upper,
+            velocityAtK1.upper
         };
         // Integer MIDI notes and velocity layers usually leave half or more
         // source weights exactly zero. Build an ordered active-source list
@@ -574,6 +609,8 @@ struct PianoModel {
     static float sympatheticT60(int note) {
         // T20 is the time to decay by 20 dB; extrapolate to 60 dB
         // for an exponential tail, with a practical resonator cap.
+        // The selected preset may contain an arbitrary count of measured velocity
+        // profiles; sympathetic tuning uses the profile closest to velocity 80.
         return std::clamp(decayT20(note) * 3.0f, 0.45f, 7.0f);
     }
 

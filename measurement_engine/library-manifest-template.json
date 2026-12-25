@@ -1,0 +1,78 @@
+{
+  "schema_version": 1,
+  "reference_microphone": "close",
+  "microphones": [
+    {
+      "id": "close",
+      "type": "condenser",
+      "model": "microphone model",
+      "directivity": "cardioid",
+      "position": "under_lid",
+      "distance_m": 0.25,
+      "azimuth_deg": 15.0,
+      "elevation_deg": 20.0
+    },
+    {
+      "id": "room",
+      "type": "omnidirectional_pair",
+      "model": "room microphone pair",
+      "directivity": "omnidirectional",
+      "position": "room",
+      "distance_m": 3.0,
+      "azimuth_deg": 0.0,
+      "elevation_deg": 0.0
+    }
+  ],
+  "recordings": [
+    {
+      "file": "notes/C4_velocity32_close_take01.wav",
+      "kind": "note",
+      "midi": 60,
+      "velocity": 32,
+      "microphone_id": "close",
+      "take_id": "C4_V32_TAKE01"
+    },
+    {
+      "file": "notes/C4_velocity32_room_take01.wav",
+      "kind": "note",
+      "midi": 60,
+      "velocity": 32,
+      "microphone_id": "room",
+      "take_id": "C4_V32_TAKE01"
+    },
+    {
+      "file": "events/pedal_down_close_take01.wav",
+      "kind": "event",
+      "event_type": "pedal_sustain_down",
+      "midi": 0,
+      "velocity": 0,
+      "microphone_id": "close",
+      "take_id": "PEDAL_DOWN_TAKE01"
+    },
+    {
+      "file": "events/pedal_down_room_take01.wav",
+      "kind": "event",
+      "event_type": "pedal_sustain_down",
+      "microphone_id": "room",
+      "take_id": "PEDAL_DOWN_TAKE01"
+    },
+    {
+      "file": "events/key_up_close_take01.wav",
+      "kind": "event",
+      "event_type": "key_up",
+      "midi": 60,
+      "velocity": 0,
+      "microphone_id": "close",
+      "take_id": "KEY_UP_TAKE01"
+    },
+    {
+      "file": "events/damper_contact_close_take01.wav",
+      "kind": "event",
+      "event_type": "damper_contact",
+      "midi": 60,
+      "velocity": 0,
+      "microphone_id": "close",
+      "take_id": "DAMPER_CONTACT_TAKE01"
+    }
+  ]
+}

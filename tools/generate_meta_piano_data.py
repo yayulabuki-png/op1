@@ -17,6 +17,7 @@ import hashlib
 import io
 import json
 import math
+import os
 import re
 import statistics
 import sys
@@ -36,6 +37,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from measurement_engine import (
     MIN_PARTIAL_FREQUENCY_RATIO,
     MAX_PARTIAL_FREQUENCY_RATIO,
+    LOSSLESS_AUDIO_SUBTYPES,
 )
 
 RELEASE_REPO = "facebookincubator/Meta-open-sound"
@@ -321,7 +323,20 @@ def decay_fit_t20(env: np.ndarray, step: float, peak_idx: int):
     return float(np.clip(-20.0 / slope, 0.15, 18.0))
 
 
-def analyze_wav(name: str, payload: bytes, strict_format: bool = True):
+
+def sha256_audio_source(payload: bytes | str | os.PathLike, chunk_bytes: int = 1024 * 1024) -> str:
+    """Hash a memory payload or stream a path without duplicating a large audio file."""
+    digest = hashlib.sha256()
+    if isinstance(payload, (str, os.PathLike)):
+        with Path(payload).open("rb") as stream:
+            for chunk in iter(lambda: stream.read(chunk_bytes), b""):
+                digest.update(chunk)
+    else:
+        digest.update(payload)
+    return digest.hexdigest()
+
+
+def analyze_wav(name: str, payload: bytes | Path, strict_format: bool = True, include_source_hash: bool = True):
     """Measure one isolated note. Strict Meta Piano validation stays enabled by default.
 
     User-imported WAV/AIFF files may be mono/stereo and use common PCM/float
@@ -329,7 +344,13 @@ def analyze_wav(name: str, payload: bytes, strict_format: bool = True):
     source audio is never resampled or embedded in the resulting preset.
     """
     midi, layer = parse_filename(name)
-    info = sf.info(io.BytesIO(payload))
+    source = os.fspath(payload) if isinstance(payload, (str, os.PathLike)) else io.BytesIO(payload)
+    info = sf.info(source)
+    if info.subtype not in LOSSLESS_AUDIO_SUBTYPES:
+        raise ValueError(
+            f"{name}: precision analysis requires linear PCM or IEEE float; "
+            f"got {info.subtype}"
+        )
     if strict_format and (
         info.samplerate != 48000 or info.subtype != "PCM_24" or info.channels != 2
     ):
@@ -348,7 +369,8 @@ def analyze_wav(name: str, payload: bytes, strict_format: bool = True):
         )
     # Read at float64 precision. A float32 read silently discards useful mantissa
     # bits from 32-bit floating-point and double-precision source recordings.
-    audio, sr = sf.read(io.BytesIO(payload), dtype="float64", always_2d=True)
+    audio_source = os.fspath(payload) if isinstance(payload, (str, os.PathLike)) else io.BytesIO(payload)
+    audio, sr = sf.read(audio_source, dtype="float64", always_2d=True)
     audio = np.asarray(audio, dtype=np.float64)
     left = audio[:, 0]
     right = audio[:, 1] if audio.shape[1] >= 2 else left
@@ -788,7 +810,7 @@ def analyze_wav(name: str, payload: bytes, strict_format: bool = True):
 
     return {
         "file": Path(name).name,
-        "midi": midi, "layer": layer, "sha256": hashlib.sha256(payload).hexdigest(),
+        "midi": midi, "layer": layer, "sha256": sha256_audio_source(payload) if include_source_hash else None,
         "sample_rate": sr, "subtype": info.subtype, "channels": info.channels,
         "analysis_channel": analysis_channel,
         "channel_rms": channel_rms,

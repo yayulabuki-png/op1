@@ -41,8 +41,8 @@ namespace {
 
 using namespace fmvst;
 
-constexpr wchar_t kWindowClass[] = L"FmvstPianoStandaloneWindow";
-constexpr wchar_t kWindowTitle[] = L"Fmvst Piano";
+constexpr wchar_t kWindowClass[] = L"PurePianoStandaloneWindow";
+constexpr wchar_t kWindowTitle[] = L"PURE PIANO";
 
 
 constexpr int kDefaultAudioRate = 48000;
@@ -60,6 +60,10 @@ constexpr int kAudioDeviceComboId = 2103;
 constexpr int kSampleRateComboId = 2104;
 constexpr int kBufferSizeComboId = 2105;
 constexpr int kRefreshAudioButtonId = 2110;
+constexpr int kMicrophoneComboId = 2117;
+constexpr int kMicrophoneBlendLabelId = 2114;
+constexpr int kMicrophoneBlendTrackId = 2115;
+constexpr int kMicrophoneProfileLabelId = 2116;
 constexpr int kVoiceCount = 128;
 constexpr UINT kMenuMeasureFolder = 41001;
 constexpr UINT kMenuLoadPreset = 41002;
@@ -71,7 +75,9 @@ enum ParameterId {
     kWarmth,
     kResonance,
     kRoom,
-    kOutput
+    kOutput,
+    kMicrophoneProfile,
+    kMicrophoneBlend
 };
 
 enum CommandType {
@@ -184,11 +190,41 @@ public:
         rate = sampleRate;
         for (auto& voice : voices)
             voice.prepare(rate);
+        for (auto& channelEvents : pedalEventVoices)
+            for (auto& eventVoice : channelEvents)
+                eventVoice.prepare(rate);
+        microphoneMixer.prepare(rate, 1.0);
         strings.prepare(rate, 1.7);
         reverb.prepare(rate, 2.4, 4200.0);
         sustain.fill(0.f);
         softPedal.fill(0.0f);
+        sampleStartModulation.fill(0.0f);
+        sostenuto.fill(false);
+        preparedPresetGeneration = PianoModel::presetGeneration();
+        configureMicrophoneProfile();
         startRenderWorkers();
+    }
+
+    void setMicrophoneProfileIndex(size_t index) noexcept {
+        selectedMicrophoneProfile.store(index, std::memory_order_relaxed);
+    }
+
+    void setMicrophoneBlend(float amount) noexcept {
+        microphoneBlend.store(std::clamp(amount, 0.0f, 1.0f),
+                              std::memory_order_relaxed);
+    }
+
+    size_t microphoneProfileCount() const noexcept {
+        return PianoModel::microphoneCount();
+    }
+
+    size_t selectedMicrophoneProfileIndex() const noexcept {
+        return selectedMicrophoneProfile.load(std::memory_order_relaxed);
+    }
+
+    bool microphoneProfileInfo(size_t index,
+                               AcousticMicrophoneProfile& profile) const {
+        return PianoModel::microphoneProfile(index, profile);
     }
 
     // The main audio callback is one render lane. Up to fifteen persistent
@@ -253,6 +289,18 @@ public:
             // <= 2048 frames. Each voice retains its 32-frame DSP kernels.
             const int count = std::min(kRenderDispatchFrames, frameCount - offset);
             applyQueuedCommands();
+            const uint64_t currentPresetGeneration = PianoModel::presetGeneration();
+            const size_t requestedMicrophone =
+                selectedMicrophoneProfile.load(std::memory_order_relaxed);
+            const float requestedBlend = microphoneBlend.load(std::memory_order_relaxed);
+            if (currentPresetGeneration != preparedPresetGeneration ||
+                requestedMicrophone != preparedMicrophoneProfile) {
+                configureMicrophoneProfile();
+                preparedPresetGeneration = currentPresetGeneration;
+            } else if (std::fabs(requestedBlend - preparedMicrophoneBlend) > 1.0e-5f) {
+                microphoneMixer.setBlend(requestedBlend);
+                preparedMicrophoneBlend = requestedBlend;
+            }
 
             float left[kRenderDispatchFrames] {};
             float right[kRenderDispatchFrames] {};
@@ -295,13 +343,21 @@ public:
                 strings.process(tone.resonance * 3.6f,
                                 left + effectOffset, right + effectOffset,
                                 effectFrames);
-
+                for (auto& channelEvents : pedalEventVoices)
+                    for (auto& eventVoice : channelEvents)
+                        if (eventVoice.active())
+                            eventVoice.render(
+                                left + effectOffset, right + effectOffset, effectFrames);
                 for (int i = 0; i < effectFrames; ++i) {
                     const int frame = effectOffset + i;
                     const float send =
                         (left[frame] + right[frame]) * 0.5f * tone.space * 0.90f;
                     reverb.process(send, left[frame], right[frame]);
-
+                }
+                microphoneMixer.process(
+                    left + effectOffset, right + effectOffset, effectFrames);
+                for (int i = 0; i < effectFrames; ++i) {
+                    const int frame = effectOffset + i;
                     const float l = std::clamp(
                         left[frame] * outputGain, -1.0f, 1.0f);
                     const float r = std::clamp(
@@ -698,7 +754,8 @@ private:
         }
 
         selected->start(channel, note, std::clamp(velocity, 1, 127), tone,
-                        ++voiceStamp, softPedal[static_cast<size_t>(channel)]);
+                        ++voiceStamp, softPedal[static_cast<size_t>(channel)],
+                        sampleStartModulation[static_cast<size_t>(channel)]);
         if (sustain[static_cast<size_t>(channel)] > 0.005f)
             selected->setSustainAmount(sustain[static_cast<size_t>(channel)]);
     }
@@ -718,14 +775,47 @@ private:
         if (channel < 0 || channel > 15)
             return;
         const size_t ch = static_cast<size_t>(channel);
-        if (controller == 64) {
+        if (controller == 1) {
+            sampleStartModulation[ch] = float(std::clamp(value, 0, 127)) / 127.0f;
+        } else if (controller == 64) {
+            const float previous = sustain[ch];
             sustain[ch] = float(std::clamp(value, 0, 127)) / 127.f;
+            if ((previous > 0.005f) != (sustain[ch] > 0.005f)) {
+                const bool down = sustain[ch] > 0.005f;
+                const int intensity = down ? value :
+                    std::clamp(127 - int(previous * 127.0f), 1, 127);
+                triggerPedalEvent(channel,
+                    down ? kAcousticPedalSustainDown : kAcousticPedalSustainUp,
+                    intensity);
+                triggerPedalEvent(channel,
+                    down ? kAcousticDamperLift : kAcousticDamperReturn,
+                    intensity);
+            }
             for (auto& voice : voices) {
                 if (voice.active && voice.channel == channel)
                     voice.setSustainAmount(sustain[ch]);
             }
+        } else if (controller == 66) {
+            const bool down = value >= 64;
+            if (sostenuto[ch] != down) {
+                sostenuto[ch] = down;
+                triggerPedalEvent(channel,
+                    down ? kAcousticPedalSostenutoDown
+                         : kAcousticPedalSostenutoUp,
+                    down ? value : 96);
+                for (auto& voice : voices) {
+                    if (voice.active && voice.channel == channel)
+                        voice.setSostenuto(down);
+                }
+            }
         } else if (controller == 67) {
-            softPedal[ch] = value >= 64 ? 1.0f : 0.0f;
+            const bool down = value >= 64;
+            const bool wasDown = softPedal[ch] > 0.5f;
+            if (wasDown != down)
+                triggerPedalEvent(channel,
+                    down ? kAcousticPedalSoftDown : kAcousticPedalSoftUp,
+                    down ? value : 96);
+            softPedal[ch] = down ? 1.0f : 0.0f;
         } else if (controller == 120) {
             for (auto& voice : voices) {
                 if (voice.active && voice.channel == channel)
@@ -739,6 +829,45 @@ private:
         }
     }
 
+    void triggerPedalEvent(int channel, std::uint32_t eventId,
+                           int intensity) noexcept {
+        if (channel < 0 || channel >= 16 ||
+            eventId < kAcousticPedalSustainDown || eventId > kAcousticRelease)
+            return;
+        const size_t channelIndex = static_cast<size_t>(channel);
+        const size_t slot = static_cast<size_t>(eventId - kAcousticPedalSustainDown);
+        const std::uint32_t count =
+            PianoModel::acousticEventVariantCount(eventId, 0, intensity);
+        const std::uint32_t seed = ++pedalEventSequence *
+            0x9e3779b9u ^ (std::uint32_t(channel + 1) << 16) ^ eventId;
+        const std::uint32_t variant = count > 0 ? seed % count : 0;
+        AcousticEventModel model;
+        if (!PianoModel::acousticEvent(eventId, 0, intensity, model, variant))
+            return;
+        pedalEventVoices[channelIndex][slot].trigger(
+            model, std::clamp(float(intensity) / 100.0f, 0.05f, 1.2f), seed);
+    }
+
+    void configureMicrophoneProfile() noexcept {
+        const size_t count = PianoModel::microphoneCount();
+        const size_t requested = count > 0
+            ? std::min(selectedMicrophoneProfile.load(std::memory_order_relaxed), count - 1)
+            : 0;
+        MicrophoneTransferModel reference {}, target {};
+        if (count > 0)
+            PianoModel::microphoneTransfer(
+                PianoModel::referenceMicrophoneIndex(), reference);
+        if (count > 0)
+            PianoModel::microphoneTransfer(requested, target);
+        if (target.relativeDelayMs < 0.0f) {
+            reference.relativeDelayMs += -target.relativeDelayMs;
+            target.relativeDelayMs = 0.0f;
+        }
+        preparedMicrophoneBlend = microphoneBlend.load(std::memory_order_relaxed);
+        microphoneMixer.configure(reference, target, preparedMicrophoneBlend);
+        preparedMicrophoneProfile = requested;
+    }
+
     void applyParameter(int id, float value) {
         value = std::clamp(value, 0.0f, 1.0f);
         switch (id) {
@@ -747,6 +876,16 @@ private:
             case kResonance: tone.resonance = value; break;
             case kRoom: tone.space = value; break;
             case kOutput: outputGain = value; break;
+            case kMicrophoneProfile: {
+                const size_t count = PianoModel::microphoneCount();
+                const size_t index = count > 1
+                    ? static_cast<size_t>(std::lround(value * double(count - 1))) : 0;
+                selectedMicrophoneProfile.store(index, std::memory_order_relaxed);
+                break;
+            }
+            case kMicrophoneBlend:
+                microphoneBlend.store(value, std::memory_order_relaxed);
+                break;
             default: break;
         }
     }
@@ -754,6 +893,14 @@ private:
     CommandQueue& commandQueue;
     std::array<Command, 512> commandBatch {};
     std::array<PianoVoice, kVoiceCount> voices {};
+    std::array<std::array<ParametricTransientVoice, 12>, 16> pedalEventVoices {};
+    std::uint64_t pedalEventSequence = 0;
+    ParametricMicrophoneMixer microphoneMixer;
+    std::atomic<size_t> selectedMicrophoneProfile {0};
+    std::atomic<float> microphoneBlend {0.0f};
+    size_t preparedMicrophoneProfile = std::numeric_limits<size_t>::max();
+    float preparedMicrophoneBlend = -1.0f;
+    std::uint64_t preparedPresetGeneration = 0;
     std::array<int, kVoiceCount> activeVoiceIndicesScratch {};
     std::array<int, kVoiceCount> activeVoiceIndices {};
     std::array<RenderLane, kMaxRenderWorkers> renderLanes {};
@@ -768,6 +915,8 @@ private:
     bool profilingEnabled = false;
     std::array<float, 16> sustain {};
     std::array<float, 16> softPedal {};
+    std::array<float, 16> sampleStartModulation {};
+    std::array<bool, 16> sostenuto {};
     PianoTone tone {};
     Sympathetic strings;
     Reverb reverb;
@@ -1074,6 +1223,7 @@ private:
                 return 0;
 
             case WM_TIMER:
+                refreshMicrophoneProfiles();
                 if (currentAudioDriver != AudioDriver::WinMM && paStream != nullptr &&
                     audioRunning.load(std::memory_order_acquire) &&
                     Pa_IsStreamActive(paStream) != 1) {
@@ -1130,7 +1280,7 @@ private:
         AppendMenuW(presetMenu, MF_STRING, kMenuLoadPreset, L"Load measured tone preset...");
         AppendMenuW(presetMenu, MF_STRING, kMenuFactoryPreset, L"Restore factory piano");
         AppendMenuW(measurementMenu, MF_STRING, kMenuMeasureFolder,
-                    L"Measure WAV/AIFF or Kontakt-exported folder...");
+                    L"Measure lossless audio or Kontakt-exported folder...");
         AppendMenuW(menuBar, MF_POPUP, reinterpret_cast<UINT_PTR>(presetMenu), L"Presets");
         AppendMenuW(menuBar, MF_POPUP, reinterpret_cast<UINT_PTR>(measurementMenu), L"Measurement");
         SetMenu(hwnd, menuBar);
@@ -1140,7 +1290,7 @@ private:
     static bool chooseMeasurementFolder(std::filesystem::path& folder, HWND owner) {
         BROWSEINFOW browse {};
         browse.hwndOwner = owner;
-        browse.lpszTitle = L"Choose a folder containing isolated piano-note WAV/AIFF recordings";
+        browse.lpszTitle = L"Choose a folder containing isolated piano-note lossless audio";
         browse.ulFlags = BIF_RETURNONLYFSDIRS | BIF_NEWDIALOGSTYLE | BIF_EDITBOX;
 
         // SHBrowseForFolderW's new-style dialog requires an initialized COM
@@ -1150,7 +1300,7 @@ private:
         if (FAILED(oleResult)) {
             MessageBoxW(owner,
                 L"The folder picker could not initialize the Windows shell dialog.",
-                L"Fmvst Measurement Engine", MB_OK | MB_ICONERROR);
+                L"PURE PIANO Measurement", MB_OK | MB_ICONERROR);
             return false;
         }
         PIDLIST_ABSOLUTE item = SHBrowseForFolderW(&browse);
@@ -1171,10 +1321,10 @@ private:
         OPENFILENAMEW dialog {};
         dialog.lStructSize = sizeof(dialog);
         dialog.hwndOwner = owner;
-        dialog.lpstrFilter = L"Sample mapping CSV (*.csv)\0*.csv\0All files (*.*)\0*.*\0\0";
+        dialog.lpstrFilter = L"CSV mapping or Kontakt zone map (*.csv;*.nka)\0*.csv;*.nka\0All files (*.*)\0*.*\0\0";
         dialog.lpstrFile = fileName;
         dialog.nMaxFile = static_cast<DWORD>(std::size(fileName));
-        dialog.lpstrTitle = L"Optional: map exported sample filenames to MIDI keys and velocity layers";
+        dialog.lpstrTitle = L"Optional: select a CSV mapping or Kontakt KSP zone map (.nka)";
         dialog.Flags = OFN_EXPLORER | OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST |
                        OFN_NOCHANGEDIR | OFN_HIDEREADONLY;
         if (!GetOpenFileNameW(&dialog))
@@ -1188,7 +1338,7 @@ private:
         OPENFILENAMEW dialog {};
         dialog.lStructSize = sizeof(dialog);
         dialog.hwndOwner = owner;
-        dialog.lpstrFilter = L"Fmvst measured tone preset (*.fmpreset)\0*.fmpreset\0\0";
+        dialog.lpstrFilter = L"PURE PIANO measured tone preset (*.fmpreset)\0*.fmpreset\0\0";
         dialog.lpstrFile = fileName;
         dialog.nMaxFile = static_cast<DWORD>(std::size(fileName));
         dialog.lpstrDefExt = L"fmpreset";
@@ -1206,7 +1356,7 @@ private:
         OPENFILENAMEW dialog {};
         dialog.lStructSize = sizeof(dialog);
         dialog.hwndOwner = owner;
-        dialog.lpstrFilter = L"Fmvst measured tone preset (*.fmpreset)\0*.fmpreset\0All files (*.*)\0*.*\0\0";
+        dialog.lpstrFilter = L"PURE PIANO measured tone preset (*.fmpreset)\0*.fmpreset\0All files (*.*)\0*.*\0\0";
         dialog.lpstrFile = fileName;
         dialog.nMaxFile = static_cast<DWORD>(std::size(fileName));
         dialog.lpstrTitle = L"Load a measured tone preset";
@@ -1242,7 +1392,7 @@ private:
     void beginMeasurementWorkflow() {
         if (measurementRunning.load(std::memory_order_acquire)) {
             MessageBoxW(hwnd, L"The measurement engine is already running.",
-                        L"Fmvst Piano", MB_OK | MB_ICONINFORMATION);
+                        L"PURE PIANO", MB_OK | MB_ICONINFORMATION);
             return;
         }
 
@@ -1266,9 +1416,11 @@ private:
         const std::filesystem::path mappingCopy = mapping;
         const std::filesystem::path outputCopy = output;
         const bool useMapping = hasMapping;
+        const bool useKontaktMap = useMapping &&
+            (mapping.extension() == L".nka" || mapping.extension() == L".NKA");
 
         measurementWorker = std::thread([this, folderCopy, mappingCopy,
-                                         outputCopy, useMapping] {
+                                         outputCopy, useMapping, useKontaktMap] {
             DWORD exitCode = 1;
             DWORD launchError = ERROR_SUCCESS;
             const std::filesystem::path executablePath = [] {
@@ -1316,7 +1468,8 @@ private:
                 command += L" --output " + quoteProcessArgument(outputCopy.wstring());
                 command += L" --name " + quoteProcessArgument(outputCopy.stem().wstring());
                 if (useMapping)
-                    command += L" --mapping " + quoteProcessArgument(mappingCopy.wstring());
+                    command += (useKontaktMap ? L" --kontakt-map " : L" --mapping ") +
+                               quoteProcessArgument(mappingCopy.wstring());
 
                 std::vector<wchar_t> mutableCommand(command.begin(), command.end());
                 mutableCommand.push_back(L'\0');
@@ -1368,17 +1521,17 @@ private:
             if (launchError != ERROR_SUCCESS) {
                 swprintf_s(message,
                     L"Could not start the offline measurement engine (Windows error %lu).\n"
-                    L"Install Python 3 and run: python -m pip install numpy soundfile",
+                    L"Install Python 3 and run: python -m pip install -r requirements-measurement.txt",
                     launchError);
             } else {
                 swprintf_s(message,
                     L"Audio measurement failed (exit code %lu).\n"
-                    L"Review measurement-engine.log in the Fmvst Piano folder.\n"
+                    L"Review measurement-engine.log in the PURE PIANO folder.\n"
                     L"Input files must be isolated note recordings with a MIDI/velocity mapping.",
                     exitCode);
             }
             setStatus(L"Measurement failed; the previous tone remains active.");
-            MessageBoxW(hwnd, message, L"Fmvst Measurement Engine",
+            MessageBoxW(hwnd, message, L"PURE PIANO Measurement",
                         MB_OK | MB_ICONWARNING);
             return;
         }
@@ -1393,7 +1546,7 @@ private:
             const std::wstring detail(error.begin(), error.end());
             const std::wstring message =
                 L"The measurement completed, but the preset file could not be loaded.\n" + detail;
-            MessageBoxW(hwnd, message.c_str(), L"Fmvst Measurement Engine",
+            MessageBoxW(hwnd, message.c_str(), L"PURE PIANO Measurement",
                         MB_OK | MB_ICONERROR);
             return;
         }
@@ -1406,7 +1559,7 @@ private:
     void loadMeasuredPresetDialog() {
         if (measurementRunning.load(std::memory_order_acquire)) {
             MessageBoxW(hwnd, L"Wait for the measurement to finish before changing presets.",
-                        L"Fmvst Piano", MB_OK | MB_ICONINFORMATION);
+                        L"PURE PIANO", MB_OK | MB_ICONINFORMATION);
             return;
         }
         std::filesystem::path input;
@@ -1421,7 +1574,7 @@ private:
             const std::wstring detail(error.begin(), error.end());
             const std::wstring message =
                 L"The selected .fmpreset could not be loaded.\n" + detail;
-            MessageBoxW(hwnd, message.c_str(), L"Fmvst Piano",
+            MessageBoxW(hwnd, message.c_str(), L"PURE PIANO",
                         MB_OK | MB_ICONERROR);
             setStatus(L"Preset load failed; previous tone remains active.");
             return;
@@ -1434,7 +1587,7 @@ private:
     void restoreFactoryPreset() {
         if (measurementRunning.load(std::memory_order_acquire)) {
             MessageBoxW(hwnd, L"Wait for the measurement to finish before changing presets.",
-                        L"Fmvst Piano", MB_OK | MB_ICONINFORMATION);
+                        L"PURE PIANO", MB_OK | MB_ICONINFORMATION);
             return;
         }
         stopAudio();
@@ -1492,6 +1645,19 @@ private:
         if (audioInfoLabel != nullptr && sectionFont != nullptr)
             SendMessageW(audioInfoLabel, WM_SETFONT,
                          reinterpret_cast<WPARAM>(sectionFont), TRUE);
+        microphoneBlendLabel = makeLabel(L"MIC BLEND", kMicrophoneBlendLabelId, sectionFont);
+        microphoneBlendTrack = makeChild(0, TRACKBAR_CLASSW, L"",
+            TBS_HORZ | TBS_NOTICKS | WS_TABSTOP, kMicrophoneBlendTrackId);
+        SendMessageW(microphoneBlendTrack, TBM_SETRANGE, TRUE, MAKELONG(0, 100));
+        SendMessageW(microphoneBlendTrack, TBM_SETPOS, TRUE, 0);
+        microphoneProfileLabel = makeLabel(L"MIC PROFILE", kMicrophoneProfileLabelId, sectionFont);
+        microphoneProfileCombo = makeChild(0, WC_COMBOBOXW, L"",
+            comboStyle, kMicrophoneComboId);
+        if (microphoneProfileCombo != nullptr) {
+            SendMessageW(microphoneProfileCombo, CB_SETITEMHEIGHT,
+                         static_cast<WPARAM>(-1), 24);
+            SendMessageW(microphoneProfileCombo, CB_SETITEMHEIGHT, 0, 24);
+        }
 
         for (HWND combo : {midiCombo, audioApiCombo, audioDeviceCombo,
                            sampleRateCombo, bufferSizeCombo}) {
@@ -1563,7 +1729,11 @@ private:
         place(sampleRateCombo, 506, 103, 128, 220);
         place(audioFieldLabels[3], 646, 83, 130, 18);
         place(bufferSizeCombo, 646, 103, 130, 220);
-        place(audioInfoLabel, 24, 141, width - 48, 22);
+        place(audioInfoLabel, 24, 141, 345, 22);
+        place(microphoneBlendLabel, 382, 140, 88, 18);
+        place(microphoneBlendTrack, 470, 137, 145, 25);
+        place(microphoneProfileLabel, 625, 140, 150, 18);
+        place(microphoneProfileCombo, 625, 157, 150, 190);
 
         constexpr std::array<int, 5> columns = {24, 410, 24, 410, 24};
         constexpr std::array<int, 5> rows = {216, 216, 278, 278, 340};
@@ -1585,6 +1755,60 @@ private:
     void setStatus(const wchar_t* text) {
         if (statusLabel != nullptr)
             SetWindowTextW(statusLabel, text);
+    }
+
+    void refreshMicrophoneProfiles() {
+        if (microphoneProfileCombo == nullptr || renderer == nullptr)
+            return;
+        const size_t count = renderer->microphoneProfileCount();
+        std::vector<std::wstring> labels;
+        labels.reserve(count);
+        std::wstring signature;
+        for (size_t i = 0; i < count; ++i) {
+            AcousticMicrophoneProfile profile;
+            if (!renderer->microphoneProfileInfo(i, profile))
+                continue;
+            const auto widen = [](const std::string& value) {
+                if (value.empty())
+                    return std::wstring {};
+                const int needed = MultiByteToWideChar(
+                    CP_UTF8, 0, value.data(), static_cast<int>(value.size()),
+                    nullptr, 0);
+                std::wstring result(static_cast<size_t>(std::max(needed, 0)), L'\0');
+                if (needed > 0)
+                    MultiByteToWideChar(CP_UTF8, 0, value.data(),
+                        static_cast<int>(value.size()), result.data(), needed);
+                return result;
+            };
+            std::wstring label = widen(profile.id);
+            if (!profile.type.empty())
+                label += L" | " + widen(profile.type);
+            if (!profile.model.empty())
+                label += L" | " + widen(profile.model);
+            if (!profile.directivity.empty())
+                label += L" | " + widen(profile.directivity);
+            if (!profile.position.empty())
+                label += L" | " + widen(profile.position);
+            if (profile.distanceM > 0.0f) {
+                wchar_t distance[24] {};
+                swprintf_s(distance, L" | %.2fm", profile.distanceM);
+                label += distance;
+            }
+            signature += label;
+            signature.push_back(L'\n');
+            labels.push_back(std::move(label));
+        }
+        if (signature != microphoneSignature) {
+            SendMessageW(microphoneProfileCombo, CB_RESETCONTENT, 0, 0);
+            for (const auto& label : labels)
+                SendMessageW(microphoneProfileCombo, CB_ADDSTRING, 0,
+                    reinterpret_cast<LPARAM>(label.c_str()));
+            microphoneSignature = std::move(signature);
+        }
+        const size_t selected = renderer->selectedMicrophoneProfileIndex();
+        SendMessageW(microphoneProfileCombo, CB_SETCURSEL,
+                     count > 0 ? std::min(selected, count - 1) : -1, 0);
+        EnableWindow(microphoneProfileCombo, count > 0);
     }
 
     void updateSliderLabel(Slider& slider) {
@@ -1612,6 +1836,11 @@ private:
     }
 
     void handleSlider(HWND track) {
+        if (track == microphoneBlendTrack) {
+            const int value = static_cast<int>(SendMessageW(track, TBM_GETPOS, 0, 0));
+            commands.push({kSetParameter, 0, kMicrophoneBlend, 0, value / 100.0f});
+            return;
+        }
         if (track == sustainTrack) {
             updateSustainLabel();
             const int value = static_cast<int>(SendMessageW(track, TBM_GETPOS, 0, 0));
@@ -1648,6 +1877,16 @@ private:
             changeBufferSize();
         } else if (id == kRefreshAudioButtonId && notification == BN_CLICKED) {
             refreshAudioDeviceList();
+        } else if (id == kMicrophoneComboId && notification == CBN_SELCHANGE) {
+            const LRESULT selected =
+                SendMessageW(microphoneProfileCombo, CB_GETCURSEL, 0, 0);
+            const size_t count = renderer != nullptr
+                ? renderer->microphoneProfileCount() : 0;
+            if (selected >= 0 && count > 1) {
+                const float normalized = static_cast<float>(selected) /
+                    static_cast<float>(count - 1);
+                commands.push({kSetParameter, 0, kMicrophoneProfile, 0, normalized});
+            }
         } else if (id == 2202 && notification == BN_CLICKED) {
             softPedalEnabled = !softPedalEnabled;
             InvalidateRect(softCheck, nullptr, TRUE);
@@ -1932,12 +2171,12 @@ private:
             L"APPDATA", appData, static_cast<DWORD>(std::size(appData)));
         if (written > 0 && written < std::size(appData)) {
             std::wstring folder(appData, written);
-            folder += L"\\Fmvst Piano";
+            folder += L"\\PURE PIANO";
             CreateDirectoryW(folder.c_str(), nullptr);
             settingsFilePath = folder + L"\\settings.ini";
         }
         if (settingsFilePath.empty())
-            settingsFilePath = L".\\FmvstPiano.ini";
+            settingsFilePath = L".\\PUREPIANO.ini";
 
         wchar_t savedDevice[256] {};
         GetPrivateProfileStringW(L"Audio", L"OutputDevice",
@@ -2789,7 +3028,7 @@ private:
         RECT accent {24, 21, 28, 55};
         if (accentBrush != nullptr)
             FillRect(dc, &accent, accentBrush);
-        drawText(dc, L"Fmvst Piano", RECT{40, 15, 290, 44},
+        drawText(dc, L"PURE PIANO", RECT{40, 15, 290, 44},
                  RGB(241, 246, 250), heroFont, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
         drawText(dc, L"MEASURED PIANO ENGINE  /  STEREO",
                  RECT{41, 43, 290, 61}, RGB(132, 154, 172),
@@ -3918,6 +4157,11 @@ private:
     HWND sampleRateCombo = nullptr;
     HWND bufferSizeCombo = nullptr;
     HWND audioInfoLabel = nullptr;
+    HWND microphoneBlendLabel = nullptr;
+    HWND microphoneBlendTrack = nullptr;
+    HWND microphoneProfileLabel = nullptr;
+    HWND microphoneProfileCombo = nullptr;
+    std::wstring microphoneSignature;
     HWND sustainTrack = nullptr;
     HWND sustainValueLabel = nullptr;
     HWND softCheck = nullptr;

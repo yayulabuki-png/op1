@@ -1,4 +1,4 @@
-# Fmvst Piano
+# PURE PIANO
 
 Windows-first measured piano instrument and synthesis engine.
 
@@ -13,20 +13,33 @@ CLAP is not part of this project.
 
 ## Standalone Windows app
 
-The standalone app runs without a DAW. It includes an on-screen 88-key keyboard, computer-keyboard playing, Windows MIDI input selection, a 0–100% sustain-depth slider for half-pedal, a soft-pedal toggle, and Brightness, Warmth, String Resonance, Room, and Output controls. Its Audio section lets you choose the driver, output device, a device-supported sample rate, and the application callback/render-block size. The default Windows build provides WinMM (waveOut) compatibility, WASAPI Shared (the first-launch default when available), and WASAPI Exclusive; optional ASIO support is available only in builds configured with `-DFMVST_ENABLE_ASIO=ON` and a working driver, and ASIO distribution requires Steinberg's applicable licensing agreement. The live readout distinguishes the application callback block, the host buffer when reported, and PortAudio's reported output latency; none of these is a measured round-trip latency. Audio preferences are saved under the current user's AppData folder and restored at launch. Runtime sound generation is strictly sample-free: no PCM sample playback, no wavetable oscillator, and no waveform bank. See [`standalone/README.md`](standalone/README.md) for the audio backend details. For repeatable on-device WASAPI Shared/Exclusive and optional ASIO checks, see [`docs/WINDOWS_AUDIO_HARDWARE_VALIDATION.md`](docs/WINDOWS_AUDIO_HARDWARE_VALIDATION.md).
+The standalone app runs without a DAW. It includes an on-screen 88-key keyboard, computer-keyboard playing, Windows MIDI input selection, a 0–100% sustain-depth slider for half-pedal, a soft-pedal toggle, microphone-profile selection (model/type/position/distance), a reference-to-selected microphone blend control, and Brightness, Warmth, String Resonance, Room, and Output controls. Its Audio section lets you choose the driver, output device, a device-supported sample rate, and the application callback/render-block size. The default Windows build provides WinMM (waveOut) compatibility, WASAPI Shared (the first-launch default when available), and WASAPI Exclusive; optional ASIO support is available only in builds configured with `-DFMVST_ENABLE_ASIO=ON` and a working driver, and ASIO distribution requires Steinberg's applicable licensing agreement. The live readout distinguishes the application callback block, the host buffer when reported, and PortAudio's reported output latency; none of these is a measured round-trip latency. Audio preferences are saved under the current user's AppData folder and restored at launch. Runtime sound generation is strictly sample-free: no PCM sample playback, no wavetable oscillator, and no waveform bank. See [`standalone/README.md`](standalone/README.md) for the audio backend details. For repeatable on-device WASAPI Shared/Exclusive and optional ASIO checks, see [`docs/WINDOWS_AUDIO_HARDWARE_VALIDATION.md`](docs/WINDOWS_AUDIO_HARDWARE_VALIDATION.md).
 
-Download the `fmvst-piano-standalone-windows` artifact from GitHub Actions, extract it, and launch `Fmvst Piano.exe`. No separate VST host is required.
+Download the `pure-piano-standalone-windows` artifact from GitHub Actions, extract it, and launch `PURE PIANO.exe`. No separate VST host is required.
 
 The standalone currently targets Windows x64. The CI runs its headless renderer self-test before packaging, including a forced 16-lane worker-pool stress test, 128-voice latency sweeps at 256/512/1024 callback frames, a sustained forced-16-lane 1024-frame test, PCM clipping counts, a one-dispatch-per-callback check, and bounded audio-difference checks for the 96-sample oscillator refresh and fast pitch-glide fallback.
 
 The standalone renderer supports **128 simultaneous voices**. On multi-core systems it creates up to sixteen persistent render lanes during engine preparation (the audio callback is one lane and up to fifteen worker threads provide the others). At 24 or more active voices and blocks of at least 128 frames, active voice slots are compacted and interleaved across sixteen pitch-spread groups to balance low- and high-register oscillator cost. The callback receives an equal fixed share while remaining jobs are dynamically claimed in eight-voice batches by worker lanes into private mix buffers; this bounds callback work and reduces atomic claim traffic. Steady-state harmonic frequency/stereo coefficients refresh every 96 samples at low polyphony and 128 samples at 64+ active voices, while pitch glides retain the original 32-sample update cadence and the 32-sample synthesis kernels, envelopes, and noise remain unchanged. Smaller blocks and lower voice counts stay on the serial path to avoid worker wake-up overhead. Worker threads request the Windows MMCSS Pro Audio profile where available. The VST3 instrument also supports 128 voices; it renders on the host's processing thread rather than creating a private pool per plug-in instance, avoiding hidden thread oversubscription when the host schedules multiple instances.
+
+## Universal parametric acoustic libraries
+
+The measurement engine accepts large multi-capture libraries through
+measurement_engine/library-manifest-template.json. A custom bank can retain
+up to 127 measured velocity values per key, repeated key/hammer/damper/pedal/
+mechanical event takes, and up to 64 microphone profiles. Paired captures with
+the same take ID are analyzed to derive relative microphone level, delay and
+frequency response. Manifest-based measurements embed the resulting scalar
+models in .fmpreset v4; source PCM, sample chunks, impulse-response waveforms
+and wavetables are not included or used at runtime. Note-only measurements
+continue to write v3. VST3 and standalone use the same common parametric
+synthesizer and DSP; libraries supply measurements, not engine variants.
 
 ## Offline measurement and custom tone presets
 
 The Windows standalone includes separate **Measurement** and **Presets** menus.
 The measurement worker is an offline Python module and never runs inside the
 real-time audio callback or rewrites the factory parameter bank. It accepts
-authorized, isolated WAV/AIFF/AIF note recordings (mono or stereo, 22.05–192 kHz)
+authorized, isolated lossless WAV/WAVE, RF64/W64, AIFF/AIFF-C, FLAC, CAF or AU note recordings (mono or stereo, 22.05–192 kHz)
 with MIDI/velocity mapping for keys 21–108 and up to four velocity layers.
 Use the included CSV mapping template when filenames do not identify a key and
 layer. Dry, unlooped recordings with the complete attack and natural decay are
@@ -83,7 +96,7 @@ performing trigonometric corrections on every audio block. Pitch glides and
 the existing measured frequency/stereo refresh schedule are retained.
 
 The offline measurement engine reads source samples as float64 at their
-native rate (22.05–192 kHz), supports mono/stereo WAV and AIFF, and selects
+native rate (22.05–192 kHz), supports mono/stereo WAV/WAVE, RF64/W64, AIFF/AIFF-C, FLAC, CAF and AU, and selects
 the strongest of mid, side, left, and right for pitch/envelope analysis so
 anti-phase stereo does not silently cancel the source. It records left/right
 measurements independently for stereo width and residual-noise position.
@@ -145,7 +158,7 @@ ctest --test-dir build -C Release --output-on-failure
 
 The generated `MetaPianoData.h` is a large constexpr header included by multiple targets. Keep MSVC build parallelism bounded (the examples use two concurrent compile jobs) to avoid compiler heap exhaustion on memory-constrained Windows systems.
 
-The VST 3 SDK is fetched and pinned to a specific upstream commit. The Windows CI builds the instrument, runs the Steinberg VST3 validator, and uploads `fmvst-piano-windows-vst3` with an installer and uninstaller script.
+The VST 3 SDK is fetched and pinned to a specific upstream commit. The Windows CI builds the instrument, runs the Steinberg VST3 validator, and uploads `pure-piano-windows-vst3` with an installer and uninstaller script.
 
 To install from the VST3 artifact, extract the ZIP and run PowerShell as Administrator in the extracted folder:
 
@@ -153,7 +166,7 @@ To install from the VST3 artifact, extract the ZIP and run PowerShell as Adminis
 powershell -ExecutionPolicy Bypass -File .\install_vst3.ps1
 ```
 
-The installer copies `Fmvst Piano.vst3` to `%CommonProgramFiles%\VST3`. Use `-Force` to replace an existing installation; the previous bundle is kept as a timestamped backup. To uninstall:
+The installer copies `PURE PIANO.vst3` to `%CommonProgramFiles%\VST3`. Use `-Force` to replace an existing installation; the previous bundle is kept as a timestamped backup. To uninstall:
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\uninstall_vst3.ps1
@@ -210,4 +223,11 @@ The Windows CI performs this generation from the pinned source release before bu
 
 ## Licensing note
 
-The VST 3 SDK is provided under the MIT license by Steinberg. The original Fmvst-Piano source/data license still needs confirmation before redistribution. Keep the original attribution and license notices with the project.
+The VST 3 SDK is provided under the MIT license by Steinberg. The original PURE-PIANO source/data license still needs confirmation before redistribution. Keep the original attribution and license notices with the project.
+
+
+## Kontakt zone measurement
+
+PURE PIANO imports Kontakt zone metadata through the included KSP script at `kontakt/PURE_PIANO_KONTAKT_ZONE_EXPORTER.ksp`. The script exports sample paths, root keys, key/velocity ranges, fades, groups, tuning, volume/pan, sample markers and active loop descriptors to an NKA file. Select the authorized WAV/AIFF sample folder and this `.nka` map in the Measurement menu. The importer expands zones across MIDI 21–108, measures each zone sample using its root-key pitch ratio, and median-aggregates overlapping takes per key/velocity. Zone metadata and source hashes are retained in the JSON audit sidecar.
+
+The KSP script exports metadata only; it does not extract audio or decode Kontakt containers. NKI/NKM/NKB/NKX/NCW files are not parsed or decrypted. Use authorized Kontakt WAV/AIFF/FLAC exports or isolated DAW renders. The Kontakt measurement workflow emits a parameter-only `.fmpreset` plus a same-stem `.kontaktbank` containing the authorized source PCM and zone playback map. The optional runtime layer supports Cycle Round Robin groups, key/velocity fades, Sample Start via MIDI CC1, loop modes 1–4, repeat counts, loop tuning and microsecond loop crossfades. It uses PURE PIANO's own equal-power fades and currently imports only the first active loop per zone; other Kontakt start conditions, arbitrary modulation routing, group effects/envelopes and One Shot are not reproduced. The KSP exporter still needs validation inside the target Kontakt installation. See [Kontakt measurement](docs/KONTAKT_SAMPLE_MEASUREMENT.md).

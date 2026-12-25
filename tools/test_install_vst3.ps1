@@ -5,12 +5,12 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
-$testRoot = Join-Path $env:TEMP ("FmvstPiano-VST3-Install-Test-" + [Guid]::NewGuid().ToString('N'))
+$testRoot = Join-Path $env:TEMP ("PurePiano-VST3-Install-Test-" + [Guid]::NewGuid().ToString('N'))
 
 try {
     & (Join-Path $PSScriptRoot 'install_vst3.ps1') -BundlePath $BundlePath -Destination $testRoot
 
-    $installed = Join-Path $testRoot 'Fmvst Piano.vst3'
+    $installed = Join-Path $testRoot 'PURE PIANO.vst3'
     if (-not (Test-Path -LiteralPath $installed -PathType Container)) {
         throw 'Installer did not create the VST3 bundle.'
     }
@@ -41,7 +41,7 @@ try {
 
     & (Join-Path $PSScriptRoot 'install_vst3.ps1') -BundlePath $BundlePath -Destination $testRoot -Force
 
-    $backup = Get-ChildItem -LiteralPath $testRoot -Directory -Filter 'Fmvst Piano.vst3.backup-*' |
+    $backup = Get-ChildItem -LiteralPath $testRoot -Directory -Filter 'PURE PIANO.vst3.backup-*' |
         Select-Object -First 1
     if ($null -eq $backup) {
         throw 'Installer did not preserve the previous bundle during replacement.'
