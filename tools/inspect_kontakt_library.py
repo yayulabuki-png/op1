@@ -155,12 +155,17 @@ def _sample_references_from_xml(root: ET.Element) -> list[dict[str, str]]:
 def _try_nki_xml(data: bytes) -> tuple[int | None, ET.Element | None, str | None]:
     """Try only the documented gzip/zlib XML envelopes; never guess at opaque payloads."""
     if data.startswith(b"\x1f\x8b"):
-        import gzip
         try:
-            decoded = gzip.decompress(data)
-            if len(decoded) <= MAX_XML_BYTES and decoded.lstrip().startswith(b"<"):
+            decoder = zlib.decompressobj(16 + zlib.MAX_WBITS)
+            decoded = decoder.decompress(data, MAX_XML_BYTES + 1)
+            if (
+                len(decoded) <= MAX_XML_BYTES
+                and not decoder.unconsumed_tail
+                and decoder.eof
+                and decoded.lstrip().startswith(b"<")
+            ):
                 return 0, ET.fromstring(decoded), "gzip_xml"
-        except (OSError, ET.ParseError):
+        except (zlib.error, ET.ParseError):
             pass
 
     for offset in range(min(256, max(0, len(data) - 1))):
