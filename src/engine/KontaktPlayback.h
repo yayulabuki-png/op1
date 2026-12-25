@@ -539,23 +539,26 @@ private:
             ? layer.rate * std::pow(2.0, double(layer.loopTuningCents) / 1200.0)
             : layer.rate;
         const double step = std::clamp(loopRate, 1.0 / 64.0, 64.0);
+        const double lastLoopFrame = layer.loopEnd - 1.0;
         const bool loopingForward = layer.direction > 0 &&
-            layer.position + step >= layer.loopEnd;
+            layer.position + step > lastLoopFrame;
         const bool loopingBackward = layer.direction < 0 &&
-            layer.position - step <= layer.loopStart;
+            layer.position - step < layer.loopStart;
         if (pingPong) {
             if (loopingForward) {
                 if (layer.loopCount != 0 && layer.repeats >= layer.loopCount) {
                     layer.loopMode = 0;
-                    layer.position = layer.loopEnd;
+                    layer.position += step;
                 } else {
                     ++layer.repeats;
                     layer.direction = -1;
-                    layer.position = layer.loopEnd - (layer.position + step - layer.loopEnd);
+                    layer.position = 2.0 * lastLoopFrame -
+                        (layer.position + step);
                 }
             } else if (loopingBackward) {
                 layer.direction = 1;
-                layer.position = layer.loopStart + (layer.loopStart - (layer.position - step));
+                layer.position = 2.0 * layer.loopStart -
+                    (layer.position - step);
             } else {
                 layer.position += step * double(layer.direction);
             }
