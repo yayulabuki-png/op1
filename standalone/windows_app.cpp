@@ -68,8 +68,6 @@ constexpr int kVoiceCount = 128;
 constexpr UINT kMenuMeasureFolder = 41001;
 constexpr UINT kMenuLoadPreset = 41002;
 constexpr UINT kMenuFactoryPreset = 41003;
-constexpr UINT kMenuSalamanderPreset = 41004;
-constexpr UINT kMenuMeasureSalamander = 41005;
 constexpr UINT kMeasurementCompleteMessage = WM_APP + 12;
 
 enum ParameterId {
@@ -1260,37 +1258,6 @@ private:
         return DefWindowProcW(hwnd, message, wParam, lParam);
     }
 
-    static std::filesystem::path salamanderPresetPath() {
-        wchar_t localAppData[MAX_PATH] {};
-        if (FAILED(SHGetFolderPathW(nullptr,
-                CSIDL_LOCAL_APPDATA | CSIDL_FLAG_CREATE, nullptr,
-                SHGFP_TYPE_CURRENT, localAppData)))
-            return {};
-        const auto directory = std::filesystem::path(localAppData) /
-                               L"Fmvst Piano" / L"Presets";
-        std::error_code error;
-        std::filesystem::create_directories(directory, error);
-        return error ? std::filesystem::path{} :
-                       directory / L"02-Salamander-Grand.fmpreset";
-    }
-
-    static std::filesystem::path salamanderPresetLoadPath() {
-        const auto userPreset = salamanderPresetPath();
-        if (!userPreset.empty() && std::filesystem::is_regular_file(userPreset))
-            return userPreset;
-        std::vector<wchar_t> executable(32768, L'\\0');
-        const DWORD length = GetModuleFileNameW(
-            nullptr, executable.data(), static_cast<DWORD>(executable.size()));
-        if (length != 0 && length < executable.size()) {
-            const auto packaged = std::filesystem::path(
-                std::wstring(executable.data(), length)).parent_path() /
-                L"Presets" / L"02-Salamander-Grand.fmpreset";
-            if (std::filesystem::is_regular_file(packaged))
-                return packaged;
-        }
-        return userPreset;
-    }
-
     void createApplicationMenu() {
         if (hwnd == nullptr)
             return;
@@ -1306,11 +1273,7 @@ private:
         }
 
         AppendMenuW(presetMenu, MF_STRING, kMenuLoadPreset, L"Load measured tone preset...");
-        AppendMenuW(presetMenu, MF_STRING, kMenuSalamanderPreset,
-                    L"Preset 2 - Salamander Grand");
         AppendMenuW(presetMenu, MF_STRING, kMenuFactoryPreset, L"Restore factory piano");
-        AppendMenuW(measurementMenu, MF_STRING, kMenuMeasureSalamander,
-                    L"Measure Salamander Grand SFZ package for Preset 2...");
         AppendMenuW(measurementMenu, MF_STRING, kMenuMeasureFolder,
                     L"Measure WAV/AIFF or Kontakt-exported folder...");
         AppendMenuW(menuBar, MF_POPUP, reinterpret_cast<UINT_PTR>(presetMenu), L"Presets");
@@ -1421,7 +1384,7 @@ private:
         return std::wstring(buffer.data(), length);
     }
 
-    void beginMeasurementWorkflow(bool salamanderPreset = false) {
+    void beginMeasurementWorkflow() {
         if (measurementRunning.load(std::memory_order_acquire)) {
             MessageBoxW(hwnd, L"The measurement engine is already running.",
                         L"Fmvst Piano", MB_OK | MB_ICONINFORMATION);
@@ -1433,20 +1396,11 @@ private:
             return;
 
         std::filesystem::path mapping;
-        const bool hasMapping = !salamanderPreset &&
-                                chooseOptionalMapping(mapping, hwnd);
+        const bool hasMapping = chooseOptionalMapping(mapping, hwnd);
 
         std::filesystem::path output;
-        if (salamanderPreset) {
-            output = salamanderPresetPath();
-            if (output.empty()) {
-                MessageBoxW(hwnd, L"Could not create the local Presets folder.",
-                            L"Fmvst Piano", MB_OK | MB_ICONERROR);
-                return;
-            }
-        } else if (!choosePresetOutput(output, hwnd)) {
+        if (!choosePresetOutput(output, hwnd))
             return;
-        }
 
         if (measurementWorker.joinable())
             measurementWorker.join();
@@ -1459,7 +1413,7 @@ private:
         const bool useMapping = hasMapping;
 
         measurementWorker = std::thread([this, folderCopy, mappingCopy,
-                                         outputCopy, useMapping, salamanderPreset] {
+                                         outputCopy, useMapping] {
             DWORD exitCode = 1;
             DWORD launchError = ERROR_SUCCESS;
             const std::filesystem::path executablePath = [] {
@@ -1473,8 +1427,7 @@ private:
             const std::filesystem::path appDirectory = executablePath.empty()
                 ? std::filesystem::current_path() : executablePath.parent_path();
             const std::filesystem::path script =
-                appDirectory / L"measurement_engine" /
-                (salamanderPreset ? L"salamander.py" : L"cli.py");
+                appDirectory / L"measurement_engine" / L"cli.py";
             const std::filesystem::path logPath =
                 appDirectory / L"measurement-engine.log";
 
@@ -1506,9 +1459,7 @@ private:
                 command += quoteProcessArgument(script.wstring());
                 command += L" --input-dir " + quoteProcessArgument(folderCopy.wstring());
                 command += L" --output " + quoteProcessArgument(outputCopy.wstring());
-                command += L" --name " + quoteProcessArgument(
-                    salamanderPreset ? L"Salamander Grand - Preset 2" :
-                                       outputCopy.stem().wstring());
+                command += L" --name " + quoteProcessArgument(outputCopy.stem().wstring());
                 if (useMapping)
                     command += L" --mapping " + quoteProcessArgument(mappingCopy.wstring());
 
@@ -1622,35 +1573,6 @@ private:
         }
         const std::wstring status = L"Measured tone active: " + input.filename().wstring();
         setStatus(status.c_str());
-        InvalidateRect(hwnd, nullptr, FALSE);
-    }
-
-    void loadSalamanderPreset() {
-        if (measurementRunning.load(std::memory_order_acquire)) {
-            MessageBoxW(hwnd, L"Wait for measurement to finish before changing presets.",
-                        L"Fmvst Piano", MB_OK | MB_ICONINFORMATION);
-            return;
-        }
-        const auto input = salamanderPresetLoadPath();
-        if (input.empty() || !std::filesystem::is_regular_file(input)) {
-            MessageBoxW(hwnd,
-                L"Preset 2 has not been measured yet. Use Measurement > Measure Salamander Grand SFZ package first.",
-                L"Fmvst Piano", MB_OK | MB_ICONINFORMATION);
-            return;
-        }
-        std::string error;
-        stopAudio();
-        const bool loaded = PianoModel::loadPresetFromFile(input, &error);
-        renderer->prepare(currentAudioRate);
-        startAudio();
-        if (!loaded) {
-            const std::wstring detail(error.begin(), error.end());
-            MessageBoxW(hwnd, detail.c_str(), L"Fmvst Piano",
-                        MB_OK | MB_ICONERROR);
-            setStatus(L"Preset 2 load failed; previous tone remains active.");
-            return;
-        }
-        setStatus(L"Preset 2: Salamander Grand active.");
         InvalidateRect(hwnd, nullptr, FALSE);
     }
 
@@ -1933,10 +1855,6 @@ private:
             beginMeasurementWorkflow();
         } else if (id == kMenuLoadPreset && notification == 0) {
             loadMeasuredPresetDialog();
-        } else if (id == kMenuSalamanderPreset && notification == 0) {
-            loadSalamanderPreset();
-        } else if (id == kMenuMeasureSalamander && notification == 0) {
-            beginMeasurementWorkflow(true);
         } else if (id == kMenuFactoryPreset && notification == 0) {
             restoreFactoryPreset();
         } else if (id == 2101 && notification == CBN_SELCHANGE) {
