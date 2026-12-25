@@ -20,7 +20,7 @@ import numpy as np
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from measurement_engine.acoustic_features import analyze_event
-from measurement_engine.cli import nearest_legacy_layer
+from measurement_engine.cli import canonical_filename, nearest_legacy_layer
 from measurement_engine.preset import write_preset
 from tools import generate_meta_piano_data as analysis
 
@@ -253,14 +253,7 @@ def measure_salamander(root: Path, output: Path, preset_name: str,
             info = analysis.sf.info(str(sample_path))
             sample_rates.add(int(info.samplerate))
             layer_slot = nearest_legacy_layer(layer["velocity"])
-            canonical = analysis.parse_filename(
-                f"INSPiano_Vel{layer_slot:02d}_A0_01.wav"
-            )
-            del canonical  # Validate the shared filename parser's layer convention.
-            canonical_name = analysis.canonical_filename(region["center"], layer_slot) if hasattr(analysis, "canonical_filename") else None
-            if canonical_name is None:
-                from measurement_engine.cli import canonical_filename
-                canonical_name = canonical_filename(region["center"], layer_slot)
+            canonical_name = canonical_filename(region["center"], layer_slot)
             measured = analysis.analyze_wav(
                 canonical_name, payload, strict_format=False
             )
