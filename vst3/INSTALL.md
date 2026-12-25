@@ -21,8 +21,9 @@ py -3 -m pip install -r ".\\PURE PIANO.vst3\\Contents\\Resources\\requirements-m
 ```
 
 A Kontakt .nki or .ncw container is not imported or decrypted. Use the
-included KSP zone exporter to save an .nka map, then provide authorized
-WAV/AIFF audio alongside it. The importer measures root-key-transposed zone
+KSP zone exporter at `kontakt/PURE_PIANO_KONTAKT_ZONE_EXPORTER.ksp` in the
+extracted VST3 ZIP to save an .nka map, then provide authorized WAV/AIFF audio
+alongside it. The importer measures root-key-transposed zone
 takes and retains fades, groups and loops as metadata; round-robin takes are
 median-aggregated and are not played as rotating sample variations.
 Measured preset data is embedded in the VST3 component state so DAW projects
