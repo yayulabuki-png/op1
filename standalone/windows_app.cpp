@@ -1351,7 +1351,7 @@ private:
         OPENFILENAMEW dialog {};
         dialog.lStructSize = sizeof(dialog);
         dialog.hwndOwner = owner;
-        dialog.lpstrFilter = L"Fmvst measured tone preset (*.fmpreset)\0*.fmpreset\0All files (*.*)\0*.*\0\0";
+        dialog.lpstrFilter = L"PURE PIANO measured tone preset (*.fmpreset)\0*.fmpreset\0All files (*.*)\0*.*\0\0";
         dialog.lpstrFile = fileName;
         dialog.nMaxFile = static_cast<DWORD>(std::size(fileName));
         dialog.lpstrTitle = L"Load a measured tone preset";
@@ -1387,7 +1387,7 @@ private:
     void beginMeasurementWorkflow() {
         if (measurementRunning.load(std::memory_order_acquire)) {
             MessageBoxW(hwnd, L"The measurement engine is already running.",
-                        L"Fmvst Piano", MB_OK | MB_ICONINFORMATION);
+                        L"PURE PIANO", MB_OK | MB_ICONINFORMATION);
             return;
         }
 
@@ -1521,12 +1521,12 @@ private:
             } else {
                 swprintf_s(message,
                     L"Audio measurement failed (exit code %lu).\n"
-                    L"Review measurement-engine.log in the Fmvst Piano folder.\n"
+                    L"Review measurement-engine.log in the PURE PIANO folder.\n"
                     L"Input files must be isolated note recordings with a MIDI/velocity mapping.",
                     exitCode);
             }
             setStatus(L"Measurement failed; the previous tone remains active.");
-            MessageBoxW(hwnd, message, L"Fmvst Measurement Engine",
+            MessageBoxW(hwnd, message, L"PURE PIANO Measurement",
                         MB_OK | MB_ICONWARNING);
             return;
         }
@@ -1541,7 +1541,7 @@ private:
             const std::wstring detail(error.begin(), error.end());
             const std::wstring message =
                 L"The measurement completed, but the preset file could not be loaded.\n" + detail;
-            MessageBoxW(hwnd, message.c_str(), L"Fmvst Measurement Engine",
+            MessageBoxW(hwnd, message.c_str(), L"PURE PIANO Measurement",
                         MB_OK | MB_ICONERROR);
             return;
         }
@@ -1554,7 +1554,7 @@ private:
     void loadMeasuredPresetDialog() {
         if (measurementRunning.load(std::memory_order_acquire)) {
             MessageBoxW(hwnd, L"Wait for the measurement to finish before changing presets.",
-                        L"Fmvst Piano", MB_OK | MB_ICONINFORMATION);
+                        L"PURE PIANO", MB_OK | MB_ICONINFORMATION);
             return;
         }
         std::filesystem::path input;
@@ -1569,7 +1569,7 @@ private:
             const std::wstring detail(error.begin(), error.end());
             const std::wstring message =
                 L"The selected .fmpreset could not be loaded.\n" + detail;
-            MessageBoxW(hwnd, message.c_str(), L"Fmvst Piano",
+            MessageBoxW(hwnd, message.c_str(), L"PURE PIANO",
                         MB_OK | MB_ICONERROR);
             setStatus(L"Preset load failed; previous tone remains active.");
             return;
@@ -1582,7 +1582,7 @@ private:
     void restoreFactoryPreset() {
         if (measurementRunning.load(std::memory_order_acquire)) {
             MessageBoxW(hwnd, L"Wait for the measurement to finish before changing presets.",
-                        L"Fmvst Piano", MB_OK | MB_ICONINFORMATION);
+                        L"PURE PIANO", MB_OK | MB_ICONINFORMATION);
             return;
         }
         stopAudio();
@@ -2166,7 +2166,7 @@ private:
             L"APPDATA", appData, static_cast<DWORD>(std::size(appData)));
         if (written > 0 && written < std::size(appData)) {
             std::wstring folder(appData, written);
-            folder += L"\\Fmvst Piano";
+            folder += L"\\PURE PIANO";
             CreateDirectoryW(folder.c_str(), nullptr);
             settingsFilePath = folder + L"\\settings.ini";
         }
@@ -3023,7 +3023,7 @@ private:
         RECT accent {24, 21, 28, 55};
         if (accentBrush != nullptr)
             FillRect(dc, &accent, accentBrush);
-        drawText(dc, L"Fmvst Piano", RECT{40, 15, 290, 44},
+        drawText(dc, L"PURE PIANO", RECT{40, 15, 290, 44},
                  RGB(241, 246, 250), heroFont, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
         drawText(dc, L"MEASURED PIANO ENGINE  /  STEREO",
                  RECT{41, 43, 290, 61}, RGB(132, 154, 172),
