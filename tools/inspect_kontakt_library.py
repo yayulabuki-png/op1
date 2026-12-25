@@ -27,6 +27,13 @@ KNOWN_LIBRARY_EXTENSIONS = {
 }
 SAMPLE_EXTENSIONS = {".ncw", ".wav", ".wave", ".aif", ".aiff", ".flac"}
 ZLIB_SECOND_BYTES = {0x01, 0x5E, 0x9C, 0xDA}
+NCW_SIGNATURES = {
+    bytes.fromhex("01 A8 9E D6 31 01 00 00"),
+    bytes.fromhex("01 A8 9E D6 30 01 00 00"),
+}
+NCW_HEADER_BYTES = 120
+NCW_SAMPLES_PER_BLOCK = 512
+MAX_NCW_BLOCK_TABLE_BYTES = 16 * 1024 * 1024
 
 
 def _read_file(path: Path, max_bytes: int) -> bytes:
@@ -103,6 +110,101 @@ def inspect_nicnt(path: Path, max_bytes: int = MAX_METADATA_BYTES) -> dict[str, 
             "NICNT product/library metadata was found; this file is not an audio sample."
             if product is not None
             else "No recognizable ProductHints XML block was found."
+        ),
+    }
+
+
+def inspect_ncw_header(
+    path: Path,
+    max_table_bytes: int = MAX_NCW_BLOCK_TABLE_BYTES,
+) -> dict[str, Any]:
+    """Validate an NCW header and block-offset table without reading sample payloads.
+
+    The NCW block format is only partially documented. This probe deliberately
+    stops before decoding any audio block and reports metadata, not decodability.
+    """
+    path = Path(path)
+    file_size = path.stat().st_size
+    with path.open("rb") as stream:
+        header = stream.read(NCW_HEADER_BYTES)
+        if len(header) != NCW_HEADER_BYTES:
+            raise ValueError("NCW file is shorter than the 120-byte header.")
+        if header[:8] not in NCW_SIGNATURES:
+            raise ValueError("NCW file signature is not recognized.")
+
+        (
+            channels, bits_per_sample, sample_rate, frame_count,
+            blocks_offset, data_offset, data_size,
+        ) = struct.unpack_from("<HHIIIII", header, 8)
+        format_word = struct.unpack_from("<I", header, 32)[0]
+
+        if channels == 0:
+            raise ValueError("NCW header declares zero channels.")
+        if bits_per_sample not in (8, 16, 24, 32):
+            raise ValueError("NCW header declares an unsupported bit depth.")
+        if sample_rate == 0:
+            raise ValueError("NCW header declares a zero sample rate.")
+        if blocks_offset < NCW_HEADER_BYTES or data_offset < blocks_offset:
+            raise ValueError("NCW header contains invalid block-table offsets.")
+        if data_offset + data_size > file_size:
+            raise ValueError("NCW audio data region extends beyond the file.")
+
+        block_count = (
+            frame_count + NCW_SAMPLES_PER_BLOCK - 1
+        ) // NCW_SAMPLES_PER_BLOCK
+        table_bytes = data_offset - blocks_offset
+        expected_table_bytes = (block_count + 1) * 4
+        if table_bytes != expected_table_bytes:
+            raise ValueError("NCW block-table length does not match the frame count.")
+        if table_bytes > max_table_bytes:
+            raise ValueError(
+                f"NCW block table is {table_bytes} bytes; inspection limit is {max_table_bytes}."
+            )
+
+        stream.seek(blocks_offset)
+        table = stream.read(table_bytes)
+        if len(table) != table_bytes:
+            raise ValueError("NCW block-offset table is truncated.")
+
+    entries = struct.unpack(f"<{block_count + 1}I", table)
+    offsets = entries[:-1]
+    sentinel = entries[-1]
+    if sentinel != data_size:
+        raise ValueError("NCW terminal block offset differs from the declared data size.")
+    if not offsets:
+        if data_size != 0:
+            raise ValueError("Empty NCW audio has a non-empty data region.")
+    else:
+        if offsets[0] != 0:
+            raise ValueError("NCW first block offset is not zero.")
+        minimum_group_bytes = channels * 80
+        for index, start in enumerate(offsets):
+            end = offsets[index + 1] if index + 1 < len(offsets) else data_size
+            if end > data_size or end <= start or end - start < minimum_group_bytes:
+                raise ValueError("NCW block offsets or minimum channel framing are invalid.")
+
+    duration = frame_count / sample_rate
+    return {
+        "path": str(path),
+        "format": "kontakt_ncw_header",
+        "status": "header_and_block_table_valid",
+        "size_bytes": file_size,
+        "channels": channels,
+        "bits_per_sample": bits_per_sample,
+        "sample_rate_hz": sample_rate,
+        "frames_per_channel": frame_count,
+        "duration_seconds": round(duration, 6),
+        "block_count": block_count,
+        "block_table_bytes": table_bytes,
+        "audio_payload_bytes": data_size,
+        "header_format_word": format_word,
+        "metadata_bytes_read": NCW_HEADER_BYTES + table_bytes,
+        "audio_payload_read": False,
+        "measurement_ready": False,
+        "interpretation": (
+            "Only the NCW header and block-offset table were inspected. No sample "
+            "payload was read or decoded; support for this specific block encoding "
+            "must be validated separately before measurement."
         ),
     }
 
@@ -276,11 +378,16 @@ def inspect_nki(path: Path, max_bytes: int = MAX_METADATA_BYTES) -> dict[str, An
     }
 
 
-def inventory_library(root: Path, max_files: int = 1_000_000) -> dict[str, Any]:
+def inventory_library(
+    root: Path,
+    max_files: int = 1_000_000,
+    max_ncw_headers: int = 1000,
+) -> dict[str, Any]:
     counts: Counter[str] = Counter()
     total = 0
     truncated = False
     errors = 0
+    ncw_headers: list[dict[str, Any]] = []
     for path in root.rglob("*"):
         try:
             if path.is_symlink() or not path.is_file():
@@ -292,6 +399,16 @@ def inventory_library(root: Path, max_files: int = 1_000_000) -> dict[str, Any]:
                 break
             extension = path.suffix.lower() or "[no extension]"
             counts[extension] += 1
+            if extension == ".ncw" and len(ncw_headers) < max_ncw_headers:
+                try:
+                    ncw_headers.append(inspect_ncw_header(path))
+                except (OSError, ValueError) as exc:
+                    ncw_headers.append({
+                        "path": str(path),
+                        "status": "invalid_or_unsupported_header",
+                        "error": str(exc),
+                        "audio_payload_read": False,
+                    })
         except OSError:
             errors += 1
     return {
@@ -300,6 +417,13 @@ def inventory_library(root: Path, max_files: int = 1_000_000) -> dict[str, Any]:
         "truncated": truncated,
         "filesystem_errors": errors,
         "extension_counts": dict(sorted(counts.items())),
+        "ncw_header_inspection": {
+            "files_found": counts[".ncw"],
+            "files_inspected": len(ncw_headers),
+            "truncated": counts[".ncw"] > max_ncw_headers,
+            "audio_payloads_read": False,
+            "files": ncw_headers,
+        },
         "kontakt_and_audio_files": {
             extension: count
             for extension, count in sorted(counts.items())
@@ -313,6 +437,7 @@ def inspect_library(
     include_inventory: bool = True,
     max_instrument_files: int = 500,
     max_bytes: int = MAX_METADATA_BYTES,
+    max_ncw_files: int = 1000,
 ) -> dict[str, Any]:
     path = path.expanduser().resolve()
     if not path.exists():
@@ -354,6 +479,7 @@ def inspect_library(
         "report_type": "kontakt_local_library_inspection",
         "read_only": True,
         "sample_audio_uploaded_or_copied": False,
+        "ncw_sample_payload_read_or_copied": False,
         "source_root": str(root),
         "nicnt_files": [],
         "nki_files": [],
@@ -372,7 +498,7 @@ def inspect_library(
             report["nki_files"].append({"path": str(candidate), "error": str(exc)})
 
     if include_inventory:
-        report["inventory"] = inventory_library(root)
+        report["inventory"] = inventory_library(root, max_ncw_headers=max_ncw_files)
 
     parsed_zones = sum(item.get("zone_count", 0) for item in report["nki_files"])
     sample_refs = sum(item.get("sample_reference_count", 0) for item in report["nki_files"])
@@ -388,8 +514,9 @@ def inspect_library(
     }
     if parsed_zones and sample_refs:
         recommendation = (
-            "NKI sample mapping is directly readable. Resolve the referenced local audio "
-            "files, then pass supported PCM/NCW sources to the measurement pipeline."
+            "NKI sample mapping is directly readable. WAV/AIFF sources can use the current "
+            "measurement path. NCW headers may be inspected locally, but direct NCW decoding "
+            "and measurement are not implemented yet."
         )
     elif report["nki_files"]:
         recommendation = (
@@ -416,12 +543,16 @@ def main(argv: list[str] | None = None) -> int:
                         help="Skip the recursive extension-only folder inventory")
     parser.add_argument("--max-instrument-files", type=int, default=500)
     parser.add_argument("--max-file-mib", type=int, default=128)
+    parser.add_argument("--max-ncw-files", type=int, default=1000,
+                        help="Maximum number of NCW headers to inspect (no audio payload read)")
     args = parser.parse_args(argv)
 
     if args.max_instrument_files < 1:
         parser.error("--max-instrument-files must be positive")
     if args.max_file_mib < 1:
         parser.error("--max-file-mib must be positive")
+    if args.max_ncw_files < 1:
+        parser.error("--max-ncw-files must be positive")
 
     try:
         report = inspect_library(
@@ -429,6 +560,7 @@ def main(argv: list[str] | None = None) -> int:
             include_inventory=not args.no_inventory,
             max_instrument_files=args.max_instrument_files,
             max_bytes=args.max_file_mib * 1024 * 1024,
+            max_ncw_files=args.max_ncw_files,
         )
     except (OSError, ValueError) as exc:
         print(f"error: {exc}", file=sys.stderr)
