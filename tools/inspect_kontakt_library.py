@@ -317,17 +317,34 @@ def inspect_library(
     if not path.exists():
         raise FileNotFoundError(path)
 
-    root = path if path.is_dir() else path.parent
-    nicnt_files = sorted(root.rglob("*.nicnt")) if path.is_dir() else sorted(root.glob("*.nicnt"))
-    nki_files = sorted(root.rglob("*.nki")) if path.is_dir() else sorted(root.glob("*.nki"))
-
-    if path.is_file():
-        if path.suffix.lower() == ".nicnt":
-            nicnt_files = [path]
-        elif path.suffix.lower() == ".nki":
-            nki_files = [path]
-        else:
-            raise ValueError("Choose a .nicnt file, .nki file, or library folder.")
+    if path.is_dir():
+        root = path
+        nicnt_files = sorted(root.rglob("*.nicnt"))
+        nki_files = sorted(root.rglob("*.nki"))
+    elif path.suffix.lower() == ".nicnt":
+        root = path.parent
+        nicnt_files = [path]
+        nki_files = sorted(root.rglob("*.nki"))
+    elif path.suffix.lower() == ".nki":
+        root = path.parent
+        # NKI files commonly live in an Instruments subfolder. Walk upward to
+        # the nearest directory containing the library's NICNT registration file.
+        for ancestor in (path.parent, *path.parents):
+            try:
+                if any(
+                    child.is_file() and child.suffix.lower() == ".nicnt"
+                    for child in ancestor.iterdir()
+                ):
+                    root = ancestor
+                    break
+            except OSError:
+                continue
+        nicnt_files = sorted(root.rglob("*.nicnt"))
+        nki_files = sorted(root.rglob("*.nki"))
+        if path not in nki_files:
+            nki_files.insert(0, path)
+    else:
+        raise ValueError("Choose a .nicnt file, .nki file, or library folder.")
 
     nicnt_files = nicnt_files[:max_instrument_files]
     nki_files = nki_files[:max_instrument_files]
