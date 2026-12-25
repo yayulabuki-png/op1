@@ -242,6 +242,10 @@ if(BUILD_TESTING)
   )
   add_test(NAME piano_parametric_acoustics_smoke COMMAND piano_parametric_acoustics_tests)
 
+  add_executable(piano_kontakt_playback_tests tests/kontakt_playback_smoke.cpp)
+  target_include_directories(piano_kontakt_playback_tests PRIVATE ".")
+  add_test(NAME piano_kontakt_playback_smoke COMMAND piano_kontakt_playback_tests)
+
   # Compile the same dispatcher without AVX2 objects to exercise the portable
   # SSE2/NEON fallback even on CI hosts that support AVX2/FMA3.
   add_library(fmvst_simd_fallback STATIC
