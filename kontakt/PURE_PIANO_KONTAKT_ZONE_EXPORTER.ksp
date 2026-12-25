@@ -3,6 +3,10 @@ on init
     declare $zone_index
     declare $zone_id
     declare $loop_index
+    declare $group_index
+    declare $criterion_index
+    declare $cycle_class
+    declare $found_round_robin
     declare $save_id
     declare $row
     declare !zone_rows[100000]
@@ -18,6 +22,25 @@ on ui_control ($Export)
     $row := 0
     !zone_rows[$row] := "PURE_PIANO_KONTAKT_MAP|1"
     inc($row)
+
+    { Export each group's Cycle Round Robin class. Kontakt 7.5 documents
+      at most four group-start criteria per group. Non-RR conditions are
+      intentionally not silently converted into playback behavior. }
+    $group_index := 0
+    while ($group_index < $NUM_GROUPS and $row < 99990)
+        $criterion_index := 0
+        $found_round_robin := 0
+        while ($criterion_index < 4 and $found_round_robin = 0)
+            if (get_engine_par($ENGINE_PAR_START_CRITERIA_MODE, $group_index, $criterion_index, -1) = $START_CRITERIA_CYCLE_ROUND_ROBIN)
+                $cycle_class := get_engine_par($ENGINE_PAR_START_CRITERIA_CYCLE_CLASS, $group_index, $criterion_index, -1)
+                !zone_rows[$row] := "GROUP|" & num_to_str($group_index) & "|" & num_to_str($cycle_class)
+                inc($row)
+                $found_round_robin := 1
+            end if
+            inc($criterion_index)
+        end while
+        inc($group_index)
+    end while
 
     $zone_count := get_num_zones()
     $zone_index := 0
