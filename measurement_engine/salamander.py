@@ -201,8 +201,10 @@ def _sfz_event_samples(root: Path, sample_dir: Path, extension: str):
     pedal_kind = None
     for line in pedal_text.splitlines():
         if "<group>" in line.lower():
-            attrs = _attributes(line)
-            label = attrs.get("group_label", "").lower()
+            pedal_kind = None
+        attrs = _attributes(line)
+        label = attrs.get("group_label", "").lower()
+        if label:
             pedal_kind = (
                 "pedal_sustain_down" if label == "pedald"
                 else "pedal_sustain_up" if label == "pedalu"
