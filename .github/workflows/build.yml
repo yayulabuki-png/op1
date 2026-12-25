@@ -37,17 +37,117 @@ jobs:
       - name: Test measurement analysis and pure-synthesis contract
         run: python -m unittest discover -s tests -p 'test_*.py'
 
-      - name: Download and measure Meta Piano source bank
+      - name: Prepare Meta Piano cache directories
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force -Path 'build/meta-piano-release' | Out-Null
           New-Item -ItemType Directory -Force -Path 'build/generated-data' | Out-Null
-          $sourceUrl = "https://github.com/facebookincubator/Meta-open-sound/releases/download/meta-piano-v1.0.1/meta-open-sound-meta-piano-wav.zip"
-          $outputZip = "build/meta-piano-release/meta-open-sound-meta-piano-wav.zip"
-          curl.exe --fail --location --retry 5 --retry-all-errors --output $outputZip $sourceUrl
-          if ($LASTEXITCODE -ne 0) { throw "Meta Piano WAV release download failed (curl exit $LASTEXITCODE)." }
-          if (!(Test-Path $outputZip) -or (Get-Item $outputZip).Length -lt 100MB) { throw "Meta Piano WAV archive is missing or incomplete." }
+
+      - name: Fingerprint measurement environment
+        id: measurement-env
+        shell: pwsh
+        run: |
+          $fingerprint = python -c "import hashlib, subprocess, sys; data = subprocess.check_output([sys.executable, '-m', 'pip', 'freeze']); print(hashlib.sha256(data).hexdigest()[:20])"
+          if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($fingerprint)) {
+            throw 'Could not fingerprint the installed measurement dependencies.'
+          }
+          "fingerprint=$fingerprint" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+
+      # Generated measurements are the preferred cache: a hit avoids both the
+      # source ZIP download and the 352-WAV analysis. Key it by every input that
+      # can change the generated bank, plus the exact installed Python packages.
+      - name: Restore measured Meta Piano parameter bank
+        id: restore-meta-piano-data
+        uses: actions/cache/restore@v4
+        continue-on-error: true
+        with:
+          path: |
+            build/generated-data/MetaPianoData.h
+            build/generated-data/MetaPianoData.provenance.json
+            build/generated-data/MetaPianoMeasurements.json
+          key: meta-piano-measured-v1.0.1-windows-py312-${{ hashFiles('tools/generate_meta_piano_data.py', 'measurement_engine/**', 'requirements-measurement.txt') }}-${{ steps.measurement-env.outputs.fingerprint }}
+
+      - name: Verify restored Meta Piano parameter bank
+        if: steps.restore-meta-piano-data.outputs.cache-hit == 'true'
+        shell: pwsh
+        run: |
+          $outputs = @(
+            'build/generated-data/MetaPianoData.h',
+            'build/generated-data/MetaPianoData.provenance.json',
+            'build/generated-data/MetaPianoMeasurements.json'
+          )
+          foreach ($path in $outputs) {
+            if (!(Test-Path -LiteralPath $path) -or (Get-Item -LiteralPath $path).Length -le 0) {
+              throw "The measured Meta Piano cache is incomplete: $path"
+            }
+          }
+          Write-Host 'Restored measured Meta Piano data; source download and re-measurement are skipped.'
+
+      # Only a cache miss for generated measurements needs the large source
+      # archive. Keep a separate immutable source cache so code/dependency
+      # changes can trigger re-measurement without downloading the WAV archive.
+      - name: Restore Meta Piano source WAV archive
+        id: restore-meta-piano-source
+        if: steps.restore-meta-piano-data.outputs.cache-hit != 'true'
+        uses: actions/cache/restore@v4
+        continue-on-error: true
+        with:
+          path: build/meta-piano-release/meta-open-sound-meta-piano-wav.zip
+          key: meta-piano-source-v1.0.1-windows-v1
+
+      - name: Download Meta Piano source WAV archive on cache miss
+        if: steps.restore-meta-piano-data.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: |
+          $outputZip = 'build/meta-piano-release/meta-open-sound-meta-piano-wav.zip'
+          if (!(Test-Path -LiteralPath $outputZip) -or (Get-Item -LiteralPath $outputZip).Length -lt 100MB) {
+            if (Test-Path -LiteralPath $outputZip) {
+              Remove-Item -LiteralPath $outputZip -Force
+            }
+            $sourceUrl = 'https://github.com/facebookincubator/Meta-open-sound/releases/download/meta-piano-v1.0.1/meta-open-sound-meta-piano-wav.zip'
+            & curl.exe --fail --location --retry 5 --retry-all-errors --output $outputZip $sourceUrl
+            if ($LASTEXITCODE -ne 0) {
+              throw "Meta Piano WAV release download failed (curl exit $LASTEXITCODE)."
+            }
+          }
+          if (!(Test-Path -LiteralPath $outputZip) -or (Get-Item -LiteralPath $outputZip).Length -lt 100MB) {
+            throw 'Meta Piano WAV archive is missing or incomplete.'
+          }
+
+      - name: Save Meta Piano source WAV cache
+        if: steps.restore-meta-piano-data.outputs.cache-hit != 'true' && steps.restore-meta-piano-source.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        continue-on-error: true
+        with:
+          path: build/meta-piano-release/meta-open-sound-meta-piano-wav.zip
+          key: meta-piano-source-v1.0.1-windows-v1
+
+      - name: Measure Meta Piano source bank on cache miss
+        if: steps.restore-meta-piano-data.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: |
           python tools/generate_meta_piano_data.py --input build/meta-piano-release/meta-open-sound-meta-piano-wav.zip --output build/generated-data/MetaPianoData.h --report build/generated-data/MetaPianoData.provenance.json --measurements build/generated-data/MetaPianoMeasurements.json
+          $outputs = @(
+            'build/generated-data/MetaPianoData.h',
+            'build/generated-data/MetaPianoData.provenance.json',
+            'build/generated-data/MetaPianoMeasurements.json'
+          )
+          foreach ($path in $outputs) {
+            if (!(Test-Path -LiteralPath $path) -or (Get-Item -LiteralPath $path).Length -le 0) {
+              throw "Meta Piano measurement did not produce a required output: $path"
+            }
+          }
+
+      - name: Save measured Meta Piano parameter bank cache
+        if: steps.restore-meta-piano-data.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        continue-on-error: true
+        with:
+          path: |
+            build/generated-data/MetaPianoData.h
+            build/generated-data/MetaPianoData.provenance.json
+            build/generated-data/MetaPianoMeasurements.json
+          key: meta-piano-measured-v1.0.1-windows-py312-${{ hashFiles('tools/generate_meta_piano_data.py', 'measurement_engine/**', 'requirements-measurement.txt') }}-${{ steps.measurement-env.outputs.fingerprint }}
 
       - name: Configure
         run: cmake -B build -DCMAKE_BUILD_TYPE=Release -DFMVST_BUILD_VST3=ON
