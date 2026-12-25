@@ -243,7 +243,8 @@ if(BUILD_TESTING)
   add_test(NAME piano_parametric_acoustics_smoke COMMAND piano_parametric_acoustics_tests)
 
   add_executable(piano_kontakt_playback_tests tests/kontakt_playback_smoke.cpp)
-  target_include_directories(piano_kontakt_playback_tests PRIVATE ".")
+  target_include_directories(piano_kontakt_playback_tests PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}")
   add_test(NAME piano_kontakt_playback_smoke COMMAND piano_kontakt_playback_tests)
 
   # Compile the same dispatcher without AVX2 objects to exercise the portable
