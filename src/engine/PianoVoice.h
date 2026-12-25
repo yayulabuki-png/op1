@@ -398,6 +398,8 @@ public:
 
     void kill() {
         if (!dying) {
+            if (kontaktPlaybackMode_)
+                kontaktPlayback_.kill();
             dying = true;
             fadeStep = float(1.0 / (0.006 * sr));
         }
