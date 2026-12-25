@@ -34,12 +34,19 @@ and wavetables are not included or used at runtime. Note-only measurements
 continue to write v3. VST3 and standalone use the same common parametric
 synthesizer and DSP; libraries supply measurements, not engine variants.
 
+
+## Preset 2 — Salamander Grand Piano
+
+The native Standalone and VST3 editors provide a dedicated **Preset 2 - Salamander Grand** selection. The Windows release candidate builds this independent preset from the original Salamander Grand Piano v3 SFZ/FLAC source: 16 velocity zones, 30 sampled note regions mapped across the 88-key range, chromatic key-release recordings, string-resonance releases, and sustain-pedal events. The SFZ sample files are analyzed offline; the generated v4 preset stores only the extracted synthesis parameters and does not contain or play the original PCM samples. The dedicated Measurement menu can recreate Preset 2 from an extracted package folder. The preset and its sidecar report include source hashes and coverage details.
+
+Source: [sfzinstruments/SalamanderGrandPiano](https://github.com/sfzinstruments/SalamanderGrandPiano). Piano by Alexander Holm; SFZ mapping by kinwie; licensed CC BY 3.0. Attribution is recorded in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+
 ## Offline measurement and custom tone presets
 
 The Windows standalone includes separate **Measurement** and **Presets** menus.
 The measurement worker is an offline Python module and never runs inside the
 real-time audio callback or rewrites the factory parameter bank. It accepts
-authorized, isolated WAV/AIFF/AIF note recordings (mono or stereo, 22.05–192 kHz)
+authorized, isolated WAV/AIFF/AIF/FLAC note recordings (mono or stereo, 22.05–192 kHz)
 with MIDI/velocity mapping for keys 21–108 and up to four velocity layers.
 Use the included CSV mapping template when filenames do not identify a key and
 layer. Dry, unlooped recordings with the complete attack and natural decay are
