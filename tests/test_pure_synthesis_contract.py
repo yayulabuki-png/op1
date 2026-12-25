@@ -65,7 +65,7 @@ class PureSynthesisContractTests(unittest.TestCase):
 
         # Kontakt samples are a separate, opt-in companion bank. They are not
         # read by the measurement preset or the ordinary parameter synth path.
-        self.assertIn('PPKTBK1', playback)
+        self.assertIn("'P','P','K','T','B','K','1'", playback)
         self.assertIn('kontaktPlayback_.start(', voice)
         self.assertIn('if (kontaktPlaybackMode_)', voice)
         self.assertIn('PianoModel::lookup(', voice)
