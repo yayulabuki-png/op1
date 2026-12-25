@@ -20,9 +20,13 @@ class SalamanderLayoutTests(unittest.TestCase):
                 encoding="utf-8",
             )
             groups = []
-            for layer in range(1, 17):
-                low = 1 if layer == 1 else (layer - 1) * 8 + 1
-                high = 26 if layer == 1 else (127 if layer == 16 else layer * 8 + 10)
+            ranges = (
+                (1, 26), (27, 34), (35, 36), (37, 43),
+                (44, 46), (47, 50), (51, 56), (57, 64),
+                (65, 72), (73, 80), (81, 88), (89, 96),
+                (97, 104), (105, 112), (113, 120), (121, 127),
+            )
+            for layer, (low, high) in enumerate(ranges, start=1):
                 groups.append(
                     f'<group> #include "Data/vel_{layer:02d}.txt" '
                     f'lovel={low} hivel={high} #include "Data/region.txt"'
