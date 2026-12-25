@@ -64,7 +64,7 @@ def make_xml_nki(path: Path) -> None:
 
 
 def make_opaque_native_nki(path: Path) -> None:
-    metadata = "The Maverick\0Grand Piano\0Tone\0Color\0Hammer\0".encode("utf-16le")
+    metadata = "Sample Instrument\0Grand Piano\0Tone\0Color\0Hammer\0".encode("utf-16le")
     data = bytearray(64)
     data[16:20] = b"DSIN"
     data.extend(metadata)
@@ -115,7 +115,7 @@ class NkiInspectionTests(unittest.TestCase):
 
         self.assertEqual(result["format"], "kontakt_native_binary_unparsed")
         self.assertEqual(result["dsin_marker_count"], 1)
-        self.assertIn("The Maverick", result["visible_metadata_strings"])
+        self.assertIn("Sample Instrument", result["visible_metadata_strings"])
         self.assertIn("Grand Piano", result["visible_metadata_strings"])
         self.assertEqual(result["sample_reference_count"], 0)
         self.assertEqual(result["protection_status"], "not_determined")
