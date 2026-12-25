@@ -376,7 +376,6 @@ public:
         {
             std::lock_guard<std::mutex> guard(presetStateMutex);
             activePresetBytes = std::move(presetBytes);
-            activeKontaktBankBytes = std::move(kontaktBytes);
         }
         resetEngine();
         return kResultOk;
@@ -404,11 +403,17 @@ public:
             : 0.0);
         streamer.writeFloat(microphoneBlend.load(std::memory_order_relaxed));
         std::vector<char> presetBytes;
-        std::vector<char> kontaktBytes;
         {
             std::lock_guard<std::mutex> guard(presetStateMutex);
             presetBytes = activePresetBytes;
-            kontaktBytes = activeKontaktBankBytes;
+        }
+        std::vector<char> kontaktBytes;
+        {
+            PianoModel::PresetScope presetScope(presetStore);
+            const auto bank = PianoModel::kontaktPlaybackBank();
+            std::string serializationError;
+            if (bank && !bank->serialize(kontaktBytes, &serializationError))
+                return kResultFalse;
         }
         if (presetBytes.size() > 256u * 1024u * 1024u ||
             kontaktBytes.size() > KontaktPlaybackBank::kMaximumBytes)
@@ -468,9 +473,7 @@ public:
             bankStream.read(kontaktBytes.data(),
                             static_cast<std::streamsize>(kontaktBytes.size()));
             if (!bankStream ||
-                static_cast<std::uint64_t>(bankStream.gcount()) != bankSize ||
-                !KontaktPlaybackBank::load(
-                    kontaktBytes.data(), kontaktBytes.size(), error))
+                static_cast<std::uint64_t>(bankStream.gcount()) != bankSize)
                 return false;
         }
         if (!PianoModel::loadPresetFromBytes(bytes.data(), bytes.size(), error))
@@ -485,7 +488,6 @@ public:
         {
             std::lock_guard<std::mutex> guard(presetStateMutex);
             activePresetBytes = std::move(bytes);
-            activeKontaktBankBytes = std::move(kontaktBytes);
         }
         return true;
     }
@@ -495,7 +497,6 @@ public:
         PianoModel::resetPreset();
         std::lock_guard<std::mutex> guard(presetStateMutex);
         activePresetBytes.clear();
-        activeKontaktBankBytes.clear();
         PianoModel::clearKontaktPlaybackBank();
     }
 
@@ -907,7 +908,6 @@ private:
     uint64_t preparedPresetGeneration = 0;
     std::mutex presetStateMutex;
     std::vector<char> activePresetBytes;
-    std::vector<char> activeKontaktBankBytes;
     std::array<UiNoteEvent, 256> uiNoteEvents {};
     std::atomic<uint32_t> uiWriteIndex {0};
     std::atomic<uint32_t> uiReadIndex {0};
