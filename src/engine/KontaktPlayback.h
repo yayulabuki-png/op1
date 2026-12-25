@@ -266,16 +266,18 @@ public:
                 for (const auto value : fields)
                     if (!writeU32(value))
                         return fail("Kontakt playback bank exceeds the 1 GiB serialization limit.");
-                if (!writeF32(zone.tuneCents) ||
+                if (zone.loopCount > 8 ||
+                    !writeF32(zone.tuneCents) ||
                     !writeF32(zone.volumeDb) ||
                     !writeF32(zone.panPercent) ||
-                    !writeU32(zone.loopCount) || zone.loopCount > 8)
+                    !writeU32(zone.loopCount))
                     return fail("Kontakt playback metadata cannot be serialized.");
                 for (std::uint32_t i = 0; i < zone.loopCount; ++i) {
                     const auto& loop = zone.loops[i];
-                    if (!writeU32(loop.mode) || !writeU32(loop.start) ||
-                        !writeU32(loop.length) || !writeU32(loop.crossfadeUs) ||
-                        !writeU32(loop.count) || !writeF32(loop.tuningCents))
+                    if (loop.mode > 4 || !writeU32(loop.mode) ||
+                        !writeU32(loop.start) || !writeU32(loop.length) ||
+                        !writeU32(loop.crossfadeUs) || !writeU32(loop.count) ||
+                        !writeF32(loop.tuningCents))
                         return fail("Kontakt loop metadata cannot be serialized.");
                 }
             }
