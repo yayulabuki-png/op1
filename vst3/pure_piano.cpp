@@ -52,6 +52,7 @@ constexpr int kVoiceCount = 128;
 constexpr int32 kStateMagicV1 = 0x4F503150; // "OP1P"
 constexpr int32 kStateMagic = 0x4F503250;   // "OP2P", measured preset data
 constexpr int32 kStateMagicV3 = 0x4F503350; // "OP3P", microphone selection and blend
+constexpr int32 kStateMagicV4 = 0x4F503450; // "OP4P", Kontakt playback bank assets
 
 struct ParameterCursor {
     IParamValueQueue* queue = nullptr;
@@ -285,16 +286,18 @@ public:
         float values[9] {};
         if (!streamer.readInt32(magic) ||
             (magic != kStateMagicV1 && magic != kStateMagic &&
-             magic != kStateMagicV3))
+             magic != kStateMagicV3 && magic != kStateMagicV4))
             return kResultFalse;
-        const int stateValueCount = magic == kStateMagicV3 ? 9 : 7;
+        const int stateValueCount =
+            (magic == kStateMagicV3 || magic == kStateMagicV4) ? 9 : 7;
         for (int i = 0; i < stateValueCount; ++i) {
             if (!streamer.readFloat(values[i]) || !std::isfinite(values[i]))
                 return kResultFalse;
         }
 
         std::vector<char> presetBytes;
-        if (magic == kStateMagic || magic == kStateMagicV3) {
+        if (magic == kStateMagic || magic == kStateMagicV3 ||
+            magic == kStateMagicV4) {
             int32 presetSize = 0;
             if (!streamer.readInt32(presetSize) || presetSize < 0 ||
                 presetSize > 256 * 1024 * 1024)
@@ -305,15 +308,36 @@ public:
                 return kResultFalse;
         }
 
+        std::vector<char> kontaktBytes;
+        if (magic == kStateMagicV4) {
+            int32 kontaktSize = 0;
+            if (!streamer.readInt32(kontaktSize) || kontaktSize < 0 ||
+                static_cast<uint64_t>(kontaktSize) >
+                    KontaktPlaybackBank::kMaximumBytes)
+                return kResultFalse;
+            kontaktBytes.resize(static_cast<size_t>(kontaktSize));
+            if (kontaktSize > 0 &&
+                !streamer.readRaw(kontaktBytes.data(), kontaktSize))
+                return kResultFalse;
+        }
+
         PianoModel::PresetScope presetScope(presetStore);
         std::string presetError;
-        if ((magic == kStateMagic || magic == kStateMagicV3) &&
+        if ((magic == kStateMagic || magic == kStateMagicV3 ||
+             magic == kStateMagicV4) &&
             !presetBytes.empty()) {
             if (!PianoModel::loadPresetFromBytes(
                     presetBytes.data(), presetBytes.size(), &presetError))
                 return kResultFalse;
         } else {
             PianoModel::resetPreset();
+        }
+        if (!kontaktBytes.empty()) {
+            if (!PianoModel::loadKontaktPlaybackBankFromBytes(
+                    kontaktBytes.data(), kontaktBytes.size(), &presetError))
+                return kResultFalse;
+        } else {
+            PianoModel::clearKontaktPlaybackBank();
         }
 
         const ParamValue brightness = std::clamp<double>(values[0], 0.0, 1.0);
@@ -323,9 +347,11 @@ public:
         const ParamValue output = std::clamp<double>(values[4], 0.0, 1.0);
         const ParamValue sustainValue = std::clamp<ParamValue>(values[5], 0.0, 1.0);
         const ParamValue softValue = values[6] >= 0.5f ? 1.0 : 0.0;
-        const ParamValue microphoneValue = magic == kStateMagicV3
+        const bool hasMicrophoneState =
+            magic == kStateMagicV3 || magic == kStateMagicV4;
+        const ParamValue microphoneValue = hasMicrophoneState
             ? std::clamp<ParamValue>(values[7], 0.0, 1.0) : 0.0;
-        const ParamValue microphoneMixValue = magic == kStateMagicV3
+        const ParamValue microphoneMixValue = hasMicrophoneState
             ? std::clamp<ParamValue>(values[8], 0.0, 1.0) : 0.0;
 
         setParamNormalized(kBrightnessId, brightness);
@@ -350,6 +376,7 @@ public:
         {
             std::lock_guard<std::mutex> guard(presetStateMutex);
             activePresetBytes = std::move(presetBytes);
+            activeKontaktBankBytes = std::move(kontaktBytes);
         }
         resetEngine();
         return kResultOk;
@@ -360,7 +387,7 @@ public:
             return kInvalidArgument;
 
         IBStreamer streamer(state, kLittleEndian);
-        streamer.writeInt32(kStateMagicV3);
+        streamer.writeInt32(kStateMagicV4);
         streamer.writeFloat(tone.brightness);
         streamer.writeFloat(tone.warmth);
         streamer.writeFloat(tone.resonance);
@@ -377,15 +404,22 @@ public:
             : 0.0);
         streamer.writeFloat(microphoneBlend.load(std::memory_order_relaxed));
         std::vector<char> presetBytes;
+        std::vector<char> kontaktBytes;
         {
             std::lock_guard<std::mutex> guard(presetStateMutex);
             presetBytes = activePresetBytes;
+            kontaktBytes = activeKontaktBankBytes;
         }
-        if (presetBytes.size() > 256u * 1024u * 1024u)
+        if (presetBytes.size() > 256u * 1024u * 1024u ||
+            kontaktBytes.size() > KontaktPlaybackBank::kMaximumBytes)
             return kResultFalse;
         streamer.writeInt32(static_cast<int32>(presetBytes.size()));
         if (!presetBytes.empty() &&
             !streamer.writeRaw(presetBytes.data(), static_cast<int32>(presetBytes.size())))
+            return kResultFalse;
+        streamer.writeInt32(static_cast<int32>(kontaktBytes.size()));
+        if (!kontaktBytes.empty() &&
+            !streamer.writeRaw(kontaktBytes.data(), static_cast<int32>(kontaktBytes.size())))
             return kResultFalse;
         return kResultOk;
     }
@@ -413,11 +447,45 @@ public:
         if (!PianoModel::readPresetBytes(path, bytes, error))
             return false;
         PianoModel::PresetScope presetScope(presetStore);
+        auto bankPath = path;
+        bankPath.replace_extension(".kontaktbank");
+        std::vector<char> kontaktBytes;
+        std::error_code bankError;
+        if (std::filesystem::exists(bankPath, bankError) && !bankError) {
+            const auto bankSize = std::filesystem::file_size(bankPath, bankError);
+            if (bankError || bankSize == 0 ||
+                bankSize > KontaktPlaybackBank::kMaximumBytes) {
+                if (error != nullptr)
+                    *error = "The Kontakt playback bank is unavailable, empty, or exceeds 1 GiB.";
+                return false;
+            }
+            std::ifstream bankStream(bankPath, std::ios::binary);
+            if (!bankStream) {
+                if (error != nullptr) *error = "Could not open the Kontakt playback bank.";
+                return false;
+            }
+            kontaktBytes.resize(static_cast<size_t>(bankSize));
+            bankStream.read(kontaktBytes.data(),
+                            static_cast<std::streamsize>(kontaktBytes.size()));
+            if (!bankStream ||
+                static_cast<std::uint64_t>(bankStream.gcount()) != bankSize ||
+                !KontaktPlaybackBank::load(
+                    kontaktBytes.data(), kontaktBytes.size(), error))
+                return false;
+        }
         if (!PianoModel::loadPresetFromBytes(bytes.data(), bytes.size(), error))
             return false;
+        if (!kontaktBytes.empty()) {
+            if (!PianoModel::loadKontaktPlaybackBankFromBytes(
+                    kontaktBytes.data(), kontaktBytes.size(), error))
+                return false;
+        } else {
+            PianoModel::clearKontaktPlaybackBank();
+        }
         {
             std::lock_guard<std::mutex> guard(presetStateMutex);
             activePresetBytes = std::move(bytes);
+            activeKontaktBankBytes = std::move(kontaktBytes);
         }
         return true;
     }
@@ -427,6 +495,8 @@ public:
         PianoModel::resetPreset();
         std::lock_guard<std::mutex> guard(presetStateMutex);
         activePresetBytes.clear();
+        activeKontaktBankBytes.clear();
+        PianoModel::clearKontaktPlaybackBank();
     }
 
     bool postUiNoteOn(int note, int velocity) noexcept {
@@ -549,7 +619,8 @@ private:
             }
         }
         voice->start(channel, note, std::clamp(velocity, 1, 127),
-                     tone, ++voiceStamp, softPedal[static_cast<size_t>(channel)]);
+                     tone, ++voiceStamp, softPedal[static_cast<size_t>(channel)],
+                     sampleStartModulation[static_cast<size_t>(channel)]);
         if (sustain[static_cast<size_t>(channel)] > 0.005f)
             voice->setSustainAmount(sustain[static_cast<size_t>(channel)]);
     }
@@ -666,7 +737,9 @@ private:
             const int value = std::clamp<int>(event.midiCCOut.value, 0, 127);
             const size_t ch = static_cast<size_t>(channel);
 
-            if (controller == 64) {
+            if (controller == 1) {
+                sampleStartModulation[ch] = float(value) / 127.0f;
+            } else if (controller == 64) {
                 const float previous = sustain[ch];
                 sustain[ch] = float(value) / 127.f;
                 if ((previous > 0.005f) != (sustain[ch] > 0.005f)) {
@@ -738,6 +811,7 @@ private:
                 eventVoice.prepare(sampleRate);
         sustain.fill(globalSustain);
         softPedal.fill(globalSoftPedal ? 1.0f : 0.0f);
+        sampleStartModulation.fill(0.0f);
         sostenuto.fill(false);
         microphoneMixer.prepare(sampleRate, 1.0);
         voiceStamp = 0;
@@ -818,6 +892,7 @@ private:
     std::array<PianoVoice, kVoiceCount> voices {};
     std::array<float, 16> sustain {};
     std::array<float, 16> softPedal {};
+    std::array<float, 16> sampleStartModulation {};
     std::array<bool, 16> sostenuto {};
     std::array<std::array<ParametricTransientVoice, 12>, 16> pedalEventVoices {};
     std::uint64_t pedalEventSequence = 0;
@@ -832,6 +907,7 @@ private:
     uint64_t preparedPresetGeneration = 0;
     std::mutex presetStateMutex;
     std::vector<char> activePresetBytes;
+    std::vector<char> activeKontaktBankBytes;
     std::array<UiNoteEvent, 256> uiNoteEvents {};
     std::atomic<uint32_t> uiWriteIndex {0};
     std::atomic<uint32_t> uiReadIndex {0};
