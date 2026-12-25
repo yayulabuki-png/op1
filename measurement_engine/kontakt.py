@@ -128,9 +128,14 @@ def parse_kontakt_nka(path: Path) -> tuple[list[dict[str, Any]], list[dict[str, 
         else:
             raise ValueError(f"Kontakt map row {row_number}: unknown record type {kind!r}.")
 
+    playable_group_indices = {
+        zone["group_index"] for zone in zones.values()
+        if zone["low_key"] <= 108 and zone["high_key"] >= 21
+    }
     groups_by_class: dict[int, list[int]] = {}
     for group_index, cycle_class in round_robin_groups.items():
-        groups_by_class.setdefault(cycle_class, []).append(group_index)
+        if group_index in playable_group_indices:
+            groups_by_class.setdefault(cycle_class, []).append(group_index)
     group_round_robin_position = {}
     for cycle_class, group_indices in groups_by_class.items():
         for position, group_index in enumerate(sorted(group_indices), start=1):
