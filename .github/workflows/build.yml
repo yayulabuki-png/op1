@@ -42,7 +42,11 @@ jobs:
         run: |
           New-Item -ItemType Directory -Force -Path 'build/meta-piano-release' | Out-Null
           New-Item -ItemType Directory -Force -Path 'build/generated-data' | Out-Null
-          gh release download meta-piano-v1.0.1 --repo facebookincubator/Meta-open-sound --pattern 'meta-open-sound-meta-piano-wav.zip' --dir build/meta-piano-release
+          $sourceUrl = "https://github.com/facebookincubator/Meta-open-sound/releases/download/meta-piano-v1.0.1/meta-open-sound-meta-piano-wav.zip"
+          $outputZip = "build/meta-piano-release/meta-open-sound-meta-piano-wav.zip"
+          curl.exe --fail --location --retry 5 --retry-all-errors --output $outputZip $sourceUrl
+          if ($LASTEXITCODE -ne 0) { throw "Meta Piano WAV release download failed (curl exit $LASTEXITCODE)." }
+          if (!(Test-Path $outputZip) -or (Get-Item $outputZip).Length -lt 100MB) { throw "Meta Piano WAV archive is missing or incomplete." }
           python tools/generate_meta_piano_data.py --input build/meta-piano-release/meta-open-sound-meta-piano-wav.zip --output build/generated-data/MetaPianoData.h --report build/generated-data/MetaPianoData.provenance.json --measurements build/generated-data/MetaPianoMeasurements.json
 
       - name: Configure
