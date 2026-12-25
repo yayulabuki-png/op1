@@ -176,9 +176,14 @@ public:
         fade = 1.f;
         rng = (uint32_t(stamp) * 2654435761u) | 1u;
         softAmt = std::clamp(softPedal, 0.f, 1.f);
-        kontaktPlaybackMode_ = kontaktPlayback_.start(
-            PianoModel::kontaktPlaybackBank(), n, velocity, sr,
-            sampleStartModulation);
+        const auto kontaktBank = PianoModel::kontaktPlaybackBank();
+        // A loaded Kontakt instrument owns its key map. If no zone matches a
+        // note, that note is silent rather than falling back to the factory
+        // parametric piano model.
+        kontaktPlaybackMode_ = static_cast<bool>(kontaktBank);
+        if (kontaktPlaybackMode_)
+            kontaktPlayback_.start(
+                kontaktBank, n, velocity, sr, sampleStartModulation);
 
         // The measured velocity split remains the principal source of dynamics.
         // The felt soft pedal makes a small layer shift and trims the excitation.
