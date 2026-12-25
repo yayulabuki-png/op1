@@ -57,18 +57,18 @@ class SalamanderLayoutTests(unittest.TestCase):
             data.mkdir()
             samples.mkdir()
             (data / "hammer.txt").write_text(
-                "<region> key=60 sample=rel1.$EXT\\n", encoding="utf-8"
+                "<region> key=60 sample=rel1.$EXT\n", encoding="utf-8"
             )
             (data / "str_res.txt").write_text(
-                "<group> group_label=harmL lovel=45\\n"
-                "<region> lokey=60 hikey=60 pitch_keycenter=60 sample=harmLC4.$EXT\\n",
+                "<group> group_label=harmL lovel=45\n"
+                "<region> lokey=60 hikey=60 pitch_keycenter=60 sample=harmLC4.$EXT\n",
                 encoding="utf-8",
             )
             (data / "pedal.txt").write_text(
-                "<group>\\ngroup_label=pedalD\\n"
-                "<region> sample=pedalD1.$EXT\\n"
-                "<group>\\ngroup_label=pedalU\\n"
-                "<region> sample=pedalU1.$EXT\\n",
+                "<group>\ngroup_label=pedalD\n"
+                "<region> sample=pedalD1.$EXT\n"
+                "<group>\ngroup_label=pedalU\n"
+                "<region> sample=pedalU1.$EXT\n",
                 encoding="utf-8",
             )
             for name in ("rel1.flac", "harmLC4.flac", "pedalD1.flac", "pedalU1.flac"):
