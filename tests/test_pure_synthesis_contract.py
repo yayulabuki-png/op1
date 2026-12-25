@@ -10,7 +10,7 @@ RUNTIME_FILES = (
     "src/engine/DataInterface.h",
     "src/engine/Sympathetic.h",
     "standalone/windows_app.cpp",
-    "vst3/op1_piano.cpp",
+    "vst3/pure_piano.cpp",
 )
 FORBIDDEN = (
     "MetaPianoAttackBank",
