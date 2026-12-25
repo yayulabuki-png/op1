@@ -9,11 +9,14 @@ from __future__ import annotations
 import argparse
 import csv
 import hashlib
+import os
+import time
+from concurrent.futures import ProcessPoolExecutor, wait, FIRST_COMPLETED
 import json
 import re
 import sys
 from pathlib import Path
-from typing import Optional
+from typing import Optional, Iterable, Iterator, Callable, Any
 
 # Running this file directly from the packaged measurement_engine folder must
 # still resolve sibling project packages such as tools/.
@@ -22,11 +25,107 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from tools import generate_meta_piano_data as analysis
 from measurement_engine.preset import write_preset
 
-SUPPORTED = {".wav", ".aif", ".aiff"}
+SUPPORTED = {
+    ".wav", ".wave", ".rf64", ".w64",
+    ".aif", ".aiff", ".aifc",
+    ".flac", ".caf", ".au",
+}
 NOTE_PC = {"C": 0, "Cs": 1, "D": 2, "Ds": 3, "E": 4, "F": 5,
            "Fs": 6, "G": 7, "Gs": 8, "A": 9, "As": 10, "B": 11}
 NOTE_NAMES = ("C", "Cs", "D", "Ds", "E", "F", "Fs", "G", "Gs", "A", "As", "B")
 VELOCITY_CENTERS = {1: 16, 2: 48, 3: 80, 4: 112}
+
+
+def sha256_file(path: Path, chunk_bytes: int = 1024 * 1024) -> str:
+    """Hash large sample files incrementally without retaining their bytes."""
+    digest = hashlib.sha256()
+    with path.open("rb") as stream:
+        for chunk in iter(lambda: stream.read(chunk_bytes), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def automatic_worker_count(paths: Iterable[Path], requested: int = 0) -> int:
+    """Choose a bounded process count using CPU count and largest source size."""
+    if requested < 0:
+        raise ValueError("worker count must be zero (automatic) or a positive integer")
+    if requested > 0:
+        return max(1, min(32, requested))
+    source_paths = list(paths)
+    if not source_paths:
+        return 1
+    cpu_count = os.cpu_count() or 1
+    largest_bytes = max((path.stat().st_size for path in source_paths), default=0)
+    # Float64 stereo decode plus FFT/trajectory workspaces can peak at several
+    # times the compressed source size; reserve about 1 GiB for concurrent jobs.
+    estimated_bytes_per_worker = max(32 * 1024 * 1024, largest_bytes * 10)
+    memory_limited = max(1, (1024 * 1024 * 1024) // estimated_bytes_per_worker)
+    return max(1, min(8, cpu_count, memory_limited, len(source_paths)))
+
+
+def bounded_process_map(
+    worker: Callable[[Any], Any],
+    tasks: Iterable[Any],
+    max_workers: int,
+) -> Iterator[Any]:
+    """Process tasks with bounded in-flight jobs to cap RAM on large libraries."""
+    iterator = iter(tasks)
+    if max_workers <= 1:
+        for task in iterator:
+            yield worker(task)
+        return
+    with ProcessPoolExecutor(max_workers=max_workers) as executor:
+        pending: dict[Any, int] = {}
+        ready: dict[int, Any] = {}
+        next_submit = 0
+        next_yield = 0
+        exhausted = False
+        limit = max_workers * 2
+        while pending or not exhausted:
+            while not exhausted and len(pending) < limit:
+                try:
+                    task = next(iterator)
+                except StopIteration:
+                    exhausted = True
+                    break
+                pending[executor.submit(worker, task)] = next_submit
+                next_submit += 1
+            if not pending:
+                break
+            completed, _ = wait(tuple(pending), return_when=FIRST_COMPLETED)
+            for future in completed:
+                index = pending.pop(future)
+                ready[index] = future.result()
+            while next_yield in ready:
+                yield ready.pop(next_yield)
+                next_yield += 1
+
+
+def _measure_profile_task(task: tuple[Path, int, int, str]) -> dict[str, Any]:
+    """Spawn-safe worker: decode one file, analyze it, and return parameters only."""
+    path, midi, velocity, relative_name = task
+    try:
+        payload = path.read_bytes()
+        layer = nearest_legacy_layer(velocity)
+        measured = analysis.analyze_wav(
+            canonical_filename(midi, layer), payload, strict_format=False
+        )
+        measured.update({
+            "midi": midi,
+            "layer": layer,
+            "velocity": velocity,
+            "file": relative_name,
+        })
+        return {
+            "file": relative_name,
+            "measurement": measured,
+            "source_sha256": hashlib.sha256(payload).hexdigest(),
+            "error": None,
+        }
+    except Exception as exc:
+        return {"file": relative_name, "measurement": None,
+                "source_sha256": None, "error": str(exc)}
+
 
 def canonical_filename(midi: int, layer: int) -> str:
     if not 21 <= midi <= 108 or not 1 <= layer <= 4:
@@ -167,33 +266,35 @@ def discover_profiles(root: Path, mapping_file: Optional[Path]):
 
 def measure_folder(input_dir: Path, output: Path, preset_name: str,
                    mapping_file: Optional[Path], body_modes_file: Optional[Path],
-                   manifest_file: Optional[Path] = None):
+                   manifest_file: Optional[Path] = None, workers: int = 0):
     root = input_dir.resolve()
     if manifest_file is not None:
         if mapping_file is not None:
             raise ValueError("use either --manifest or --mapping, not both")
         from measurement_engine.library import measure_library_manifest
         return measure_library_manifest(
-            root, manifest_file, output, preset_name, body_modes_file
+            root, manifest_file, output, preset_name, body_modes_file,
+            workers=workers,
         )
+
     profiles = discover_profiles(root, mapping_file)
+    worker_count = automatic_worker_count((item[0] for item in profiles), workers)
+    started = time.perf_counter()
+    tasks = (
+        (path, midi, velocity,
+         str(path.relative_to(root)).replace("\\", "/"))
+        for path, midi, velocity in profiles
+    )
     measurements = []
     failures = []
     source_hashes = {}
-    for path, midi, velocity in profiles:
-        try:
-            payload = path.read_bytes()
-            layer = nearest_legacy_layer(velocity)
-            canonical = canonical_filename(midi, layer)
-            item = analysis.analyze_wav(canonical, payload, strict_format=False)
-            item["midi"] = midi
-            item["layer"] = layer
-            item["velocity"] = velocity
-            item["file"] = str(path.relative_to(root))
-            measurements.append(item)
-            source_hashes[item["file"]] = hashlib.sha256(payload).hexdigest()
-        except Exception as exc:
-            failures.append({"file": str(path), "error": str(exc)})
+    for result in bounded_process_map(_measure_profile_task, tasks, worker_count):
+        if result["error"] is not None:
+            failures.append({"file": result["file"], "error": result["error"]})
+            continue
+        measurements.append(result["measurement"])
+        source_hashes[result["file"]] = result["source_sha256"]
+
     if failures:
         raise RuntimeError(json.dumps(failures[:30], ensure_ascii=False, indent=2))
 
@@ -201,11 +302,18 @@ def measure_folder(input_dir: Path, output: Path, preset_name: str,
     if body_modes_file and body_modes_file.is_file():
         body_metadata = json.loads(body_modes_file.read_text(encoding="utf-8"))
     report = write_preset(measurements, output, preset_name, body_metadata)
-    # Presets may be shared with other machines; keep local absolute paths
-    # out of the sidecar while preserving the useful source filenames/hashes.
+    elapsed = max(time.perf_counter() - started, 1e-9)
     report["input_folder_name"] = root.name
     report["mapping_csv"] = mapping_file.name if mapping_file else None
     report["source_sha256"] = source_hashes
+    report["measurement_runtime"] = {
+        "elapsed_seconds": round(elapsed, 4),
+        "profiles_per_second": round(len(measurements) / elapsed, 3),
+        "worker_processes": worker_count,
+        "parallel_strategy": "bounded-process-pool" if worker_count > 1 else "serial",
+        "in_flight_task_limit": worker_count * 2,
+        "source_audio_retained_in_memory": False,
+    }
     report_path = output.with_suffix(output.suffix + ".json")
     report_path.write_text(json.dumps(report, ensure_ascii=False, indent=2),
                             encoding="utf-8")
@@ -223,19 +331,24 @@ def main(argv=None) -> int:
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--name", default="Measured Tone")
     parser.add_argument("--body-modes", type=Path)
+    parser.add_argument("--workers", type=int, default=0, help="measurement worker processes (0=automatic, 1=serial)")
     args = parser.parse_args(argv)
     try:
         body_modes = args.body_modes
+        if args.workers < 0:
+            raise ValueError("--workers must be zero (automatic) or a positive integer")
         if args.kontakt_map is not None:
             if args.mapping is not None or args.manifest is not None:
                 raise ValueError("use --kontakt-map by itself; do not combine it with --mapping or --manifest")
             from measurement_engine.kontakt import measure_kontakt_zone_map
             report = measure_kontakt_zone_map(
-                args.input_dir, args.kontakt_map, args.output, args.name, body_modes
+                args.input_dir, args.kontakt_map, args.output, args.name, body_modes,
+                workers=args.workers,
             )
         else:
             report = measure_folder(args.input_dir, args.output, args.name,
-                                    args.mapping, body_modes, args.manifest)
+                                    args.mapping, body_modes, args.manifest,
+                                    workers=args.workers)
         print(json.dumps(report, ensure_ascii=False, indent=2))
         return 0
     except Exception as exc:

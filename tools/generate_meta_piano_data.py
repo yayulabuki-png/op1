@@ -321,7 +321,7 @@ def decay_fit_t20(env: np.ndarray, step: float, peak_idx: int):
     return float(np.clip(-20.0 / slope, 0.15, 18.0))
 
 
-def analyze_wav(name: str, payload: bytes, strict_format: bool = True):
+def analyze_wav(name: str, payload: bytes | Path, strict_format: bool = True):
     """Measure one isolated note. Strict Meta Piano validation stays enabled by default.
 
     User-imported WAV/AIFF files may be mono/stereo and use common PCM/float
@@ -329,7 +329,8 @@ def analyze_wav(name: str, payload: bytes, strict_format: bool = True):
     source audio is never resampled or embedded in the resulting preset.
     """
     midi, layer = parse_filename(name)
-    info = sf.info(io.BytesIO(payload))
+    source = str(payload) if isinstance(payload, Path) else io.BytesIO(payload)
+    info = sf.info(source)
     if strict_format and (
         info.samplerate != 48000 or info.subtype != "PCM_24" or info.channels != 2
     ):
@@ -348,7 +349,8 @@ def analyze_wav(name: str, payload: bytes, strict_format: bool = True):
         )
     # Read at float64 precision. A float32 read silently discards useful mantissa
     # bits from 32-bit floating-point and double-precision source recordings.
-    audio, sr = sf.read(io.BytesIO(payload), dtype="float64", always_2d=True)
+    audio_source = str(payload) if isinstance(payload, Path) else io.BytesIO(payload)
+    audio, sr = sf.read(audio_source, dtype="float64", always_2d=True)
     audio = np.asarray(audio, dtype=np.float64)
     left = audio[:, 0]
     right = audio[:, 1] if audio.shape[1] >= 2 else left

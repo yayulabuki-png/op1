@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import io
 import math
+from pathlib import Path
 from typing import Any
 
 import numpy as np
@@ -31,10 +32,16 @@ EVENT_TYPES = frozenset({
 })
 
 
-def _read(payload: bytes) -> tuple[np.ndarray, int]:
-    if not payload:
-        raise ValueError("empty event recording")
-    audio, sample_rate = sf.read(io.BytesIO(payload), dtype="float64", always_2d=True)
+def _read(payload: bytes | Path) -> tuple[np.ndarray, int]:
+    if isinstance(payload, Path):
+        if not payload.is_file() or payload.stat().st_size <= 0:
+            raise ValueError("empty event recording")
+        source = str(payload)
+    else:
+        if not payload:
+            raise ValueError("empty event recording")
+        source = io.BytesIO(payload)
+    audio, sample_rate = sf.read(source, dtype="float64", always_2d=True)
     audio = np.asarray(audio, dtype=np.float64)
     if sample_rate < 22050 or sample_rate > 192000:
         raise ValueError(f"unsupported sample rate: {sample_rate}")
@@ -154,7 +161,7 @@ def _spectral_features(signal: np.ndarray, sample_rate: int) -> dict[str, Any]:
     }
 
 
-def analyze_event(payload: bytes, event_type: str) -> dict[str, Any]:
+def analyze_event(payload: bytes | Path, event_type: str) -> dict[str, Any]:
     """Measure one mechanical/acoustic event into a compact parametric model."""
     event = str(event_type).strip().lower()
     if event not in EVENT_TYPES:
@@ -303,7 +310,7 @@ def _estimate_relative_delay_samples(
     return lag
 
 def compare_microphone_captures(
-    reference_payload: bytes, target_payload: bytes
+    reference_payload: bytes | Path, target_payload: bytes | Path
 ) -> dict[str, Any]:
     """Estimate a target microphone transfer relative to a simultaneous take."""
     reference, ref_rate = _read(reference_payload)

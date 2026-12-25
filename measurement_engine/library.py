@@ -5,6 +5,7 @@ import hashlib
 import json
 import math
 import copy
+import time
 from pathlib import Path
 from statistics import median
 from typing import Any
@@ -18,7 +19,13 @@ from .acoustic_features import (
     analyze_event,
     compare_microphone_captures,
 )
-from .cli import canonical_filename, nearest_legacy_layer, SUPPORTED
+from .cli import (
+    SUPPORTED,
+    automatic_worker_count,
+    bounded_process_map,
+    sha256_file,
+    _measure_profile_task,
+)
 from .preset import write_preset
 
 
@@ -120,8 +127,8 @@ def load_library_manifest(root: Path, manifest_path: Path) -> dict[str, Any]:
         if identity in seen_assignments:
             raise ValueError(f"duplicate recording assignment: {identity}")
         seen_assignments.add(identity)
-        record["payload"] = resolved.read_bytes()
-        record["sha256"] = hashlib.sha256(record["payload"]).hexdigest()
+        # Keep source files on disk; do not preload a complete large library.
+        record["sha256"] = sha256_file(resolved)
         normalized.append(record)
 
     return {
@@ -217,7 +224,9 @@ def measure_library_manifest(
     output: Path,
     preset_name: str,
     body_modes_file: Path | None = None,
+    workers: int = 0,
 ) -> dict[str, Any]:
+    started = time.perf_counter()
     root = input_dir.resolve()
     manifest = load_library_manifest(root, manifest_path)
     reference = manifest["reference_microphone"]
@@ -227,21 +236,25 @@ def measure_library_manifest(
     if not reference_notes:
         raise ValueError("reference microphone has no note recordings")
 
+    worker_count = automatic_worker_count(
+        (record["path"] for record in note_records), workers
+    )
+    note_tasks = (
+        (record["path"], record["midi"], record["velocity"], record["file"])
+        for record in note_records
+    )
+    measured_note_records = bounded_process_map(
+        _measure_profile_task, note_tasks, worker_count
+    )
     note_profile_groups: dict[tuple[int, int], list[dict[str, Any]]] = {}
     note_feature_records = []
-    for record in note_records:
+    for record, result in zip(note_records, measured_note_records):
+        if result["error"] is not None:
+            raise RuntimeError(
+                f"{record['file']}: measurement failed: {result['error']}"
+            )
+        measured = result["measurement"]
         midi, velocity = record["midi"], record["velocity"]
-        layer = nearest_legacy_layer(velocity)
-        canonical = canonical_filename(midi, layer)
-        measured = analysis.analyze_wav(
-            canonical, record["payload"], strict_format=False
-        )
-        measured.update({
-            "midi": midi,
-            "velocity": velocity,
-            "layer": layer,
-            "file": record["file"],
-        })
         if record["microphone_id"] == reference:
             note_profile_groups.setdefault((midi, velocity), []).append(measured)
         partials = [p for p in measured.get("partials", []) if p is not None]
@@ -269,7 +282,7 @@ def measure_library_manifest(
                      if r["kind"] == "event" and r["microphone_id"] == reference]
     event_takes = []
     for record in event_records:
-        model = analyze_event(record["payload"], record["event_type"])
+        model = analyze_event(record["path"], record["event_type"])
         event_takes.append({
             "event_type": record["event_type"],
             "take_id": record["take_id"],
@@ -321,7 +334,7 @@ def measure_library_manifest(
             if microphone_id == reference:
                 continue
             transfer = compare_microphone_captures(
-                reference_record["payload"], target_record["payload"]
+                reference_record["path"], target_record["path"]
             )
             kind, event_type, midi, velocity, take_id = identity
             microphone_pairs.append({
@@ -405,6 +418,16 @@ def measure_library_manifest(
     report["event_type_count"] = len(event_models)
     report["event_take_count"] = len(event_takes)
     report["note_take_count"] = len(note_feature_records)
+    elapsed = max(time.perf_counter() - started, 1e-9)
+    report["measurement_runtime"] = {
+        "elapsed_seconds": round(elapsed, 4),
+        "note_captures_per_second": round(len(note_records) / elapsed, 3),
+        "worker_processes": worker_count,
+        "parallel_strategy": "bounded-process-pool" if worker_count > 1 else "serial",
+        "in_flight_task_limit": worker_count * 2,
+        "source_audio_retained_in_memory": False,
+        "manifest_audio_preloaded": False,
+    }
     report["contains_pcm_audio"] = False
     report["acoustic_sidecar_sha256"] = hashlib.sha256(
         sidecar_path.read_bytes()
@@ -427,6 +450,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--name", default="Measured Piano Library")
     parser.add_argument("--body-modes", type=Path, default=None)
+    parser.add_argument("--workers", type=int, default=0,
+                        help="measurement worker processes (0=automatic, 1=serial)")
     args = parser.parse_args(argv)
 
     report = measure_library_manifest(
