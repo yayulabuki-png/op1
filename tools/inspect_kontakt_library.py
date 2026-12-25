@@ -260,9 +260,17 @@ def inspect_nki(path: Path, max_bytes: int = MAX_METADATA_BYTES) -> dict[str, An
         # Opaque bytes alone do not prove encryption or protection.
         "protection_status": "not_determined",
         "interpretation": (
-            "Readable instrument metadata exists, but this file does not expose the "
-            "recognized K2_Container XML payload. No decryption or protection bypass "
-            "was attempted; zone/sample mapping remains unverified."
+            (
+                "Some readable instrument labels are present, but this file does not "
+                "expose the recognized K2_Container XML payload. No decryption or "
+                "protection bypass was attempted; zone/sample mapping remains unverified."
+            )
+            if visible_metadata
+            else (
+                "This file does not expose the recognized K2_Container XML payload. "
+                "No decryption or protection bypass was attempted; zone/sample mapping "
+                "remains unverified."
+            )
         ),
     }
 
