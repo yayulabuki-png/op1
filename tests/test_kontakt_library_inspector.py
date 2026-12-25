@@ -162,6 +162,24 @@ class LibraryInventoryTests(unittest.TestCase):
         self.assertTrue(report["read_only"])
         self.assertFalse(report["sample_audio_uploaded_or_copied"])
 
+    def test_selecting_an_nki_inside_instruments_finds_library_root(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            instruments = root / "Instruments"
+            instruments.mkdir()
+            nicnt = root / "Example.nicnt"
+            make_nicnt(nicnt)
+            nki = instruments / "Piano.nki"
+            make_xml_nki(nki)
+            (root / "Samples").mkdir()
+            (root / "Samples" / "C4.ncw").write_bytes(b"placeholder")
+            report = inspect_library(nki)
+
+        self.assertEqual(Path(report["source_root"]), root)
+        self.assertEqual(report["summary"]["nicnt_count"], 1)
+        self.assertEqual(report["summary"]["nki_count"], 1)
+        self.assertEqual(report["inventory"]["kontakt_and_audio_files"][".ncw"], 1)
+
 
 if __name__ == "__main__":
     unittest.main()
