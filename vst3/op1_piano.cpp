@@ -979,8 +979,6 @@ private:
     static constexpr UINT kLoadPresetCommand = 8201;
     static constexpr UINT kRestoreFactoryCommand = 8202;
     static constexpr UINT kMeasureFolderCommand = 8203;
-    static constexpr UINT kSalamanderPresetCommand = 8204;
-    static constexpr UINT kMeasureSalamanderCommand = 8205;
 
     struct Slider {
         ParamID parameter = 0;
@@ -1213,13 +1211,9 @@ private:
         if (presets) {
             AppendMenuW(menu, MF_STRING, kLoadPresetCommand,
                         L"Load measured tone preset...");
-            AppendMenuW(menu, MF_STRING, kSalamanderPresetCommand,
-                        L"Preset 2 - Salamander Grand");
             AppendMenuW(menu, MF_STRING, kRestoreFactoryCommand,
                         L"Restore factory piano");
         } else {
-            AppendMenuW(menu, MF_STRING, kMeasureSalamanderCommand,
-                        L"Measure Salamander Grand SFZ package for Preset 2...");
             AppendMenuW(menu, MF_STRING, kMeasureFolderCommand,
                         L"Measure WAV/AIFF or Kontakt-exported folder...");
         }
@@ -1232,14 +1226,10 @@ private:
         DestroyMenu(menu);
         if (command == kLoadPresetCommand)
             loadPresetDialog();
-        else if (command == kSalamanderPresetCommand)
-            loadSalamanderPreset();
         else if (command == kRestoreFactoryCommand)
             restoreFactoryPreset();
         else if (command == kMeasureFolderCommand)
             beginMeasurement();
-        else if (command == kMeasureSalamanderCommand)
-            beginMeasurement(true);
     }
 
     static bool chooseFolder(std::filesystem::path& folder, HWND owner) {
@@ -1315,31 +1305,6 @@ private:
         return true;
     }
 
-    static std::filesystem::path salamanderPresetPath() {
-        wchar_t localAppData[MAX_PATH] {};
-        if (FAILED(SHGetFolderPathW(nullptr,
-                CSIDL_LOCAL_APPDATA | CSIDL_FLAG_CREATE, nullptr,
-                SHGFP_TYPE_CURRENT, localAppData)))
-            return {};
-        const auto directory = std::filesystem::path(localAppData) /
-                               L"Fmvst Piano" / L"Presets";
-        std::error_code error;
-        std::filesystem::create_directories(directory, error);
-        return error ? std::filesystem::path{} :
-                       directory / L"02-Salamander-Grand.fmpreset";
-    }
-
-    std::filesystem::path salamanderPresetLoadPath() const {
-        const auto userPreset = salamanderPresetPath();
-        if (!userPreset.empty() && std::filesystem::is_regular_file(userPreset))
-            return userPreset;
-        const auto resources = resourcesDirectory();
-        const auto packaged = resources / L"Presets" / L"02-Salamander-Grand.fmpreset";
-        if (!resources.empty() && std::filesystem::is_regular_file(packaged))
-            return packaged;
-        return userPreset;
-    }
-
     void loadPresetDialog() {
         std::filesystem::path path;
         if (!choosePresetInput(path, hwnd_))
@@ -1353,25 +1318,6 @@ private:
             return;
         }
         setStatus((L"Measured tone active: " + path.filename().wstring()).c_str());
-    }
-
-    void loadSalamanderPreset() {
-        const auto path = salamanderPresetLoadPath();
-        if (path.empty() || !std::filesystem::is_regular_file(path)) {
-            MessageBoxW(hwnd_,
-                L"Preset 2 has not been measured yet. Use Measurement > Measure Salamander Grand SFZ package first.",
-                L"Fmvst Piano", MB_OK | MB_ICONINFORMATION);
-            return;
-        }
-        std::string error;
-        if (!processor_->loadMeasuredPresetFromFile(path, &error)) {
-            const std::wstring detail(error.begin(), error.end());
-            MessageBoxW(hwnd_, detail.c_str(), L"Fmvst Piano",
-                        MB_OK | MB_ICONERROR);
-            setStatus(L"Preset 2 load failed; the previous tone remains active.");
-            return;
-        }
-        setStatus(L"Preset 2: Salamander Grand active.");
     }
 
     void restoreFactoryPreset() {
@@ -1416,7 +1362,7 @@ private:
         return binary.parent_path().parent_path() / L"Resources";
     }
 
-    void beginMeasurement(bool salamanderPreset = false) {
+    void beginMeasurement() {
         if (measurementProcess_ != nullptr) {
             setStatus(L"Measurement is already running.");
             return;
@@ -1425,22 +1371,13 @@ private:
         if (!chooseFolder(inputFolder, hwnd_))
             return;
         std::filesystem::path mapping;
-        const bool hasMapping = !salamanderPreset && chooseMapping(mapping, hwnd_);
+        const bool hasMapping = chooseMapping(mapping, hwnd_);
         std::filesystem::path output;
-        if (salamanderPreset) {
-            output = salamanderPresetPath();
-            if (output.empty()) {
-                MessageBoxW(hwnd_, L"Could not create the local Presets folder.",
-                            L"Fmvst Piano", MB_OK | MB_ICONERROR);
-                return;
-            }
-        } else if (!choosePresetOutput(output, hwnd_)) {
+        if (!choosePresetOutput(output, hwnd_))
             return;
-        }
 
         const auto resources = resourcesDirectory();
-        const auto script = resources / L"measurement_engine" /
-            (salamanderPreset ? L"salamander.py" : L"cli.py");
+        const auto script = resources / L"measurement_engine" / L"cli.py";
         if (resources.empty() || !std::filesystem::exists(script)) {
             MessageBoxW(hwnd_,
                 L"The measurement worker is missing from the VST3 bundle. Reinstall the complete VST3 package.",
@@ -1480,9 +1417,7 @@ private:
         command += quoteArgument(script.wstring());
         command += L" --input-dir " + quoteArgument(inputFolder.wstring());
         command += L" --output " + quoteArgument(output.wstring());
-        command += L" --name " + quoteArgument(
-            salamanderPreset ? L"Salamander Grand - Preset 2" :
-                               output.stem().wstring());
+        command += L" --name " + quoteArgument(output.stem().wstring());
         if (hasMapping)
             command += L" --mapping " + quoteArgument(mapping.wstring());
         std::vector<wchar_t> mutableCommand(command.begin(), command.end());
