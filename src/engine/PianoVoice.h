@@ -382,9 +382,7 @@ public:
         if (!wasLatched || held)
             return;
         sustained = note < 90 && sustainAmount > 0.005f;
-        if (!pendingKontaktRelease_ || sustainAmount > 0.005f)
-            pendingKontaktRelease_ = pendingKontaktRelease_ && sustainAmount > 0.005f;
-        else if (pendingKontaktRelease_) {
+        if (pendingKontaktRelease_ && sustainAmount <= 0.005f) {
             kontaktPlayback_.noteOff();
             pendingKontaktRelease_ = false;
         }
