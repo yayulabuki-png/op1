@@ -26,11 +26,18 @@ The instrument is a pure synthesis engine. It does not load or play WAV/PCM samp
 - Use the Soft pedal checkbox.
 - Adjust Brightness, Warmth, String Resonance, Room, and Output.
 
+
+## Preset 2 — Salamander Grand Piano
+
+The Presets menu includes **Preset 2 - Salamander Grand**. The release-candidate package includes a measured parameter preset generated from Salamander Grand Piano v3; when running an unpackaged build, the same menu can load it after measurement. The Measurement menu provides **Measure Salamander Grand SFZ package for Preset 2...**. Select the extracted upstream package folder containing the SFZ file, Data/, and Samples/ directories. The worker reads the 48 kHz / 24-bit FLAC files offline, measures the 16 source velocity zones and their 30 sampled note regions, and expands the measured note model across the SFZ's declared 88-key map. It also measures the key-release, string-resonance, and sustain-pedal event captures. The generated v4 .fmpreset contains scalar synthesis parameters, event models and stereo metadata only—no sample PCM is embedded or played.
+
+The source library is **Salamander Grand Piano v3 by Alexander Holm**, SFZ mapping by **kinwie**, licensed under **CC BY 3.0**. Obtain the source package from [SFZ Instruments on GitHub](https://github.com/sfzinstruments/SalamanderGrandPiano). Attribution is included in THIRD_PARTY_NOTICES.md. Do not distribute the original FLAC samples without following their upstream license and distribution terms.
+
 ## Measurement engine and measured tone presets
 
 The **Measurement** menu contains **Measure WAV/AIFF or Kontakt-exported folder...**. The **Presets** menu lets you load a saved `.fmpreset` or restore the built-in factory piano. Measurement runs in a separate Python worker process, outside the real-time audio callback; the existing synthesis algorithms, 128-voice renderer, and factory parameter bank remain intact.
 
-For each source file, provide one isolated note recording with its full attack and decay. WAV, AIFF and AIF audio is accepted at 22.05–192 kHz, mono or stereo. Dry, unlooped recordings are preferred. The engine maps MIDI 21–108 and up to four velocity layers per key. It recognizes names such as `INSPiano_Vel01_C3_01.wav`, `C3_vel80.wav`, `C3_layer3.wav` and `MIDI60_vel80.wav`. For other naming schemes, select a CSV with columns `file,midi,layer`; a template is included in `measurement_engine/sample-map-template.csv`. A complete 88-key map and four layers provide the best coverage, but sparse collections can be measured too. Unmeasured key/layer profiles retain factory tuning, partial, envelope and noise parameters. When the preset has its own body-mode frequencies, body excitation is enabled only for profiles measured into that preset so factory coefficients are not applied to incompatible modal frequencies.
+For each source file, provide one isolated note recording with its full attack and decay. WAV, AIFF, AIF and FLAC audio is accepted at 22.05–192 kHz, mono or stereo. Dry, unlooped recordings are preferred. The engine maps MIDI 21–108 and up to four velocity layers per key. It recognizes names such as `INSPiano_Vel01_C3_01.wav`, `C3_vel80.wav`, `C3_layer3.wav` and `MIDI60_vel80.wav`. For other naming schemes, select a CSV with columns `file,midi,layer`; a template is included in `measurement_engine/sample-map-template.csv`. A complete 88-key map and four layers provide the best coverage, but sparse collections can be measured too. Unmeasured key/layer profiles retain factory tuning, partial, envelope and noise parameters. When the preset has its own body-mode frequencies, body excitation is enabled only for profiles measured into that preset so factory coefficients are not applied to incompatible modal frequencies.
 
 The measurement worker requires Python 3.8 or later and the packages in `requirements-measurement.txt`. Install them from the extracted app folder with:
 
