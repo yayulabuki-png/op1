@@ -46,7 +46,7 @@ This probe is deliberately narrow: it exercises WASAPI Shared, not Exclusive or 
 6. The live readout now reports PortAudio CPU load and underflow count. Record those values alongside the actual output latency. If the 128-frame profile produces any underruns or audible glitches on this machine, repeat at 256, 512, and 1024 frames; larger blocks trade latency for more scheduling margin.
 7. Repeat for at least 10 minutes at the settings intended for normal use. Note clicks, dropouts, stuck notes, stream restarts, and endpoint changes.
 
-In Shared mode Windows may convert the stream to the system mix format and may impose a host period larger than the application callback. Record both values when shown; do not treat the 128-frame application block as proof that the hardware itself is running at 256 frames.
+In Shared mode Windows may convert the stream to the system mix format and may impose a host period larger than the application callback. Record both values when shown; do not treat the 128-frame application block as proof that the hardware itself uses the same period.
 
 ## Manual WASAPI Exclusive test
 
@@ -101,7 +101,8 @@ Copy and fill one record for each driver/buffer configuration.
 | Client sample rate | |
 | Application callback frames | |
 | Host output buffer frames (if reported) | |
-| PortAudio reported output latency (if available) | |\n| Live PortAudio CPU load | |
+| PortAudio reported output latency (if available) | |
+| Live PortAudio CPU load | |
 | Physical loopback round-trip latency (if measured) | |
 | Start underflow count | |
 | End underflow count | |
