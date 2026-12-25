@@ -492,7 +492,6 @@ private:
         const bool loopEnabled = layer.loopMode != 0 &&
             !(loopUntilRelease && layer.released);
         if (loopEnabled && layer.loopEnd > layer.loopStart &&
-            layer.crossfadeFrames > 1.0 &&
             layer.crossfadeFrames > 1.0) {
             if (layer.direction > 0 &&
                 layer.position >= layer.loopEnd - layer.crossfadeFrames) {
