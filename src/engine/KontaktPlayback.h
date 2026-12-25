@@ -164,12 +164,14 @@ public:
             std::uint64_t totalFrames = 0;
             for (std::uint32_t i = 0; i < sampleCount; ++i) {
                 KontaktSampleData sample;
+                std::uint32_t frameCount = 0;
                 if (!reader.readU32(sample.sampleRate) ||
                     !reader.readU32(sample.channels) ||
-                    !reader.readU32(reinterpret_cast<std::uint32_t&>(sample.frames)) ||
+                    !reader.readU32(frameCount) ||
                     sample.sampleRate < 8000 || sample.sampleRate > 384000 ||
-                    sample.channels < 1 || sample.channels > 2 || sample.frames == 0)
+                    sample.channels < 1 || sample.channels > 2 || frameCount == 0)
                     return fail("A Kontakt sample header is invalid.");
+                sample.frames = frameCount;
                 if (sample.frames > 100000000u ||
                     totalFrames > 200000000u - sample.frames)
                     return fail("Kontakt playback bank exceeds the 200-million-frame safety limit.");
@@ -237,6 +239,7 @@ class KontaktPlaybackVoice {
         std::uint32_t loopMode = 0;
         std::uint32_t loopCount = 0;
         std::uint32_t repeats = 0;
+        float loopTuningCents = 0.0f;
         bool released = false;
         bool active = false;
     };
@@ -358,7 +361,8 @@ public:
                     double(loop.crossfadeUs) * double(sample.sampleRate) / 1000000.0,
                     double(loop.length) * 0.5);
                 layer.loopCount = loop.count;
-                break; // Kontakt zones use one active sustain loop per voice.
+                layer.loopTuningCents = loop.tuningCents;
+                break; // One active Kontakt sustain loop is selected per zone.
             }
         }
         layerCount_ = selectedCount;
@@ -493,10 +497,13 @@ private:
             return;
         }
         const bool pingPong = layer.loopMode == 2 || layer.loopMode == 4;
+        const double loopRate = layer.rate *
+            std::pow(2.0, double(layer.loopTuningCents) / 1200.0);
+        const double step = std::clamp(loopRate, 1.0 / 64.0, 64.0);
         const bool loopingForward = layer.direction > 0 &&
-            layer.position + layer.rate >= layer.loopEnd;
+            layer.position + step >= layer.loopEnd;
         const bool loopingBackward = layer.direction < 0 &&
-            layer.position - layer.rate <= layer.loopStart;
+            layer.position - step <= layer.loopStart;
         if (pingPong) {
             if (loopingForward) {
                 if (layer.loopCount != 0 && layer.repeats >= layer.loopCount) {
@@ -505,13 +512,13 @@ private:
                 } else {
                     ++layer.repeats;
                     layer.direction = -1;
-                    layer.position = layer.loopEnd - (layer.position + layer.rate - layer.loopEnd);
+                    layer.position = layer.loopEnd - (layer.position + step - layer.loopEnd);
                 }
             } else if (loopingBackward) {
                 layer.direction = 1;
-                layer.position = layer.loopStart + (layer.loopStart - (layer.position - layer.rate));
+                layer.position = layer.loopStart + (layer.loopStart - (layer.position - step));
             } else {
-                layer.position += layer.rate * double(layer.direction);
+                layer.position += step * double(layer.direction);
             }
             return;
         }
@@ -521,11 +528,11 @@ private:
                 layer.position += layer.rate;
             } else {
                 ++layer.repeats;
-                const double overshoot = layer.position + layer.rate - layer.loopEnd;
+                const double overshoot = layer.position + step - layer.loopEnd;
                 layer.position = layer.loopStart + layer.crossfadeFrames + overshoot;
             }
         } else {
-            layer.position += layer.rate;
+            layer.position += step;
         }
     }
 
