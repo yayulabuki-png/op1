@@ -601,8 +601,11 @@ def measure_kontakt_zone_map(
             workers=workers,
         )
 
+    playback_zones = [
+        zone for zone in zones if zone["zone_id"] in sample_paths
+    ]
     playback_bank_report = write_kontakt_playback_bank(
-        root, zones, sample_paths, output
+        root, playback_zones, sample_paths, output
     )
 
     interpretation = (
