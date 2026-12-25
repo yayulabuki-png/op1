@@ -5,7 +5,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from measurement_engine.salamander import parse_sfz_layout
+from measurement_engine.salamander import _sfz_event_samples, parse_sfz_layout
 
 
 class SalamanderLayoutTests(unittest.TestCase):
@@ -47,6 +47,38 @@ class SalamanderLayoutTests(unittest.TestCase):
             self.assertEqual(len(layout["key_regions"]), 88)
             self.assertEqual(layout["key_regions"][21]["center"], 60)
             self.assertEqual(layout["key_regions"][108]["center"], 60)
+
+
+    def test_reads_salamander_pedal_groups_with_separate_group_labels(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            data = root / "Data"
+            samples = root / "Samples"
+            data.mkdir()
+            samples.mkdir()
+            (data / "hammer.txt").write_text(
+                "<region> key=60 sample=rel1.$EXT\\n", encoding="utf-8"
+            )
+            (data / "str_res.txt").write_text(
+                "<group> group_label=harmL lovel=45\\n"
+                "<region> lokey=60 hikey=60 pitch_keycenter=60 sample=harmLC4.$EXT\\n",
+                encoding="utf-8",
+            )
+            (data / "pedal.txt").write_text(
+                "<group>\\ngroup_label=pedalD\\n"
+                "<region> sample=pedalD1.$EXT\\n"
+                "<group>\\ngroup_label=pedalU\\n"
+                "<region> sample=pedalU1.$EXT\\n",
+                encoding="utf-8",
+            )
+            for name in ("rel1.flac", "harmLC4.flac", "pedalD1.flac", "pedalU1.flac"):
+                (samples / name).write_bytes(b"test")
+            events = _sfz_event_samples(root, samples, "flac")
+            event_types = [event["event_type"] for event in events]
+            self.assertEqual(event_types.count("release"), 1)
+            self.assertEqual(event_types.count("string_contact"), 1)
+            self.assertEqual(event_types.count("pedal_sustain_down"), 1)
+            self.assertEqual(event_types.count("pedal_sustain_up"), 1)
 
 
 if __name__ == "__main__":
