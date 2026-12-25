@@ -213,6 +213,95 @@ public:
         return bank;
     }
 
+    bool serialize(std::vector<char>& output,
+                   std::string* error = nullptr) const {
+        auto fail = [error](const char* message) {
+            if (error != nullptr) *error = message;
+            return false;
+        };
+        output.clear();
+        auto writeBytes = [&output](const void* bytes, std::size_t count) {
+            if (count > kMaximumBytes - std::min(kMaximumBytes, output.size()))
+                return false;
+            const auto* first = static_cast<const char*>(bytes);
+            output.insert(output.end(), first, first + count);
+            return true;
+        };
+        auto writeU32 = [&writeBytes](std::uint32_t value) {
+            const std::uint8_t bytes[4] = {
+                static_cast<std::uint8_t>(value & 0xffu),
+                static_cast<std::uint8_t>((value >> 8) & 0xffu),
+                static_cast<std::uint8_t>((value >> 16) & 0xffu),
+                static_cast<std::uint8_t>((value >> 24) & 0xffu)
+            };
+            return writeBytes(bytes, sizeof(bytes));
+        };
+        auto writeF32 = [&writeU32](float value) {
+            if (!std::isfinite(value))
+                return false;
+            std::uint32_t bits = 0;
+            std::memcpy(&bits, &value, sizeof(bits));
+            return writeU32(bits);
+        };
+
+        try {
+            static constexpr char magic[8] = {'P','P','K','T','B','K','1','\0'};
+            if (!writeBytes(magic, sizeof(magic)) ||
+                !writeU32(1) ||
+                !writeU32(static_cast<std::uint32_t>(samples.size())) ||
+                !writeU32(static_cast<std::uint32_t>(zones.size())))
+                return fail("Kontakt playback bank exceeds the 1 GiB serialization limit.");
+
+            for (const auto& zone : zones) {
+                const std::uint32_t fields[] = {
+                    zone.zoneId, zone.sampleIndex, zone.groupIndex,
+                    zone.roundRobinClass, zone.roundRobinPosition,
+                    zone.lowKey, zone.highKey, zone.rootKey,
+                    zone.lowVelocity, zone.highVelocity,
+                    zone.fadeLowKey, zone.fadeHighKey,
+                    zone.fadeLowVelocity, zone.fadeHighVelocity,
+                    zone.sampleStart, zone.sampleEnd, zone.sampleModRange,
+                    zone.zoneSampleRate
+                };
+                for (const auto value : fields)
+                    if (!writeU32(value))
+                        return fail("Kontakt playback bank exceeds the 1 GiB serialization limit.");
+                if (!writeF32(zone.tuneCents) ||
+                    !writeF32(zone.volumeDb) ||
+                    !writeF32(zone.panPercent) ||
+                    !writeU32(zone.loopCount) || zone.loopCount > 8)
+                    return fail("Kontakt playback metadata cannot be serialized.");
+                for (std::uint32_t i = 0; i < zone.loopCount; ++i) {
+                    const auto& loop = zone.loops[i];
+                    if (!writeU32(loop.mode) || !writeU32(loop.start) ||
+                        !writeU32(loop.length) || !writeU32(loop.crossfadeUs) ||
+                        !writeU32(loop.count) || !writeF32(loop.tuningCents))
+                        return fail("Kontakt loop metadata cannot be serialized.");
+                }
+            }
+
+            for (const auto& sample : samples) {
+                if (sample.frames == 0 ||
+                    sample.frames > std::numeric_limits<std::uint32_t>::max() ||
+                    sample.channels < 1 || sample.channels > 2 ||
+                    sample.interleaved.size() !=
+                        static_cast<std::size_t>(sample.frames * sample.channels))
+                    return fail("Kontakt PCM sample dimensions cannot be serialized.");
+                if (!writeU32(sample.sampleRate) || !writeU32(sample.channels) ||
+                    !writeU32(static_cast<std::uint32_t>(sample.frames)))
+                    return fail("Kontakt playback bank exceeds the 1 GiB serialization limit.");
+                for (const float value : sample.interleaved)
+                    if (!writeF32(value))
+                        return fail("Kontakt PCM contains non-finite samples.");
+            }
+        } catch (...) {
+            output.clear();
+            return fail("Insufficient memory to serialize the Kontakt playback bank.");
+        }
+        if (error != nullptr) error->clear();
+        return true;
+    }
+
     // Per-instrument sequence counters. The bank is immutable apart from these
     // atomics and can be shared safely by all voices in one plug-in instance.
     std::uint32_t nextRoundRobin(std::uint32_t rrClass,
