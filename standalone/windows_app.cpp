@@ -1316,7 +1316,7 @@ private:
         OPENFILENAMEW dialog {};
         dialog.lStructSize = sizeof(dialog);
         dialog.hwndOwner = owner;
-        dialog.lpstrFilter = L"Sample mapping CSV (*.csv)\0*.csv\0All files (*.*)\0*.*\0\0";
+        dialog.lpstrFilter = L"CSV mapping or Kontakt zone map (*.csv;*.nka)\0*.csv;*.nka\0All files (*.*)\0*.*\0\0";
         dialog.lpstrFile = fileName;
         dialog.nMaxFile = static_cast<DWORD>(std::size(fileName));
         dialog.lpstrTitle = L"Optional: select a CSV mapping or Kontakt KSP zone map (.nka)";
@@ -1516,7 +1516,7 @@ private:
             if (launchError != ERROR_SUCCESS) {
                 swprintf_s(message,
                     L"Could not start the offline measurement engine (Windows error %lu).\n"
-                    L"Install Python 3 and run: python -m pip install numpy soundfile",
+                    L"Install Python 3 and run: python -m pip install -r requirements-measurement.txt",
                     launchError);
             } else {
                 swprintf_s(message,

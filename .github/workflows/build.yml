@@ -265,7 +265,7 @@ jobs:
         run: |
           $projectVersionMatch = [regex]::Match(
             (Get-Content 'CMakeLists.txt' -Raw),
-            'project\(\s*PurePiano\s+VERSION\s+([0-9]+\.[0-9]+\.[0-9]+)')
+            'project\(\s*PURE_PIANO\s+VERSION\s+([0-9]+\.[0-9]+\.[0-9]+)')
           $vstVersionMatch = [regex]::Match(
             (Get-Content 'vst3/pure_piano.cpp' -Raw),
             'Instrument\|Synth",\s*"([0-9]+\.[0-9]+\.[0-9]+)"\s*,\s*kVstVersionString')
@@ -523,7 +523,7 @@ jobs:
 
           $projectVersionMatch = [regex]::Match(
             (Get-Content 'CMakeLists.txt' -Raw),
-            'project\(\s*PurePiano\s+VERSION\s+([0-9]+\.[0-9]+\.[0-9]+)')
+            'project\(\s*PURE_PIANO\s+VERSION\s+([0-9]+\.[0-9]+\.[0-9]+)')
           $vstVersionMatch = [regex]::Match(
             (Get-Content 'vst3/pure_piano.cpp' -Raw),
             'Instrument\|Synth",\s*"([0-9]+\.[0-9]+\.[0-9]+)"\s*,\s*kVstVersionString')
@@ -632,7 +632,7 @@ jobs:
           $releaseTag = (Get-Content 'RELEASE.md' -TotalCount 1).Trim() -replace '^[#\s]+', ''
           $projectVersionMatch = [regex]::Match(
             (Get-Content 'CMakeLists.txt' -Raw),
-            'project\(\s*PurePiano\s+VERSION\s+([0-9]+\.[0-9]+\.[0-9]+)')
+            'project\(\s*PURE_PIANO\s+VERSION\s+([0-9]+\.[0-9]+\.[0-9]+)')
           $vstVersionMatch = [regex]::Match(
             (Get-Content 'vst3/pure_piano.cpp' -Raw),
             'Instrument\|Synth",\s*"([0-9]+\.[0-9]+\.[0-9]+)"\s*,\s*kVstVersionString')

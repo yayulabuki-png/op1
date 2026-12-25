@@ -13,7 +13,7 @@ piano. The **Measurement** menu analyzes authorized WAV/AIFF/AIF recordings
 outside the real-time audio callback. The measurement worker and its Python
 requirements are bundled under `PURE PIANO.vst3/Contents/Resources`.
 
-To enable measurement, install Python 3.8+ and the two dependencies from that
+To enable measurement, install Python 3.8+ and all measurement dependencies from that
 folder:
 
 ```powershell

@@ -53,11 +53,14 @@ def parse_kontakt_nka(path: Path) -> tuple[list[dict[str, Any]], list[dict[str, 
                 raise ValueError(
                     f"Kontakt map row {row_number}: expected {ZONE_FIELDS} ZONE fields, got {len(row)}."
                 )
+            sample_extension = row[4].strip().lower()
+            if sample_extension and not sample_extension.startswith("."):
+                sample_extension = "." + sample_extension
             zone = {
                 "zone_index": _integer(row[1], "zone index"),
                 "zone_id": _integer(row[2], "zone id"),
                 "sample_path": row[3].strip(),
-                "sample_extension": row[4].strip().lower(),
+                "sample_extension": sample_extension,
                 "low_key": _integer(row[5], "low key"),
                 "high_key": _integer(row[6], "high key"),
                 "root_key": _integer(row[7], "root key"),

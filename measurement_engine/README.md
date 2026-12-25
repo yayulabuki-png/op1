@@ -26,7 +26,7 @@ Start from library-manifest-template.json. Each note entry identifies MIDI key, 
 Run the manifest measurement:
 
 ```powershell
-python -m pip install numpy soundfile
+python -m pip install -r requirements-measurement.txt
 python -m measurement_engine.library --input-dir .\MyPianoLibrary --manifest .\MyPianoLibrary\library.json --output .\Presets\MyPiano.fmpreset --name "My Piano"
 ```
 
@@ -58,7 +58,7 @@ exported, provided you are authorized to render the instrument.
 Install the measurement dependencies once:
 
 ```powershell
-python -m pip install numpy soundfile
+python -m pip install -r requirements-measurement.txt
 ```
 
 Then:

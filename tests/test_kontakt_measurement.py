@@ -98,7 +98,7 @@ class KontaktTakeAggregationTests(unittest.TestCase):
         ]
         merged = aggregate_note_takes(takes)
         self.assertEqual(merged["pitch_cents"], 0.0)
-        self.assertEqual(merged["envelope"], [1.0, 0.5])
+        self.assertEqual(merged["envelope"].tolist(), [1.0, 0.5])
         self.assertEqual(merged["kontakt_zone_take_count"], 3)
         self.assertAlmostEqual(merged["partials"][0]["amplitude"][0], 0.3)
         self.assertAlmostEqual(merged["partials"][0]["ratio"][0], 1.01)
