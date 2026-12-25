@@ -96,3 +96,27 @@ parameters and hashes, not the original PCM recordings.
 VCSL is explicitly published under CC0; this project records the source
 provenance here even though CC0 does not require attribution. See
 [docs/VCSL_KAWAI_GRAND_PRESET3.md](docs/VCSL_KAWAI_GRAND_PRESET3.md).
+
+## University of Iowa Steinway & Sons Model B measurement source
+
+Preset 2 is measured offline from recordings made available by the University
+of Iowa Electronic Music Studios:
+
+- Catalog: https://theremin.music.uiowa.edu/MISpiano.html
+- Instrument: Steinway & Sons Model B
+- Performer: Evan Mazunik
+- Recording dates: November 5 and 27, 2001
+- Recording chain as listed by the catalog: Neumann KM 84 stereo pair,
+  Mackie 1402-VLZ mixer, Panasonic SV-3800 DAT
+- Source format: 16-bit, 44.1 kHz, stereo AIFF
+
+The University of Iowa catalog describes these recordings as freely available
+and asks users to consider a donation to the Electronic Music Studios or to
+contact the studio about creative uses. This project uses the recordings only
+as offline measurement inputs. The generated `.fmpreset` and JSON report
+contain acoustic model parameters and source hashes, not the original PCM
+recordings. No separate license grant is asserted here; consult the University
+of Iowa catalog and the institution for rights questions.
+
+See [docs/IOWA_STEINWAY_MODEL_B_PRESET.md](docs/IOWA_STEINWAY_MODEL_B_PRESET.md)
+for the measurement procedure and velocity-layer mapping.

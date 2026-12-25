@@ -1,0 +1,80 @@
+name: Iowa Steinway Model B Preset 2 measurement
+
+on:
+  push:
+    branches:
+      - feature/iowa-steinway-model-b-preset2
+    paths:
+      - 'tools/measure_iowa_steinway_b.py'
+      - '.github/workflows/iowa-steinway-model-b-preset2.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  measure:
+    name: Measure original Iowa Steinway B recordings
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    steps:
+      - name: Check out measurement engine
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: 'pip'
+          cache-dependency-path: requirements-measurement.txt
+
+      - name: Install measurement dependencies
+        run: python -m pip install --upgrade pip && python -m pip install -r requirements-measurement.txt
+
+      - name: Download and measure original 16-bit stereo AIFF recordings
+        run: |
+          python tools/measure_iowa_steinway_b.py \
+            --work-dir build/iowa-steinway-model-b-source \
+            --output "build/Preset 2 - Iowa Steinway Model B.fmpreset"
+
+      - name: Validate preset and publish measurement summary
+        run: |
+          python - <<'PY'
+          import json
+          import pathlib
+          import struct
+
+          preset = pathlib.Path("build/Preset 2 - Iowa Steinway Model B.fmpreset")
+          report = json.loads(preset.with_suffix(preset.suffix + ".json").read_text(encoding="utf-8"))
+          payload = preset.read_bytes()
+          assert payload[:8] == b"FMVSTP3\0", "unexpected preset signature"
+          header = struct.unpack_from("<9I", payload, 8)
+          assert header[0] == 3 and header[1] == 88 and header[8] > 200, header
+          assert report["source_audio_profiles"] > 200
+          assert report["key_coverage_count"] >= 80
+          assert report["contains_pcm_audio"] is False
+          print("| Metric | Result |")
+          print("|---|---:|")
+          print(f'| Source AIFF files | {sum(report["source_library"]["dynamic_source_counts"].values())} |')
+          print(f'| Measured note/velocity profiles | {report["source_audio_profiles"]} |')
+          print(f'| Keyboard key coverage | {report["key_coverage_count"]}/88 ({report["key_coverage_percent"]}%) |')
+          print(f'| Format version | {report["format_version"]} |')
+          print(f'| Preset size | {preset.stat().st_size:,} bytes |')
+          print(f'| SHA-256 | `{report["sha256"]}` |')
+          print("\nSource profile quality summary:")
+          q = report["measurement_quality"]
+          print(f'- Median partial detection ratio: {q["median_partial_detection_ratio"]:.3f}')
+          print(f'- Median decay-fit ratio: {q["median_decay_fit_ratio"]:.3f}')
+          print(f'- Clipped profiles: {q["clipped_profile_count"]}')
+          print(f'- Stereo cancellation warnings: {q["stereo_cancellation_profile_count"]}')
+          PY
+
+      - name: Upload Preset 2 and full measurement report
+        uses: actions/upload-artifact@v4
+        with:
+          name: preset-2-iowa-steinway-model-b
+          path: |
+            build/Preset 2 - Iowa Steinway Model B.fmpreset
+            build/Preset 2 - Iowa Steinway Model B.fmpreset.json
+          if-no-files-found: error
+          retention-days: 90
