@@ -1274,6 +1274,23 @@ private:
                        directory / L"02-Salamander-Grand.fmpreset";
     }
 
+    static std::filesystem::path salamanderPresetLoadPath() {
+        const auto userPreset = salamanderPresetPath();
+        if (!userPreset.empty() && std::filesystem::is_regular_file(userPreset))
+            return userPreset;
+        std::vector<wchar_t> executable(32768, L'\\0');
+        const DWORD length = GetModuleFileNameW(
+            nullptr, executable.data(), static_cast<DWORD>(executable.size()));
+        if (length != 0 && length < executable.size()) {
+            const auto packaged = std::filesystem::path(
+                std::wstring(executable.data(), length)).parent_path() /
+                L"Presets" / L"02-Salamander-Grand.fmpreset";
+            if (std::filesystem::is_regular_file(packaged))
+                return packaged;
+        }
+        return userPreset;
+    }
+
     void createApplicationMenu() {
         if (hwnd == nullptr)
             return;
@@ -1614,7 +1631,7 @@ private:
                         L"Fmvst Piano", MB_OK | MB_ICONINFORMATION);
             return;
         }
-        const auto input = salamanderPresetPath();
+        const auto input = salamanderPresetLoadPath();
         if (input.empty() || !std::filesystem::is_regular_file(input)) {
             MessageBoxW(hwnd,
                 L"Preset 2 has not been measured yet. Use Measurement > Measure Salamander Grand SFZ package first.",
