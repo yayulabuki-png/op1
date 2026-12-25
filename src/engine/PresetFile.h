@@ -4,6 +4,7 @@
 
 #include "MetaPianoData.h"
 #include "ParametricAcoustics.h"
+#include "KontaktPlayback.h"
 
 #include <algorithm>
 #include <array>
@@ -325,7 +326,31 @@ public:
     }
 
     static bool load(const std::filesystem::path& path, std::string* error) {
-        return current().loadFile(path, error);
+        auto& store = current();
+        if (!store.loadFile(path, error))
+            return false;
+        auto bankPath = path;
+        bankPath.replace_extension(".kontaktbank");
+        std::error_code ec;
+        if (!std::filesystem::exists(bankPath, ec) || ec) {
+            store.clearKontaktPlaybackBank();
+            if (error != nullptr) error->clear();
+            return true;
+        }
+        return store.loadKontaktPlaybackBankFile(bankPath, error);
+    }
+
+    static bool loadKontaktPlaybackBankBytes(const void* bytes, size_t size,
+                                              std::string* error) {
+        return current().loadKontaktPlaybackBankMemory(bytes, size, error);
+    }
+
+    static std::shared_ptr<const KontaktPlaybackBank> kontaktPlaybackBank() noexcept {
+        return current().kontaktPlaybackBank();
+    }
+
+    static void clearKontaktPlaybackBank() noexcept {
+        current().clearKontaktPlaybackBank();
     }
 
     static bool loadBytes(const void* bytes, size_t size, std::string* error) {
@@ -347,6 +372,56 @@ public:
     }
 
 private:
+    bool loadKontaktPlaybackBankMemory(const void* bytes, size_t size,
+                                       std::string* error) {
+        auto parsed = KontaktPlaybackBank::load(bytes, size, error);
+        if (!parsed)
+            return false;
+        std::shared_ptr<const KontaktPlaybackBank> immutable = std::move(parsed);
+        std::atomic_store_explicit(
+            &kontaktPlaybackBank_, std::move(immutable), std::memory_order_release);
+        return true;
+    }
+
+    bool loadKontaktPlaybackBankFile(const std::filesystem::path& path,
+                                     std::string* error) {
+        std::error_code ec;
+        const auto fileSize = std::filesystem::file_size(path, ec);
+        if (ec || fileSize == 0 || fileSize > KontaktPlaybackBank::kMaximumBytes) {
+            setError(error, "The Kontakt playback bank is unavailable, empty, or exceeds 1 GiB.");
+            return false;
+        }
+        std::ifstream input(path, std::ios::binary);
+        if (!input) {
+            setError(error, "Could not open the Kontakt playback bank.");
+            return false;
+        }
+        std::vector<char> bytes;
+        try {
+            bytes.resize(static_cast<size_t>(fileSize));
+        } catch (...) {
+            setError(error, "Not enough memory to read the Kontakt playback bank.");
+            return false;
+        }
+        input.read(bytes.data(), static_cast<std::streamsize>(bytes.size()));
+        if (!input || static_cast<std::uint64_t>(input.gcount()) != fileSize) {
+            setError(error, "The Kontakt playback bank is truncated or changed while reading.");
+            return false;
+        }
+        return loadKontaktPlaybackBankMemory(bytes.data(), bytes.size(), error);
+    }
+
+    std::shared_ptr<const KontaktPlaybackBank> kontaktPlaybackBank() const noexcept {
+        return std::atomic_load_explicit(
+            &kontaktPlaybackBank_, std::memory_order_acquire);
+    }
+
+    void clearKontaktPlaybackBank() noexcept {
+        std::atomic_store_explicit(
+            &kontaktPlaybackBank_, std::shared_ptr<const KontaktPlaybackBank>{},
+            std::memory_order_release);
+    }
+
     bool readFileBytesInstance(const std::filesystem::path& path,
                                std::vector<char>& bytes,
                                std::string* error) {
@@ -900,6 +975,7 @@ private:
     std::atomic<int> activeSlot_ {-1};
     std::atomic<uint64_t> generation_ {0};
     std::mutex writerMutex_;
+    mutable std::shared_ptr<const KontaktPlaybackBank> kontaktPlaybackBank_;
 };
 
 } // namespace detail
