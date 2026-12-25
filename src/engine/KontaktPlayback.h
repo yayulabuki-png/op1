@@ -246,6 +246,7 @@ class KontaktPlaybackVoice {
 
 public:
     static constexpr std::size_t kMaximumLayers = 16;
+    static constexpr std::size_t kMaximumRoundRobinPositions = 128;
 
     bool start(std::shared_ptr<const KontaktPlaybackBank> bank,
                int midi, int velocity, double outputRate,
@@ -260,22 +261,59 @@ public:
         const float modulation = std::isfinite(sampleStartModulation)
             ? std::clamp(sampleStartModulation, 0.0f, 1.0f) : 0.0f;
 
+        struct RoundRobinSelection {
+            std::uint32_t classId = 0;
+            std::array<std::uint32_t, kMaximumRoundRobinPositions> positions {};
+            std::size_t count = 0;
+        };
+        std::array<RoundRobinSelection, kMaximumLayers> rrSelections {};
+        std::size_t rrSelectionCount = 0;
         std::array<std::uint32_t, KontaktPlaybackBank::kMaximumRoundRobinClasses>
-            positions {};
+            selectedPositions {};
         for (const auto& zone : bank_->zones) {
             if (midi < int(zone.lowKey) || midi > int(zone.highKey) ||
                 velocity < int(zone.lowVelocity) || velocity > int(zone.highVelocity) ||
                 zone.roundRobinClass == 0)
                 continue;
-            auto& count = positions[zone.roundRobinClass];
-            count = std::max(count, zone.roundRobinPosition);
+            const float weight = axisWeight(
+                midi, zone.lowKey, zone.highKey,
+                zone.fadeLowKey, zone.fadeHighKey) *
+                axisWeight(velocity, zone.lowVelocity, zone.highVelocity,
+                zone.fadeLowVelocity, zone.fadeHighVelocity);
+            if (weight <= 1.0e-6f)
+                continue;
+            std::size_t selectionIndex = 0;
+            while (selectionIndex < rrSelectionCount &&
+                   rrSelections[selectionIndex].classId != zone.roundRobinClass)
+                ++selectionIndex;
+            if (selectionIndex == rrSelectionCount) {
+                if (rrSelectionCount >= rrSelections.size())
+                    return false;
+                rrSelections[rrSelectionCount].classId = zone.roundRobinClass;
+                ++rrSelectionCount;
+            }
+            auto& selection = rrSelections[selectionIndex];
+            bool alreadyPresent = false;
+            for (std::size_t i = 0; i < selection.count; ++i)
+                alreadyPresent = alreadyPresent ||
+                    selection.positions[i] == zone.roundRobinPosition;
+            if (!alreadyPresent) {
+                if (selection.count >= selection.positions.size())
+                    return false;
+                selection.positions[selection.count++] = zone.roundRobinPosition;
+            }
         }
-        std::array<std::uint32_t, KontaktPlaybackBank::kMaximumRoundRobinClasses>
-            selectedPositions {};
-        for (std::size_t i = 1; i < positions.size(); ++i)
-            if (positions[i] != 0)
-                selectedPositions[i] = bank_->nextRoundRobin(
-                    static_cast<std::uint32_t>(i), positions[i]);
+        for (std::size_t i = 0; i < rrSelectionCount; ++i) {
+            auto& selection = rrSelections[i];
+            std::sort(selection.positions.begin(),
+                      selection.positions.begin() + selection.count);
+            if (selection.count != 0) {
+                const std::uint32_t selected = bank_->nextRoundRobin(
+                    selection.classId, static_cast<std::uint32_t>(selection.count));
+                selectedPositions[selection.classId] =
+                    selection.positions[selected - 1];
+            }
+        }
 
         std::array<const KontaktZoneData*, kMaximumLayers> selectedZones {};
         std::array<float, kMaximumLayers> selectedWeights {};
