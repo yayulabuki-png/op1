@@ -72,3 +72,15 @@ The PortAudio community also makes these non-binding requests:
 
 - Any person wishing to distribute modifications to the Software is requested to send the modifications to the original developer so that they can be incorporated into the canonical version.
 - It is also requested that these non-binding requests be included along with the license above.
+
+## Salamander Grand Piano v3 measured preset source
+
+Preset 2, **Salamander Grand Piano**, is derived from the measured parameters of the Salamander Grand Piano v3 library. The package distributed by the upstream SFZ Instruments project contains the SFZ definition and the FLAC note, release, string-resonance, and pedal recordings. The Fmvst measurement tool reads those recordings offline and emits parameter-only synthesis data; it does not package or play the upstream PCM recordings.
+
+- Original piano and samples: Alexander Holm, **Salamander Grand Piano v3**
+- SFZ mapping: kinwie, maintained at the SFZ Instruments repository
+- Source repository: https://github.com/sfzinstruments/SalamanderGrandPiano
+- Source description and attribution: https://github.com/sfzinstruments/SalamanderGrandPiano/blob/master/README.md
+- License: [Creative Commons Attribution 3.0 Unported (CC BY 3.0)](https://creativecommons.org/licenses/by/3.0/)
+
+Attribution: **Salamander Grand Piano v3 by Alexander Holm**, with SFZ mapping by **kinwie**, used under **CC BY 3.0**. The generated measurement preset is a derived parametric model; upstream sample PCM is not redistributed in that preset.
