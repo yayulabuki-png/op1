@@ -365,6 +365,10 @@ public:
                 break; // One active Kontakt sustain loop is selected per zone.
             }
         }
+        sampleRate_ = outputRate;
+        fadeGain_ = 1.0f;
+        fadeStep_ = 0.0f;
+        killing_ = false;
         layerCount_ = selectedCount;
         return true;
     }
@@ -372,6 +376,14 @@ public:
     void noteOff() noexcept {
         for (std::size_t i = 0; i < layerCount_; ++i)
             layers_[i].released = true;
+    }
+
+    void kill() noexcept {
+        if (!active() || killing_)
+            return;
+        killing_ = true;
+        fadeGain_ = 1.0f;
+        fadeStep_ = float(1.0 / std::max(1.0, 0.006 * sampleRate_));
     }
 
     bool active() const noexcept {
@@ -384,6 +396,10 @@ public:
         for (auto& layer : layers_) layer = {};
         layerCount_ = 0;
         bank_.reset();
+        sampleRate_ = 48000.0;
+        fadeGain_ = 1.0f;
+        fadeStep_ = 0.0f;
+        killing_ = false;
     }
 
     void render(float* left, float* right, int frames) noexcept {
@@ -403,8 +419,16 @@ public:
                 outRight += sampleRight * layer.weight * layer.gain * layer.panRight;
                 advanceLayer(layer);
             }
-            left[frame] += outLeft;
-            right[frame] += outRight;
+            left[frame] += outLeft * fadeGain_;
+            right[frame] += outRight * fadeGain_;
+            if (killing_) {
+                fadeGain_ = std::max(0.0f, fadeGain_ - fadeStep_);
+                if (fadeGain_ <= 0.0f) {
+                    for (std::size_t i = 0; i < layerCount_; ++i)
+                        layers_[i].active = false;
+                    break;
+                }
+            }
         }
         if (!active())
             bank_.reset();
@@ -469,19 +493,34 @@ private:
             !(loopUntilRelease && layer.released);
         if (loopEnabled && layer.loopEnd > layer.loopStart &&
             layer.crossfadeFrames > 1.0 &&
-            layer.direction > 0 &&
-            layer.position >= layer.loopEnd - layer.crossfadeFrames) {
-            const double progress = std::clamp(
-                (layer.position - (layer.loopEnd - layer.crossfadeFrames)) /
-                    layer.crossfadeFrames, 0.0, 1.0);
-            float nextLeft = 0.0f, nextRight = 0.0f;
-            const double nextPosition = layer.loopStart +
-                (layer.position - (layer.loopEnd - layer.crossfadeFrames));
-            readAt(layer, nextPosition, nextLeft, nextRight);
-            const float outGain = std::cos(float(progress) * 1.5707963267948966f);
-            const float inGain = std::sin(float(progress) * 1.5707963267948966f);
-            left = left * outGain + nextLeft * inGain;
-            right = right * outGain + nextRight * inGain;
+            layer.crossfadeFrames > 1.0) {
+            if (layer.direction > 0 &&
+                layer.position >= layer.loopEnd - layer.crossfadeFrames) {
+                const double progress = std::clamp(
+                    (layer.position - (layer.loopEnd - layer.crossfadeFrames)) /
+                        layer.crossfadeFrames, 0.0, 1.0);
+                float nextLeft = 0.0f, nextRight = 0.0f;
+                const double nextPosition = layer.loopStart +
+                    (layer.position - (layer.loopEnd - layer.crossfadeFrames));
+                readAt(layer, nextPosition, nextLeft, nextRight);
+                const float outGain = std::cos(float(progress) * 1.5707963267948966f);
+                const float inGain = std::sin(float(progress) * 1.5707963267948966f);
+                left = left * outGain + nextLeft * inGain;
+                right = right * outGain + nextRight * inGain;
+            } else if (layer.direction < 0 &&
+                       layer.position <= layer.loopStart + layer.crossfadeFrames) {
+                const double progress = std::clamp(
+                    (layer.loopStart + layer.crossfadeFrames - layer.position) /
+                        layer.crossfadeFrames, 0.0, 1.0);
+                float nextLeft = 0.0f, nextRight = 0.0f;
+                const double nextPosition = layer.loopEnd -
+                    (layer.loopStart + layer.crossfadeFrames - layer.position);
+                readAt(layer, nextPosition, nextLeft, nextRight);
+                const float outGain = std::cos(float(progress) * 1.5707963267948966f);
+                const float inGain = std::sin(float(progress) * 1.5707963267948966f);
+                left = left * outGain + nextLeft * inGain;
+                right = right * outGain + nextRight * inGain;
+            }
         }
         return true;
     }
@@ -497,8 +536,9 @@ private:
             return;
         }
         const bool pingPong = layer.loopMode == 2 || layer.loopMode == 4;
-        const double loopRate = layer.rate *
-            std::pow(2.0, double(layer.loopTuningCents) / 1200.0);
+        const double loopRate = layer.repeats > 0
+            ? layer.rate * std::pow(2.0, double(layer.loopTuningCents) / 1200.0)
+            : layer.rate;
         const double step = std::clamp(loopRate, 1.0 / 64.0, 64.0);
         const bool loopingForward = layer.direction > 0 &&
             layer.position + step >= layer.loopEnd;
@@ -539,6 +579,10 @@ private:
     std::shared_ptr<const KontaktPlaybackBank> bank_;
     std::array<Layer, kMaximumLayers> layers_ {};
     std::size_t layerCount_ = 0;
+    double sampleRate_ = 48000.0;
+    float fadeGain_ = 1.0f;
+    float fadeStep_ = 0.0f;
+    bool killing_ = false;
 };
 
 } // namespace fmvst
