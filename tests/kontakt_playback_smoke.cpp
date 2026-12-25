@@ -138,7 +138,7 @@ int main() {
     if (!roundTripBank || roundTripBank->zones.size() != 2 ||
         roundTripBank->samples.size() != 2 ||
         !near(roundTripBank->samples[1].interleaved[0], 0.20f)) {
-        std::fprintf(stderr, "Kontakt playback bank serialization round-trip failed: %s\\n",
+        std::fprintf(stderr, "Kontakt playback bank serialization round-trip failed: %s\n",
                      serializationError.c_str());
         return 17;
     }
