@@ -15,10 +15,13 @@ py -3 tools/inspect_kontakt_library.py "D:\Libraries\The Instrument" --json-out 
 ~~~
 
 You may also pass an individual .nicnt or .nki file. The scanner reads NICNT
-metadata and bounded NKI metadata only. The recursive folder inventory reads
-file names, extensions and file metadata; it does not read sample contents.
-No audio is copied, converted, uploaded, or modified. The JSON report is written
-only when --json-out is supplied.
+metadata and bounded NKI metadata. For up to 1,000 .ncw files by default, it
+also validates the 120-byte NCW header and block-offset table to report channels,
+bit depth, sample rate and frame count. It does not read any NCW sample block or
+audio payload. The recursive inventory otherwise reads file names, extensions
+and file metadata only. No audio is copied, converted, uploaded, or modified.
+Use --max-ncw-files N to change the header-inspection limit. The JSON report is
+written only when --json-out is supplied.
 
 ## What the scanner recognizes
 
@@ -97,7 +100,8 @@ https://github.com/maxton/nkxtract
 - Read-only NICNT ProductHints parser.
 - NKI K2_Container XML probe with bounded zlib/gzip decompression.
 - Conservative metadata probe for other NKI binary variants.
-- Recursive extension-only library inventory.
+- Recursive library inventory with bounded NCW header and block-table inspection
+  (no NCW sample payload reads).
 - JSON report suitable for support diagnostics.
 - Synthetic fixtures for NICNT metadata, XML NKI zones, opaque NKI metadata,
   and large-file guard behavior.
