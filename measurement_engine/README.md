@@ -153,19 +153,3 @@ The sidecar lists the measured inharmonicity, minimum/maximum partial ratio,
 and count of ratios outside the former 0.90x–1.10x range. These values make
 spectral stretching visible rather than silently compressing it into a nearly
 harmonic model.
-
-
-## Salamander Grand Piano v3 — Preset 2
-
-The dedicated measurement_engine/salamander.py importer recognizes the original Salamander Grand Piano v3 SFZ layout from [sfzinstruments/SalamanderGrandPiano](https://github.com/sfzinstruments/SalamanderGrandPiano). The upstream instrument is a Yamaha C5 recording by Alexander Holm, with 16 velocity zones, 30 minor-third source-note regions, chromatic release-noise samples, string-resonance releases and sustain-pedal noises. The source recordings are 48 kHz / 24-bit FLAC.
-
-Extract the upstream repository or archive so that its root contains the SFZ file, Data/, and Samples/, then run:
-
-```powershell
-py -3 -m pip install -r .\\requirements-measurement.txt
-py -3 measurement_engine\\salamander.py --input-dir .\\SalamanderGrandPiano --output .\\Presets\\02-Salamander-Grand.fmpreset --name "Salamander Grand - Preset 2"
-```
-
-The importer verifies all 88 key mappings and 16 velocity groups, measures each of the source note recordings once, expands the measured parameter profiles over the SFZ's declared key ranges, and measures release, string-resonance and pedal event recordings. The output is a v4 parameter-only preset with a JSON quality/provenance report. No FLAC/PCM data, wavetables, or sample playback is included in the output.
-
-Source attribution: Salamander Grand Piano v3 by Alexander Holm; SFZ mapping by kinwie; CC BY 3.0. See THIRD_PARTY_NOTICES.md.
