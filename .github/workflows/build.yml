@@ -2,7 +2,7 @@ name: build
 
 on:
   push:
-    branches: [main, master, 'improve/**', 'feature/**']
+    branches: [main, master, 'improve/**']
   pull_request:
     branches: [main, master]
   workflow_dispatch:
@@ -36,29 +36,6 @@ jobs:
 
       - name: Test measurement analysis and pure-synthesis contract
         run: python -m unittest discover -s tests -p 'test_*.py'
-
-      - name: Download and measure Salamander Grand Piano v3 for Preset 2
-        shell: pwsh
-        run: |
-          New-Item -ItemType Directory -Force -Path 'build/salamander-grand-piano' | Out-Null
-          New-Item -ItemType Directory -Force -Path 'build/generated-data' | Out-Null
-          git clone --depth 1 https://github.com/sfzinstruments/SalamanderGrandPiano.git build/salamander-grand-piano
-          if ($LASTEXITCODE -ne 0) {
-            throw 'Could not download the CC-BY-3.0 Salamander Grand Piano v3 source package.'
-          }
-          python measurement_engine/salamander.py --input-dir build/salamander-grand-piano --output build/generated-data/02-Salamander-Grand.fmpreset --name "Salamander Grand - Preset 2"
-          if ($LASTEXITCODE -ne 0) {
-            throw 'Salamander Grand measurement did not produce Preset 2.'
-          }
-
-      - name: Upload Salamander Grand Preset 2 and measurement report
-        uses: actions/upload-artifact@v4
-        with:
-          name: salamander-grand-preset-2
-          path: |
-            build/generated-data/02-Salamander-Grand.fmpreset
-            build/generated-data/02-Salamander-Grand.fmpreset.json
-          retention-days: 30
 
       - name: Download and measure Meta Piano source bank
         shell: pwsh
@@ -334,7 +311,6 @@ jobs:
           New-Item -ItemType Directory -Path $packageRoot | Out-Null
           New-Item -ItemType Directory -Force -Path (Join-Path $packageRoot 'measurement_engine') | Out-Null
           New-Item -ItemType Directory -Force -Path (Join-Path $packageRoot 'tools') | Out-Null
-          New-Item -ItemType Directory -Force -Path (Join-Path $packageRoot 'Presets') | Out-Null
           Copy-Item -LiteralPath $app.Path -Destination (Join-Path $packageRoot 'Fmvst Piano.exe')
           Copy-Item -LiteralPath 'standalone/README.md' -Destination $packageRoot
           Copy-Item -LiteralPath 'standalone/INSTALL.md' -Destination $packageRoot
@@ -343,9 +319,6 @@ jobs:
           Copy-Item -LiteralPath 'measurement_engine/__init__.py' -Destination (Join-Path $packageRoot 'measurement_engine')
           Copy-Item -LiteralPath 'measurement_engine/cli.py' -Destination (Join-Path $packageRoot 'measurement_engine')
           Copy-Item -LiteralPath 'measurement_engine/preset.py' -Destination (Join-Path $packageRoot 'measurement_engine')
-          Copy-Item -LiteralPath 'measurement_engine/acoustic_features.py' -Destination (Join-Path $packageRoot 'measurement_engine')
-          Copy-Item -LiteralPath 'measurement_engine/salamander.py' -Destination (Join-Path $packageRoot 'measurement_engine')
-          Copy-Item -LiteralPath 'build/generated-data/02-Salamander-Grand.fmpreset' -Destination (Join-Path $packageRoot 'Presets/02-Salamander-Grand.fmpreset')
           Copy-Item -LiteralPath 'measurement_engine/README.md' -Destination (Join-Path $packageRoot 'measurement_engine')
           Copy-Item -LiteralPath 'measurement_engine/sample-map-template.csv' -Destination (Join-Path $packageRoot 'measurement_engine')
           Copy-Item -LiteralPath 'tools/__init__.py' -Destination (Join-Path $packageRoot 'tools')
@@ -405,15 +378,12 @@ jobs:
           $resources = Join-Path $bundle.FullName 'Contents/Resources'
           $measurementEngine = Join-Path $resources 'measurement_engine'
           $resourceTools = Join-Path $resources 'tools'
-          $resourcePresets = Join-Path $resources 'Presets'
           New-Item -ItemType Directory -Force -Path $measurementEngine | Out-Null
           New-Item -ItemType Directory -Force -Path $resourceTools | Out-Null
-          New-Item -ItemType Directory -Force -Path $resourcePresets | Out-Null
           Copy-Item -Path 'measurement_engine/*' -Destination $measurementEngine -Recurse -Force
           Copy-Item -LiteralPath 'requirements-measurement.txt' -Destination $resources
           Copy-Item -LiteralPath 'tools/__init__.py' -Destination $resourceTools
           Copy-Item -LiteralPath 'tools/generate_meta_piano_data.py' -Destination $resourceTools
-          Copy-Item -LiteralPath 'build/generated-data/02-Salamander-Grand.fmpreset' -Destination (Join-Path $resourcePresets '02-Salamander-Grand.fmpreset')
 
           & tools/test_install_vst3.ps1 -BundlePath $bundle.FullName
 
@@ -513,8 +483,6 @@ jobs:
             "$vst3Root/Contents/x86_64-win/Fmvst Piano.vst3",
             "$vst3Root/Contents/Resources/measurement_engine/cli.py",
             "$vst3Root/Contents/Resources/measurement_engine/preset.py",
-            "$vst3Root/Contents/Resources/measurement_engine/salamander.py",
-            "$vst3Root/Contents/Resources/Presets/02-Salamander-Grand.fmpreset",
             "$vst3Root/Contents/Resources/measurement_engine/sample-map-template.csv",
             "$vst3Root/Contents/Resources/requirements-measurement.txt",
             "$vst3Root/Contents/Resources/tools/generate_meta_piano_data.py",
@@ -539,9 +507,6 @@ jobs:
             'release-assets/verify-standalone/requirements-measurement.txt',
             'release-assets/verify-standalone/measurement_engine/cli.py',
             'release-assets/verify-standalone/measurement_engine/preset.py',
-            'release-assets/verify-standalone/measurement_engine/acoustic_features.py',
-            'release-assets/verify-standalone/measurement_engine/salamander.py',
-            'release-assets/verify-standalone/Presets/02-Salamander-Grand.fmpreset',
             'release-assets/verify-standalone/measurement_engine/README.md',
             'release-assets/verify-standalone/measurement_engine/sample-map-template.csv',
             'release-assets/verify-standalone/tools/__init__.py',
