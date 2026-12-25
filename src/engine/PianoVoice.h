@@ -303,6 +303,7 @@ public:
         triggerMeasuredEvent(5, kAcousticHammerReturn, velocity);
         triggerMeasuredEvent(6, kAcousticStringContact, velocity);
         triggerMeasuredEvent(7, kAcousticMechanical, velocity);
+        triggerMeasuredEvent(9, kAcousticDamperLift, velocity);
     }
 
     void release() {
@@ -610,7 +611,7 @@ private:
         return false;
     }
 
-    std::array<ParametricTransientVoice, 9> eventVoices_ {};
+    std::array<ParametricTransientVoice, 10> eventVoices_ {};
     bool sostenutoLatched = false;
     PianoModel::Interp measured {};
     std::array<float, kOsc> re {}, im {}, cr {}, ci {};
