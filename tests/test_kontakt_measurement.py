@@ -46,10 +46,10 @@ class KontaktZoneMapTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "kontakt-map.nka"
             path.write_text(
-                "rows\\nPURE_PIANO_KONTAKT_MAP|1\\n"
-                "GROUP|4|3\\nGROUP|2|3\\n"
+                "rows\nPURE_PIANO_KONTAKT_MAP|1\n"
+                "GROUP|4|3\nGROUP|2|3\n"
                 + zone_row(zone_id=8, low_key=60, high_key=60, group_index=4)
-                + "\\n"
+                + "\n"
                 + zone_row(zone_id=9, low_key=61, high_key=61, group_index=2),
                 encoding="utf-8",
             )
@@ -87,7 +87,7 @@ class KontaktZoneMapTests(unittest.TestCase):
             bank = root / report["file"]
             data = bank.read_bytes()
 
-        self.assertEqual(data[:8], b"PPKTBK1\\0")
+        self.assertEqual(data[:8], b"PPKTBK1\0")
         import struct
         version, sample_count, zone_count = struct.unpack_from("<III", data, 8)
         self.assertEqual((version, sample_count, zone_count), (1, 1, 1))
