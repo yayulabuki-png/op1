@@ -1,0 +1,49 @@
+"""Tests for the Salamander Grand Piano v3 SFZ layout reader."""
+from __future__ import annotations
+
+import tempfile
+import unittest
+from pathlib import Path
+
+from measurement_engine.salamander import parse_sfz_layout
+
+
+class SalamanderLayoutTests(unittest.TestCase):
+    def test_reads_all_sixteen_velocity_layers_and_full_key_ranges(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            data = root / "Data"
+            (root / "Samples").mkdir()
+            data.mkdir()
+            (root / "Piano.sfz").write_text(
+                "<control>\ndefault_path=Samples/\n#define $EXT flac\n",
+                encoding="utf-8",
+            )
+            groups = []
+            for layer in range(1, 17):
+                low = 1 if layer == 1 else (layer - 1) * 8 + 1
+                high = 26 if layer == 1 else (127 if layer == 16 else layer * 8 + 10)
+                groups.append(
+                    f'<group> #include "Data/vel_{layer:02d}.txt" '
+                    f'lovel={low} hivel={high} #include "Data/region.txt"'
+                )
+                (data / f"vel_{layer:02d}.txt").write_text(
+                    f"#define $VEL v{layer}\n", encoding="utf-8"
+                )
+            (data / "notes.txt").write_text("\n".join(groups), encoding="utf-8")
+            (data / "region.txt").write_text(
+                "<region> lokey=21 hikey=108 pitch_keycenter=60 "
+                "sample=C4$VEL.$EXT\n",
+                encoding="utf-8",
+            )
+            layout = parse_sfz_layout(root)
+            self.assertEqual(len(layout["velocity_layers"]), 16)
+            self.assertEqual(layout["velocity_layers"][0]["tag"], "v1")
+            self.assertEqual(layout["velocity_layers"][-1]["tag"], "v16")
+            self.assertEqual(len(layout["key_regions"]), 88)
+            self.assertEqual(layout["key_regions"][21]["center"], 60)
+            self.assertEqual(layout["key_regions"][108]["center"], 60)
+
+
+if __name__ == "__main__":
+    unittest.main()
