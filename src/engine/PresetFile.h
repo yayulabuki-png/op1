@@ -378,7 +378,12 @@ private:
         if (!parsed)
             return false;
         std::shared_ptr<const KontaktPlaybackBank> immutable = std::move(parsed);
-        replaceKontaktPlaybackBank(std::move(immutable));
+        try {
+            replaceKontaktPlaybackBank(std::move(immutable));
+        } catch (...) {
+            setError(error, "Not enough memory to retire the previous Kontakt playback bank.");
+            return false;
+        }
         return true;
     }
 
@@ -416,27 +421,31 @@ private:
     }
 
     void clearKontaktPlaybackBank() noexcept {
-        replaceKontaktPlaybackBank({});
+        try {
+            replaceKontaktPlaybackBank({});
+        } catch (...) {
+            // Keep the previous bank pinned rather than destroying sample
+            // vectors from a voice's final audio callback.
+        }
     }
 
     void replaceKontaktPlaybackBank(
-        std::shared_ptr<const KontaktPlaybackBank> replacement) noexcept {
+        std::shared_ptr<const KontaktPlaybackBank> replacement) {
         std::lock_guard<std::mutex> guard(kontaktBankMutex_);
         auto previous = std::atomic_load_explicit(
             &kontaktPlaybackBank_, std::memory_order_acquire);
-        if (previous) {
-            // A voice can finish on the audio thread after the active bank is
-            // replaced. Keep retired banks pinned until no voice references
-            // them, then reclaim them on this non-audio loading/control path.
-            auto it = retiredKontaktPlaybackBanks_.begin();
-            while (it != retiredKontaktPlaybackBanks_.end()) {
-                if (it->use_count() == 1)
-                    it = retiredKontaktPlaybackBanks_.erase(it);
-                else
-                    ++it;
-            }
-            retiredKontaktPlaybackBanks_.push_back(std::move(previous));
+        // A voice can finish on the audio thread after the active bank is
+        // replaced. Keep retired banks pinned until no voice references
+        // them, then reclaim them on this non-audio loading/control path.
+        auto it = retiredKontaktPlaybackBanks_.begin();
+        while (it != retiredKontaktPlaybackBanks_.end()) {
+            if (it->use_count() == 1)
+                it = retiredKontaktPlaybackBanks_.erase(it);
+            else
+                ++it;
         }
+        if (previous)
+            retiredKontaktPlaybackBanks_.push_back(std::move(previous));
         std::atomic_store_explicit(
             &kontaktPlaybackBank_, std::move(replacement),
             std::memory_order_release);
