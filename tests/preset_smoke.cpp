@@ -296,6 +296,10 @@ bool hasLegacyRatios() {
 int main() {
     using fmvst::PianoModel;
     using fmvst::detail::RuntimePresetStore;
+    using fmvst::AcousticEventModel;
+    using fmvst::AcousticMicrophoneProfile;
+    using fmvst::MicrophoneTransferModel;
+    using fmvst::kAcousticHammer;
 
     const auto temp = std::filesystem::temp_directory_path();
     const auto pathA = temp / "fmvst-measured-preset-instance-a.fmpreset";
