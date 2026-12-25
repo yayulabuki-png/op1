@@ -231,7 +231,8 @@ def inspect_nki(path: Path, max_bytes: int = MAX_METADATA_BYTES) -> dict[str, An
             sample_ref_hits.append(value)
 
     metadata_terms = (
-        "kontakt", "grand piano", "piano/keys", "sample-based", "tone",
+        "kontakt", "grand piano", "piano/keys", "sample-based",
+        "sample instrument", "tone",
         "color", "anatomy", "dynamic", "hammer", "damper", "pedal",
         "native instruments",
     )
