@@ -633,7 +633,10 @@ def measure_kontakt_zone_map(
         "zone_count": len(zones),
         "active_loop_record_count": len(loops),
         "expanded_zone_key_velocity_take_count": len(expanded),
-        "round_robin_group_count": len(round_robin_groups),
+        "round_robin_group_count": len({
+            zone["round_robin_class"] for zone in zones
+            if zone.get("round_robin_class", 0) > 0
+        }),
         "playback_bank": playback_bank_report,
         "unique_key_velocity_profile_count": len({
             (midi, velocity) for _, midi, velocity in expanded
