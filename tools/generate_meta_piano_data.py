@@ -17,6 +17,7 @@ import hashlib
 import io
 import json
 import math
+import os
 import re
 import statistics
 import sys
@@ -329,7 +330,7 @@ def analyze_wav(name: str, payload: bytes | Path, strict_format: bool = True):
     source audio is never resampled or embedded in the resulting preset.
     """
     midi, layer = parse_filename(name)
-    source = str(payload) if isinstance(payload, Path) else io.BytesIO(payload)
+    source = os.fspath(payload) if isinstance(payload, (str, os.PathLike)) else io.BytesIO(payload)
     info = sf.info(source)
     if strict_format and (
         info.samplerate != 48000 or info.subtype != "PCM_24" or info.channels != 2
@@ -349,7 +350,7 @@ def analyze_wav(name: str, payload: bytes | Path, strict_format: bool = True):
         )
     # Read at float64 precision. A float32 read silently discards useful mantissa
     # bits from 32-bit floating-point and double-precision source recordings.
-    audio_source = str(payload) if isinstance(payload, Path) else io.BytesIO(payload)
+    audio_source = os.fspath(payload) if isinstance(payload, (str, os.PathLike)) else io.BytesIO(payload)
     audio, sr = sf.read(audio_source, dtype="float64", always_2d=True)
     audio = np.asarray(audio, dtype=np.float64)
     left = audio[:, 0]

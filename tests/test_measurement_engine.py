@@ -39,6 +39,30 @@ class MeasurementAnalysisTests(unittest.TestCase):
         self.assertGreater(measured["partial_detected_count"], 0)
 
 
+    def test_lossless_flac_sample_path_is_supported(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            sample_rate = 96000
+            time = np.arange(sample_rate * 2, dtype=np.float64) / sample_rate
+            envelope = np.exp(-time * 1.0)
+            audio = envelope * (
+                0.55 * np.sin(2.0 * np.pi * 261.625565 * time)
+                + 0.18 * np.sin(2.0 * np.pi * 523.25113 * time)
+            )
+            source = root / "C4_vel80.flac"
+            sf.write(source, audio, sample_rate, format="FLAC", subtype="PCM_24")
+
+            self.assertIn(".flac", SUPPORTED)
+            profiles = discover_profiles(root, None)
+            self.assertEqual(len(profiles), 1)
+            self.assertEqual((profiles[0][1], profiles[0][2]), (60, 80))
+            measured = analysis.analyze_wav(
+                "INSPiano_Vel03_C4_01.wav", source, strict_format=False
+            )
+            self.assertEqual(measured["sample_rate"], sample_rate)
+            self.assertGreater(measured["partial_detected_count"], 0)
+
+
 class MeasurementMappingTests(unittest.TestCase):
     def test_meta_style_filename_mapping(self):
         self.assertEqual(infer_mapping(Path("INSPiano_Vel03_C4_01.wav")), (60, 80))

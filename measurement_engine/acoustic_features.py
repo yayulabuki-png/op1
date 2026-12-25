@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import io
 import math
+import os
 from pathlib import Path
 from typing import Any
 
@@ -33,10 +34,10 @@ EVENT_TYPES = frozenset({
 
 
 def _read(payload: bytes | Path) -> tuple[np.ndarray, int]:
-    if isinstance(payload, Path):
+    if isinstance(payload, (str, os.PathLike)):
         if not payload.is_file() or payload.stat().st_size <= 0:
             raise ValueError("empty event recording")
-        source = str(payload)
+        source = os.fspath(payload)
     else:
         if not payload:
             raise ValueError("empty event recording")

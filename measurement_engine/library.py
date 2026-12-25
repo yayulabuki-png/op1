@@ -453,9 +453,12 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--workers", type=int, default=0,
                         help="measurement worker processes (0=automatic, 1=serial)")
     args = parser.parse_args(argv)
+    if args.workers < 0:
+        parser.error("--workers must be zero (automatic) or a positive integer")
 
     report = measure_library_manifest(
-        args.input_dir, args.manifest, args.output, args.name, args.body_modes
+        args.input_dir, args.manifest, args.output, args.name,
+        args.body_modes, workers=args.workers,
     )
     print(
         f"Measured {report['key_coverage_count']} keys, "

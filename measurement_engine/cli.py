@@ -50,7 +50,7 @@ def automatic_worker_count(paths: Iterable[Path], requested: int = 0) -> int:
     if requested < 0:
         raise ValueError("worker count must be zero (automatic) or a positive integer")
     if requested > 0:
-        return max(1, min(32, requested))
+        return max(1, min(32, requested, len(source_paths)))
     source_paths = list(paths)
     if not source_paths:
         return 1
@@ -106,6 +106,7 @@ def _measure_profile_task(task: tuple) -> dict[str, Any]:
     path, midi, velocity, relative_name = task[:4]
     include_hash = bool(task[4]) if len(task) > 4 else True
     try:
+        path = Path(path)
         layer = nearest_legacy_layer(velocity)
         measured = analysis.analyze_wav(
             canonical_filename(midi, layer), path, strict_format=False
