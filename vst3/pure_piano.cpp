@@ -1,4 +1,4 @@
-// Windows VST 3 instrument wrapper for the Fmvst piano engine.
+// Windows VST 3 instrument wrapper for the PURE PIANO engine.
 #include "public.sdk/source/vst/vstsinglecomponenteffect.h"
 #include "public.sdk/source/main/pluginfactory.h"
 #include "pluginterfaces/base/funknownimpl.h"
@@ -63,12 +63,12 @@ struct ParameterCursor {
     bool hasPoint = false;
 };
 
-class FmvstPiano final : public SingleComponentEffect, public IMidiMapping {
+class PurePiano final : public SingleComponentEffect, public IMidiMapping {
 public:
-    FmvstPiano() = default;
+    PurePiano() = default;
 
     static FUnknown* createInstance(void*) {
-        return static_cast<IAudioProcessor*>(new FmvstPiano());
+        return static_cast<IAudioProcessor*>(new PurePiano());
     }
 
     IPlugView* PLUGIN_API createView(FIDString name) SMTG_OVERRIDE;
@@ -437,7 +437,7 @@ public:
         return postUiNoteEvent(0, note, 0);
     }
 
-    OBJ_METHODS(FmvstPiano, SingleComponentEffect)
+    OBJ_METHODS(PurePiano, SingleComponentEffect)
     tresult PLUGIN_API queryInterface(const TUID _iid, void** obj) SMTG_OVERRIDE {
         DEF_INTERFACE(IMidiMapping)
         return SingleComponentEffect::queryInterface(_iid, obj);
@@ -839,16 +839,16 @@ private:
 };
 
 // Native Win32 editor view for the VST3 build.
-// This file is included from op1_piano.cpp inside its private implementation
+// This file is included from pure_piano.cpp inside its private implementation
 // namespace so the editor can talk to the matching processor instance.
-class FmvstPianoView final : public FObject, public IPlugView {
+class PurePianoView final : public FObject, public IPlugView {
 public:
-    FmvstPianoView(FmvstPiano* processor)
+    PurePianoView(PurePiano* processor)
         : processor_(processor) {
         rect_ = {0, 0, kEditorWidth, kEditorHeight};
     }
 
-    ~FmvstPianoView() override {
+    ~PurePianoView() override {
         releaseKeyboardNotes();
         if (measurementProcess_ != nullptr) {
             if (WaitForSingleObject(measurementProcess_, 0) == WAIT_TIMEOUT)
@@ -864,7 +864,7 @@ public:
             DeleteObject(titleFont_);
     }
 
-    OBJ_METHODS(FmvstPianoView, FObject)
+    OBJ_METHODS(PurePianoView, FObject)
     REFCOUNT_METHODS(FObject)
 
     tresult PLUGIN_API queryInterface(const TUID iid, void** obj) SMTG_OVERRIDE {
@@ -991,7 +991,7 @@ private:
     };
 
     static const wchar_t* windowClassName() {
-        return L"FmvstPianoVst3EditorWindow";
+        return L"PurePianoVst3EditorWindow";
     }
 
     static bool registerWindowClass() {
@@ -1001,7 +1001,7 @@ private:
             WNDCLASSEXW wc {};
             wc.cbSize = sizeof(wc);
             wc.style = CS_HREDRAW | CS_VREDRAW;
-            wc.lpfnWndProc = &FmvstPianoView::windowProc;
+            wc.lpfnWndProc = &PurePianoView::windowProc;
             wc.hInstance = GetModuleHandleW(nullptr);
             wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
             wc.lpszClassName = windowClassName();
@@ -1013,11 +1013,11 @@ private:
 
     static LRESULT CALLBACK windowProc(HWND window, UINT message,
                                        WPARAM wParam, LPARAM lParam) {
-        FmvstPianoView* self = reinterpret_cast<FmvstPianoView*>(
+        PurePianoView* self = reinterpret_cast<PurePianoView*>(
             GetWindowLongPtrW(window, GWLP_USERDATA));
         if (message == WM_NCCREATE) {
             const auto* create = reinterpret_cast<const CREATESTRUCTW*>(lParam);
-            self = static_cast<FmvstPianoView*>(create->lpCreateParams);
+            self = static_cast<PurePianoView*>(create->lpCreateParams);
             if (self != nullptr) {
                 self->hwnd_ = window;
                 SetWindowLongPtrW(window, GWLP_USERDATA,
@@ -1261,7 +1261,7 @@ private:
         dialog.lpstrFilter = L"Sample mapping CSV (*.csv)\0*.csv\0All files (*.*)\0*.*\0\0";
         dialog.lpstrFile = fileName;
         dialog.nMaxFile = static_cast<DWORD>(std::size(fileName));
-        dialog.lpstrTitle = L"Optional: map exported files to MIDI keys and velocity layers";
+        dialog.lpstrTitle = L"Optional: select a CSV mapping or Kontakt KSP zone map (.nka)";
         dialog.Flags = OFN_EXPLORER | OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST |
                        OFN_NOCHANGEDIR | OFN_HIDEREADONLY;
         if (!GetOpenFileNameW(&dialog))
@@ -1275,7 +1275,7 @@ private:
         OPENFILENAMEW dialog {};
         dialog.lStructSize = sizeof(dialog);
         dialog.hwndOwner = owner;
-        dialog.lpstrFilter = L"Fmvst measured tone preset (*.fmpreset)\0*.fmpreset\0\0";
+        dialog.lpstrFilter = L"PURE PIANO measured tone preset (*.fmpreset)\0*.fmpreset\0\0";
         dialog.lpstrFile = fileName;
         dialog.nMaxFile = static_cast<DWORD>(std::size(fileName));
         dialog.lpstrTitle = L"Load a measured tone preset";
@@ -1292,7 +1292,7 @@ private:
         OPENFILENAMEW dialog {};
         dialog.lStructSize = sizeof(dialog);
         dialog.hwndOwner = owner;
-        dialog.lpstrFilter = L"Fmvst measured tone preset (*.fmpreset)\0*.fmpreset\0\0";
+        dialog.lpstrFilter = L"PURE PIANO measured tone preset (*.fmpreset)\0*.fmpreset\0\0";
         dialog.lpstrFile = fileName;
         dialog.nMaxFile = static_cast<DWORD>(std::size(fileName));
         dialog.lpstrDefExt = L"fmpreset";
@@ -1313,7 +1313,7 @@ private:
         if (!processor_->loadMeasuredPresetFromFile(path, &error)) {
             setStatus(L"Preset load failed; the previous tone remains active.");
             const std::wstring detail(error.begin(), error.end());
-            MessageBoxW(hwnd_, detail.c_str(), L"Fmvst Piano",
+            MessageBoxW(hwnd_, detail.c_str(), L"PURE PIANO",
                         MB_OK | MB_ICONERROR);
             return;
         }
@@ -1350,7 +1350,7 @@ private:
         if (!GetModuleHandleExW(
                 GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
                 GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
-                reinterpret_cast<LPCWSTR>(&FmvstPianoView::windowProc), &module))
+                reinterpret_cast<LPCWSTR>(&PurePianoView::windowProc), &module))
             return {};
         std::vector<wchar_t> buffer(32768, L'\0');
         const DWORD length = GetModuleFileNameW(
@@ -1358,7 +1358,7 @@ private:
         if (length == 0 || length >= buffer.size())
             return {};
         const std::filesystem::path binary(buffer.data());
-        // The VST3 module is Contents/x86_64-win/Fmvst Piano.vst3.
+        // The VST3 module is Contents/x86_64-win/PURE PIANO.vst3.
         return binary.parent_path().parent_path() / L"Resources";
     }
 
@@ -1381,7 +1381,7 @@ private:
         if (resources.empty() || !std::filesystem::exists(script)) {
             MessageBoxW(hwnd_,
                 L"The measurement worker is missing from the VST3 bundle. Reinstall the complete VST3 package.",
-                L"Fmvst Measurement Engine", MB_OK | MB_ICONERROR);
+                L"PURE PIANO Measurement", MB_OK | MB_ICONERROR);
             return;
         }
         std::wstring python = findExecutable(L"python.exe");
@@ -1391,7 +1391,7 @@ private:
         if (python.empty()) {
             MessageBoxW(hwnd_,
                 L"Python 3 was not found. Install Python 3.8+ and the measurement requirements shipped with the VST3 package.",
-                L"Fmvst Measurement Engine", MB_OK | MB_ICONWARNING);
+                L"PURE PIANO Measurement", MB_OK | MB_ICONWARNING);
             return;
         }
 
@@ -1418,8 +1418,12 @@ private:
         command += L" --input-dir " + quoteArgument(inputFolder.wstring());
         command += L" --output " + quoteArgument(output.wstring());
         command += L" --name " + quoteArgument(output.stem().wstring());
-        if (hasMapping)
-            command += L" --mapping " + quoteArgument(mapping.wstring());
+        if (hasMapping) {
+            const auto extension = mapping.extension();
+            command += ((extension == L".nka" || extension == L".NKA")
+                ? L" --kontakt-map " : L" --mapping ");
+            command += quoteArgument(mapping.wstring());
+        }
         std::vector<wchar_t> mutableCommand(command.begin(), command.end());
         mutableCommand.push_back(L'\0');
 
@@ -1451,14 +1455,14 @@ private:
             setStatus(L"Measurement failed. Review measurement-engine-vst3.log.");
             MessageBoxW(hwnd_,
                 L"Audio measurement failed. Check measurement-engine-vst3.log next to the chosen preset.",
-                L"Fmvst Measurement Engine", MB_OK | MB_ICONWARNING);
+                L"PURE PIANO Measurement", MB_OK | MB_ICONWARNING);
             return;
         }
         std::string error;
         if (!processor_->loadMeasuredPresetFromFile(measurementOutputPath_, &error)) {
             setStatus(L"Preset was generated but could not be activated.");
             const std::wstring detail(error.begin(), error.end());
-            MessageBoxW(hwnd_, detail.c_str(), L"Fmvst Measurement Engine",
+            MessageBoxW(hwnd_, detail.c_str(), L"PURE PIANO Measurement",
                         MB_OK | MB_ICONERROR);
             return;
         }
@@ -1627,7 +1631,7 @@ private:
                 HGDIOBJ oldFont = titleFont_ != nullptr
                     ? SelectObject(dc, titleFont_) : nullptr;
                 RECT title {330, 66, 798, 100};
-                DrawTextW(dc, L"FMVST PIANO", -1, &title,
+                DrawTextW(dc, L"PURE PIANO", -1, &title,
                           DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
                 if (oldFont != nullptr)
                     SelectObject(dc, oldFont);
@@ -1724,7 +1728,7 @@ private:
         return DefWindowProcW(hwnd_, message, wParam, lParam);
     }
 
-    FmvstPiano* processor_ = nullptr;
+    PurePiano* processor_ = nullptr;
     IPlugFrame* frame_ = nullptr;
     HWND hwnd_ = nullptr;
     HWND presetsButton_ = nullptr;
@@ -1747,10 +1751,10 @@ private:
 };
 
 // The combined VST3 controller and processor share this embedded editor view.
-IPlugView* PLUGIN_API FmvstPiano::createView(FIDString name) {
+IPlugView* PLUGIN_API PurePiano::createView(FIDString name) {
     if (name == nullptr || std::strcmp(name, ViewType::kEditor) != 0)
         return nullptr;
-    return new FmvstPianoView(this);
+    return new PurePianoView(this);
 }
 
 
@@ -1761,16 +1765,16 @@ IPlugView* PLUGIN_API FmvstPiano::createView(FIDString name) {
 using namespace Steinberg;
 using namespace Steinberg::Vst;
 
-BEGIN_FACTORY_DEF("Fmvst Project", "https://github.com/yayulabuki-png/op1", "")
+BEGIN_FACTORY_DEF("PURE PIANO", "https://github.com/yayulabuki-png/op1", "")
 
 DEF_CLASS2(INLINE_UID(0x4B10A1F2, 0x7D21476A, 0xA4C5214B, 0x8E6F3D90),
            PClassInfo::kManyInstances,
            kVstAudioEffectClass,
-           "Fmvst Piano",
+           "PURE PIANO",
            0,
            "Instrument|Synth",
            "1.0.0",
            kVstVersionString,
-           FmvstPiano::createInstance)
+           PurePiano::createInstance)
 
 END_FACTORY

@@ -41,8 +41,8 @@ namespace {
 
 using namespace fmvst;
 
-constexpr wchar_t kWindowClass[] = L"FmvstPianoStandaloneWindow";
-constexpr wchar_t kWindowTitle[] = L"Fmvst Piano";
+constexpr wchar_t kWindowClass[] = L"PurePianoStandaloneWindow";
+constexpr wchar_t kWindowTitle[] = L"PURE PIANO";
 
 
 constexpr int kDefaultAudioRate = 48000;
@@ -1295,7 +1295,7 @@ private:
         if (FAILED(oleResult)) {
             MessageBoxW(owner,
                 L"The folder picker could not initialize the Windows shell dialog.",
-                L"Fmvst Measurement Engine", MB_OK | MB_ICONERROR);
+                L"PURE PIANO Measurement", MB_OK | MB_ICONERROR);
             return false;
         }
         PIDLIST_ABSOLUTE item = SHBrowseForFolderW(&browse);
@@ -1319,7 +1319,7 @@ private:
         dialog.lpstrFilter = L"Sample mapping CSV (*.csv)\0*.csv\0All files (*.*)\0*.*\0\0";
         dialog.lpstrFile = fileName;
         dialog.nMaxFile = static_cast<DWORD>(std::size(fileName));
-        dialog.lpstrTitle = L"Optional: map exported sample filenames to MIDI keys and velocity layers";
+        dialog.lpstrTitle = L"Optional: select a CSV mapping or Kontakt KSP zone map (.nka)";
         dialog.Flags = OFN_EXPLORER | OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST |
                        OFN_NOCHANGEDIR | OFN_HIDEREADONLY;
         if (!GetOpenFileNameW(&dialog))
@@ -1333,7 +1333,7 @@ private:
         OPENFILENAMEW dialog {};
         dialog.lStructSize = sizeof(dialog);
         dialog.hwndOwner = owner;
-        dialog.lpstrFilter = L"Fmvst measured tone preset (*.fmpreset)\0*.fmpreset\0\0";
+        dialog.lpstrFilter = L"PURE PIANO measured tone preset (*.fmpreset)\0*.fmpreset\0\0";
         dialog.lpstrFile = fileName;
         dialog.nMaxFile = static_cast<DWORD>(std::size(fileName));
         dialog.lpstrDefExt = L"fmpreset";
@@ -1411,9 +1411,11 @@ private:
         const std::filesystem::path mappingCopy = mapping;
         const std::filesystem::path outputCopy = output;
         const bool useMapping = hasMapping;
+        const bool useKontaktMap = useMapping &&
+            (mapping.extension() == L".nka" || mapping.extension() == L".NKA");
 
         measurementWorker = std::thread([this, folderCopy, mappingCopy,
-                                         outputCopy, useMapping] {
+                                         outputCopy, useMapping, useKontaktMap] {
             DWORD exitCode = 1;
             DWORD launchError = ERROR_SUCCESS;
             const std::filesystem::path executablePath = [] {
@@ -1461,7 +1463,8 @@ private:
                 command += L" --output " + quoteProcessArgument(outputCopy.wstring());
                 command += L" --name " + quoteProcessArgument(outputCopy.stem().wstring());
                 if (useMapping)
-                    command += L" --mapping " + quoteProcessArgument(mappingCopy.wstring());
+                    command += (useKontaktMap ? L" --kontakt-map " : L" --mapping ") +
+                               quoteProcessArgument(mappingCopy.wstring());
 
                 std::vector<wchar_t> mutableCommand(command.begin(), command.end());
                 mutableCommand.push_back(L'\0');
@@ -2168,7 +2171,7 @@ private:
             settingsFilePath = folder + L"\\settings.ini";
         }
         if (settingsFilePath.empty())
-            settingsFilePath = L".\\FmvstPiano.ini";
+            settingsFilePath = L".\\PUREPIANO.ini";
 
         wchar_t savedDevice[256] {};
         GetPrivateProfileStringW(L"Audio", L"OutputDevice",

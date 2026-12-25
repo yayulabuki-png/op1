@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.25)
-project(FmvstPiano VERSION 1.0.0 LANGUAGES CXX)
+project(PURE_PIANO VERSION 1.0.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -122,23 +122,24 @@ target_include_directories(piano_demo PRIVATE
 )
 
 if(WIN32 AND FMVST_BUILD_STANDALONE)
-  add_executable(fmvst_standalone WIN32 standalone/windows_app.cpp)
-  target_include_directories(fmvst_standalone PRIVATE
+  add_executable(pure_piano_standalone WIN32 standalone/windows_app.cpp)
+  target_include_directories(pure_piano_standalone PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}"
     "${FMVST_GENERATED_DATA_DIR}"
   )
-  target_compile_features(fmvst_standalone PRIVATE cxx_std_17)
-  target_compile_definitions(fmvst_standalone PRIVATE
+  set_target_properties(pure_piano_standalone PROPERTIES OUTPUT_NAME "PURE PIANO")
+  target_compile_features(pure_piano_standalone PRIVATE cxx_std_17)
+  target_compile_definitions(pure_piano_standalone PRIVATE
     UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN
   )
-  target_link_libraries(fmvst_standalone PRIVATE
+  target_link_libraries(pure_piano_standalone PRIVATE
     winmm comctl32 comdlg32 shell32 ole32 user32 gdi32 avrt
     ${FMVST_STANDALONE_SIMD_TARGET}
     portaudio
   )
   if(MSVC)
-    target_compile_options(fmvst_standalone PRIVATE /O2)
-    set_property(TARGET fmvst_standalone PROPERTY
+    target_compile_options(pure_piano_standalone PRIVATE /O2)
+    set_property(TARGET pure_piano_standalone PROPERTY
       MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>"
     )
   endif()
@@ -175,21 +176,21 @@ if(FMVST_BUILD_VST3)
   )
   FetchContent_MakeAvailable(vst3sdk)
 
-  smtg_add_vst3plugin(op1_piano
-    PACKAGE_NAME "Fmvst Piano"
+  smtg_add_vst3plugin(pure_piano
+    PACKAGE_NAME "PURE PIANO"
     SOURCES_LIST
       "${vst3sdk_SOURCE_DIR}/public.sdk/source/vst/vstsinglecomponenteffect.cpp"
-      "${CMAKE_CURRENT_SOURCE_DIR}/vst3/op1_piano.cpp"
+      "${CMAKE_CURRENT_SOURCE_DIR}/vst3/pure_piano.cpp"
   )
-  target_include_directories(op1_piano PRIVATE
+  target_include_directories(pure_piano PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}"
     "${FMVST_GENERATED_DATA_DIR}"
   )
-  target_compile_features(op1_piano PRIVATE cxx_std_17)
-  target_compile_definitions(op1_piano PRIVATE UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN)
-  target_link_libraries(op1_piano PRIVATE sdk fmvst_simd comctl32 comdlg32 shell32 ole32 user32 gdi32)
+  target_compile_features(pure_piano PRIVATE cxx_std_17)
+  target_compile_definitions(pure_piano PRIVATE UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN)
+  target_link_libraries(pure_piano PRIVATE sdk fmvst_simd comctl32 comdlg32 shell32 ole32 user32 gdi32)
   if(MSVC)
-    target_compile_options(op1_piano PRIVATE /O2)
+    target_compile_options(pure_piano PRIVATE /O2)
   endif()
 endif()
 
