@@ -333,7 +333,7 @@ public:
         bankPath.replace_extension(".kontaktbank");
         std::error_code ec;
         if (!std::filesystem::exists(bankPath, ec) || ec) {
-            store.clearKontaktPlaybackBank();
+            store.clearKontaktPlaybackBankInstance();
             if (error != nullptr) error->clear();
             return true;
         }
@@ -346,11 +346,11 @@ public:
     }
 
     static std::shared_ptr<const KontaktPlaybackBank> kontaktPlaybackBank() noexcept {
-        return current().kontaktPlaybackBank();
+        return current().kontaktPlaybackBankInstance();
     }
 
     static void clearKontaktPlaybackBank() noexcept {
-        current().clearKontaktPlaybackBank();
+        current().clearKontaktPlaybackBankInstance();
     }
 
     static bool loadBytes(const void* bytes, size_t size, std::string* error) {
@@ -415,12 +415,12 @@ private:
         return loadKontaktPlaybackBankMemory(bytes.data(), bytes.size(), error);
     }
 
-    std::shared_ptr<const KontaktPlaybackBank> kontaktPlaybackBank() const noexcept {
+    std::shared_ptr<const KontaktPlaybackBank> kontaktPlaybackBankInstance() const noexcept {
         return std::atomic_load_explicit(
             &kontaktPlaybackBank_, std::memory_order_acquire);
     }
 
-    void clearKontaktPlaybackBank() noexcept {
+    void clearKontaktPlaybackBankInstance() noexcept {
         try {
             replaceKontaktPlaybackBank({});
         } catch (...) {
