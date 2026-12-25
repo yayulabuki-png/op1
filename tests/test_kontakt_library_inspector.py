@@ -175,10 +175,12 @@ class LibraryInventoryTests(unittest.TestCase):
             (root / "Samples" / "C4.ncw").write_bytes(b"placeholder")
             report = inspect_library(nki)
 
-        self.assertTrue(Path(report["source_root"]).samefile(root))
-        self.assertEqual(report["summary"]["nicnt_count"], 1)
-        self.assertEqual(report["summary"]["nki_count"], 1)
-        self.assertEqual(report["inventory"]["kontakt_and_audio_files"][".ncw"], 1)
+            self.assertTrue(Path(report["source_root"]).samefile(root))
+            self.assertEqual(report["summary"]["nicnt_count"], 1)
+            self.assertEqual(report["summary"]["nki_count"], 1)
+            self.assertEqual(
+                report["inventory"]["kontakt_and_audio_files"][".ncw"], 1
+            )
 
 
 if __name__ == "__main__":
