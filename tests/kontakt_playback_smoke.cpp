@@ -4,6 +4,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <cstring>
 #include <memory>
 #include <vector>
 
@@ -126,6 +127,22 @@ int main() {
         return 3;
     }
 
+    // The VST3 component state uses the same companion-bank format. Ensure
+    // parsing and serialization round-trip all zone and PCM fields.
+    std::vector<char> serializedBank;
+    std::string serializationError;
+    if (!rrBank->serialize(serializedBank, &serializationError))
+        return 16;
+    auto roundTripBank = KontaktPlaybackBank::load(
+        serializedBank.data(), serializedBank.size(), &serializationError);
+    if (!roundTripBank || roundTripBank->zones.size() != 2 ||
+        roundTripBank->samples.size() != 2 ||
+        !near(roundTripBank->samples[1].interleaved[0], 0.20f)) {
+        std::fprintf(stderr, "Kontakt playback bank serialization round-trip failed: %s\\n",
+                     serializationError.c_str());
+        return 17;
+    }
+
     // Two overlapping key-fade zones use equal-power weights at the midpoint.
     KontaktZoneData fadeA {};
     fadeA.zoneId = 10;
@@ -148,7 +165,7 @@ int main() {
     if (!fadeBank || !fadeVoice.start(fadeBank, 60, 90, 8000.0) )
         return 4;
     fadeVoice.render(fadeL, fadeR, 1);
-    if (!near(fadeL[0], 0.15f)) {
+    if (!near(fadeL[0], 0.15f * 0.70710678f)) {
         std::fprintf(stderr, "Key crossfade power curve mismatch: %.6f\n", fadeL[0]);
         return 5;
     }
