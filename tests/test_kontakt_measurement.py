@@ -1,0 +1,108 @@
+"""Regression tests for the PURE PIANO Kontakt zone-map importer."""
+from __future__ import annotations
+
+import tempfile
+import unittest
+from pathlib import Path
+
+from measurement_engine.kontakt import (
+    expand_kontakt_zones, parse_kontakt_nka, _resolve_sample,
+)
+from measurement_engine.library import aggregate_note_takes
+
+
+def zone_row(zone_id=7, sample="Samples/C4.wav", low_key=59, high_key=60,
+             root_key=60, low_vel=1, high_vel=127):
+    return "|".join(map(str, [
+        "ZONE", 0, zone_id, sample, ".wav", low_key, high_key, root_key,
+        low_vel, high_vel, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 44100,
+    ]))
+
+
+class KontaktZoneMapTests(unittest.TestCase):
+    def test_parses_zone_and_loop_metadata_from_nka(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "kontakt-map.nka"
+            path.write_text(
+                "zone_rows\nPURE_PIANO_KONTAKT_MAP|1\n"
+                + zone_row()
+                + "\nLOOP|7|0|1|120|4000|64|0|0\n",
+                encoding="utf-8",
+            )
+            zones, loops = parse_kontakt_nka(path)
+        self.assertEqual(len(zones), 1)
+        self.assertEqual(zones[0]["root_key"], 60)
+        self.assertEqual(zones[0]["low_velocity"], 1)
+        self.assertEqual(len(zones[0]["loops"]), 1)
+        self.assertEqual(loops[0]["length"], 4000)
+
+    def test_zone_key_range_expands_and_uses_velocity_midpoint(self):
+        zones = [{
+            "zone_id": 11, "low_key": 58, "high_key": 61,
+            "low_velocity": 32, "high_velocity": 95,
+        }]
+        expanded = expand_kontakt_zones(zones)
+        self.assertEqual(
+            [(midi, velocity) for _, midi, velocity in expanded],
+            [(58, 63), (59, 63), (60, 63), (61, 63)],
+        )
+
+    def test_overlapping_zones_are_kept_as_separate_takes(self):
+        zones = [
+            {"zone_id": 1, "low_key": 60, "high_key": 60,
+             "low_velocity": 1, "high_velocity": 127},
+            {"zone_id": 2, "low_key": 60, "high_key": 60,
+             "low_velocity": 1, "high_velocity": 127},
+        ]
+        expanded = expand_kontakt_zones(zones)
+        self.assertEqual(len(expanded), 2)
+        self.assertEqual({zone["zone_id"] for zone, _, _ in expanded}, {1, 2})
+
+    def test_ncW_map_can_resolve_to_unique_exported_wav_with_same_stem(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            audio = root / "C4.wav"
+            audio.write_bytes(b"authorized-export")
+            zone = {
+                "zone_id": 4, "sample_path": "Library/C4.ncw",
+                "sample_extension": ".ncw",
+            }
+            self.assertEqual(_resolve_sample(root, zone), audio.resolve())
+
+    def test_rejects_non_pure_piano_nka(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "other.nka"
+            path.write_text("some_array\n1\n2\n", encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "not a PURE PIANO"):
+                parse_kontakt_nka(path)
+
+
+class KontaktTakeAggregationTests(unittest.TestCase):
+    def test_round_robin_takes_are_median_aggregated(self):
+        takes = [
+            {
+                "pitch_cents": -4.0, "envelope": [1.0, 0.5],
+                "partials": [{"phase": 0.0, "secondary_phase": 0.0,
+                              "amplitude": [0.2, 0.4], "ratio": [1.0, 1.0]}],
+            },
+            {
+                "pitch_cents": 2.0, "envelope": [1.4, 0.7],
+                "partials": [{"phase": 0.2, "secondary_phase": 0.2,
+                              "amplitude": [0.4, 0.6], "ratio": [1.02, 1.02]}],
+            },
+            {
+                "pitch_cents": 0.0, "envelope": [0.8, 0.3],
+                "partials": [{"phase": 0.1, "secondary_phase": 0.1,
+                              "amplitude": [0.3, 0.5], "ratio": [1.01, 1.01]}],
+            },
+        ]
+        merged = aggregate_note_takes(takes)
+        self.assertEqual(merged["pitch_cents"], 0.0)
+        self.assertEqual(merged["envelope"], [1.0, 0.5])
+        self.assertEqual(merged["kontakt_zone_take_count"], 3)
+        self.assertAlmostEqual(merged["partials"][0]["amplitude"][0], 0.3)
+        self.assertAlmostEqual(merged["partials"][0]["ratio"][0], 1.01)
+
+
+if __name__ == "__main__":
+    unittest.main()

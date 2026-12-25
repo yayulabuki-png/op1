@@ -4,9 +4,12 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+import copy
 from pathlib import Path
 from statistics import median
 from typing import Any
+
+import numpy as np
 
 from tools import generate_meta_piano_data as analysis
 
@@ -138,6 +141,76 @@ def _median_curve(records: list[dict[str, Any]], field: str) -> list[float]:
             for i in range(width)]
 
 
+
+
+def _circular_median_angle(values: list[float]) -> float:
+    vector = np.mean(np.exp(1j * np.asarray(values, dtype=np.float64)))
+    return float(np.angle(vector))
+
+
+def aggregate_note_takes(takes: list[dict[str, Any]]) -> dict[str, Any]:
+    """Collapse same-key/velocity zone or round-robin takes into a median profile."""
+    if not takes:
+        raise ValueError("cannot aggregate an empty set of note takes")
+    if len(takes) == 1:
+        return copy.deepcopy(takes[0])
+
+    result = copy.deepcopy(takes[0])
+    scalar_fields = (
+        "pitch_cents", "inharmonicity", "attack", "decay_t20", "sample_rms",
+        "sustain_gain", "stereo_corr", "stereo_width_db", "partial_detection_ratio",
+        "partial_detected_count", "analysis_duration_seconds", "clipping_fraction",
+    )
+    for field in scalar_fields:
+        values = [float(item[field]) for item in takes
+                  if isinstance(item.get(field), (int, float, np.number))]
+        if values:
+            result[field] = float(np.median(values))
+
+    array_fields = (
+        "envelope", "noise", "noise_stereo", "body_freqs", "body_residual",
+        "body_residual_left", "body_residual_right",
+    )
+    for field in array_fields:
+        arrays = [np.asarray(item[field], dtype=np.float64) for item in takes
+                  if item.get(field) is not None]
+        if arrays and all(array.shape == arrays[0].shape for array in arrays):
+            result[field] = np.median(np.stack(arrays, axis=0), axis=0)
+
+    partial_sets = [item.get("partials", []) for item in takes]
+    if partial_sets and all(len(items) == len(partial_sets[0]) for items in partial_sets):
+        merged_partials = []
+        for index in range(len(partial_sets[0])):
+            items = [set_[index] for set_ in partial_sets if set_[index] is not None]
+            if not items:
+                merged_partials.append(None)
+                continue
+            partial = copy.deepcopy(items[0])
+            for field, value in list(partial.items()):
+                values = [item.get(field) for item in items if item.get(field) is not None]
+                if not values:
+                    continue
+                if field in ("phase", "secondary_phase") and all(
+                    isinstance(x, (int, float, np.number)) for x in values
+                ):
+                    partial[field] = _circular_median_angle([float(x) for x in values])
+                elif isinstance(value, list) and all(isinstance(x, list) for x in values):
+                    arrays = [np.asarray(x, dtype=np.float64) for x in values]
+                    if all(array.shape == arrays[0].shape for array in arrays):
+                        partial[field] = np.median(np.stack(arrays, axis=0), axis=0).tolist()
+                elif isinstance(value, (int, float, np.number)) and all(
+                    isinstance(x, (int, float, np.number)) for x in values
+                ):
+                    partial[field] = float(np.median(np.asarray(values, dtype=np.float64)))
+            merged_partials.append(partial)
+        result["partials"] = merged_partials
+
+    result["file"] = f"median-of-{len(takes)}-Kontakt-zone-takes"
+    result["kontakt_zone_take_count"] = len(takes)
+    return result
+
+
+
 def measure_library_manifest(
     input_dir: Path,
     manifest_path: Path,
@@ -154,9 +227,8 @@ def measure_library_manifest(
     if not reference_notes:
         raise ValueError("reference microphone has no note recordings")
 
-    measured_notes = []
+    note_profile_groups: dict[tuple[int, int], list[dict[str, Any]]] = {}
     note_feature_records = []
-    used_note_profiles = set()
     for record in note_records:
         midi, velocity = record["midi"], record["velocity"]
         layer = nearest_legacy_layer(velocity)
@@ -171,10 +243,7 @@ def measure_library_manifest(
             "file": record["file"],
         })
         if record["microphone_id"] == reference:
-            key = (midi, velocity)
-            if key not in used_note_profiles:
-                measured_notes.append(measured)
-                used_note_profiles.add(key)
+            note_profile_groups.setdefault((midi, velocity), []).append(measured)
         partials = [p for p in measured.get("partials", []) if p is not None]
         note_feature_records.append({
             "midi": midi,
@@ -190,6 +259,11 @@ def measure_library_manifest(
             "envelope": [float(v) for v in measured.get("envelope", [])],
             "contains_pcm_audio": False,
         })
+
+    measured_notes = [
+        aggregate_note_takes(note_profile_groups[key])
+        for key in sorted(note_profile_groups)
+    ]
 
     event_records = [r for r in recordings
                      if r["kind"] == "event" and r["microphone_id"] == reference]
@@ -309,13 +383,14 @@ def measure_library_manifest(
     )
     source_hashes = {r["file"]: r["sha256"] for r in recordings}
     sidecar = {
-        "format": "Fmvst parameter-only acoustic library extension",
+        "format": "PURE PIANO parameter-only acoustic library extension",
         "schema_version": 1,
         "reference_microphone": reference,
         "microphones": microphone_profiles,
         "microphone_pair_measurements": microphone_pairs,
         "event_models": event_models,
         "note_take_variations": note_feature_records,
+        "note_profile_take_counts": {f"{key[0]}:{key[1]}": len(value) for key, value in note_profile_groups.items()},
         "source_sha256": source_hashes,
         "contains_pcm_audio": False,
         "runtime_audio_sample_playback": False,

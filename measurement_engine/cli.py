@@ -2,7 +2,7 @@
 
 Input names can use the Meta Piano convention (INSPiano_Vel01_C3_01.wav) or
 a user CSV with file,midi and either velocity (1-127) or legacy layer (1-4).
-The analyzer accepts WAV/AIFF audio that Kontakt has exported/decompressed.
+For Kontakt, it also accepts a KSP-exported PURE PIANO .nka zone map. Only authorized WAV/AIFF audio is analyzed.
 """
 from __future__ import annotations
 
@@ -212,9 +212,10 @@ def measure_folder(input_dir: Path, output: Path, preset_name: str,
     return report
 
 def main(argv=None) -> int:
-    parser = argparse.ArgumentParser(description="Measure WAV/AIFF audio into a Fmvst tone preset")
+    parser = argparse.ArgumentParser(description="Measure authorized WAV/AIFF audio into a PURE PIANO tone preset")
     parser.add_argument("--input-dir", type=Path, required=True)
     parser.add_argument("--mapping", type=Path)
+    parser.add_argument("--kontakt-map", type=Path, help="KSP-exported PURE PIANO Kontakt zone map (.nka)")
     parser.add_argument(
         "--manifest", type=Path,
         help="JSON library manifest for note, event, and microphone captures",
@@ -225,8 +226,16 @@ def main(argv=None) -> int:
     args = parser.parse_args(argv)
     try:
         body_modes = args.body_modes
-        report = measure_folder(args.input_dir, args.output, args.name,
-                                args.mapping, body_modes, args.manifest)
+        if args.kontakt_map is not None:
+            if args.mapping is not None or args.manifest is not None:
+                raise ValueError("use --kontakt-map by itself; do not combine it with --mapping or --manifest")
+            from measurement_engine.kontakt import measure_kontakt_zone_map
+            report = measure_kontakt_zone_map(
+                args.input_dir, args.kontakt_map, args.output, args.name, body_modes
+            )
+        else:
+            report = measure_folder(args.input_dir, args.output, args.name,
+                                    args.mapping, body_modes, args.manifest)
         print(json.dumps(report, ensure_ascii=False, indent=2))
         return 0
     except Exception as exc:
