@@ -46,15 +46,16 @@ constexpr wchar_t kWindowTitle[] = L"PURE PIANO";
 
 
 constexpr int kDefaultAudioRate = 48000;
-constexpr int kDefaultAudioFrames = 512;
+constexpr int kDefaultWinMmFrames = 256;
+constexpr int kDefaultAsioFrames = 128;
 constexpr int kDefaultWasapiRate = 96000;
-constexpr int kDefaultWasapiFrames = 256;
+constexpr int kDefaultWasapiFrames = 128;
 // A normal PortAudio callback (up to 2048 frames) is one render/worker
 // dispatch. Voices still run in fixed 32-frame DSP kernels internally.
 constexpr int kRenderDispatchFrames = 2048;
 constexpr int kMaximumAudioFrames = 8192;
 constexpr int kMaximumPortAudioFrames = 65536;
-constexpr int kAudioBufferCount = 3;
+constexpr int kAudioBufferCount = 2;
 constexpr int kAudioApiComboId = 2112;
 constexpr int kAudioDeviceComboId = 2103;
 constexpr int kSampleRateComboId = 2104;
@@ -1236,6 +1237,11 @@ private:
                 if (audioError.load() != MMSYSERR_NOERROR) {
                     setStatus(L"Audio output stopped. Refresh devices or choose another output.");
                 } else if (currentAudioDriver != AudioDriver::WinMM) {
+                    // The PortAudio CPU-load query is designed for the host/UI
+                    // thread. Refreshing it here keeps diagnostics out of the
+                    // realtime callback while exposing current render headroom.
+                    if (paStream != nullptr)
+                        updateAudioInfo();
                     const unsigned long underflows =
                         audioUnderflowCount.load(std::memory_order_relaxed);
                     if (underflows != reportedAudioUnderflows) {
@@ -2212,7 +2218,9 @@ private:
         } else if (savedFrames >= 32 && savedFrames <= kMaximumPortAudioFrames) {
             currentAudioFrames = savedFrames;
         } else {
-            currentAudioFrames = wasapiDriver ? kDefaultWasapiFrames : kDefaultAudioFrames;
+            currentAudioFrames = wasapiDriver ? kDefaultWasapiFrames
+                : (currentAudioDriver == AudioDriver::Asio
+                    ? kDefaultAsioFrames : kDefaultWinMmFrames);
         }
     }
 
@@ -2430,8 +2438,14 @@ private:
         if (sizes.empty())
             return;
         if (std::find(sizes.begin(), sizes.end(), currentAudioFrames) == sizes.end()) {
-            const auto recommended = std::find(sizes.begin(), sizes.end(), kDefaultAudioFrames);
-            currentAudioFrames = recommended != sizes.end() ? *recommended : sizes.front();
+            const int preferredFrames =
+                currentAudioDriver == AudioDriver::Asio ? kDefaultAsioFrames
+                : currentAudioDriver == AudioDriver::WinMM ? kDefaultWinMmFrames
+                : kDefaultWasapiFrames;
+            const auto recommended = std::find(
+                sizes.begin(), sizes.end(), preferredFrames);
+            currentAudioFrames = recommended != sizes.end()
+                ? *recommended : sizes.front();
         }
         for (LRESULT i = 0; i < static_cast<LRESULT>(sizes.size()); ++i) {
             const int frames = static_cast<int>(SendMessageW(
@@ -2447,42 +2461,48 @@ private:
     void updateAudioInfo() {
         if (audioInfoLabel == nullptr)
             return;
-        wchar_t info[160] {};
+        wchar_t info[224] {};
         const double blockMs = currentAudioRate > 0 && currentAudioFrames > 0
-                                   ? 1000.0 * currentAudioFrames / currentAudioRate : 0.0;
+            ? 1000.0 * currentAudioFrames / currentAudioRate : 0.0;
         if (currentAudioDriver == AudioDriver::WinMM) {
-            swprintf_s(info, L"%d samples | %.2f ms | 3 queued",
-                       currentAudioFrames, blockMs);
-        } else if (currentAudioDriver == AudioDriver::Asio && currentAudioFrames == 0) {
-            double outputLatencyMs = 0.0;
-            if (paStream != nullptr) {
-                const PaStreamInfo* streamInfo = Pa_GetStreamInfo(paStream);
-                if (streamInfo != nullptr)
-                    outputLatencyMs = streamInfo->outputLatency * 1000.0;
-            }
-            swprintf_s(info, L"Driver default | %.1f ms out", outputLatencyMs);
+            const double queuedMs = blockMs * kAudioBufferCount;
+            swprintf_s(info, L"%d fr | %.2f ms | %d queued (%.1f ms)",
+                       currentAudioFrames, blockMs, kAudioBufferCount, queuedMs);
         } else {
             double outputLatencyMs = 0.0;
+            double cpuLoadPercent = 0.0;
             if (paStream != nullptr) {
                 const PaStreamInfo* streamInfo = Pa_GetStreamInfo(paStream);
                 if (streamInfo != nullptr)
                     outputLatencyMs = streamInfo->outputLatency * 1000.0;
+                const double cpuLoad = Pa_GetStreamCpuLoad(paStream);
+                if (std::isfinite(cpuLoad) && cpuLoad > 0.0)
+                    cpuLoadPercent = cpuLoad * 100.0;
             }
+            const unsigned long underflows =
+                audioUnderflowCount.load(std::memory_order_relaxed);
+            if (currentAudioDriver == AudioDriver::Asio && currentAudioFrames == 0) {
+                swprintf_s(info, L"Driver default | %.1f ms | CPU %.0f%% | x%lu",
+                           outputLatencyMs, cpuLoadPercent, underflows);
+            } else {
 #if defined(PA_USE_WASAPI)
-            unsigned int hostInputFrames = 0, hostOutputFrames = 0;
-            if ((currentAudioDriver == AudioDriver::WasapiShared ||
-                 currentAudioDriver == AudioDriver::WasapiExclusive) &&
-                paStream != nullptr &&
-                PaWasapi_GetFramesPerHostBuffer(paStream, &hostInputFrames,
-                                                &hostOutputFrames) == paNoError &&
-                hostOutputFrames > 0) {
-                swprintf_s(info, L"%d app | %d host | %.1f ms",
-                           currentAudioFrames, hostOutputFrames, outputLatencyMs);
-            } else
+                unsigned int hostInputFrames = 0, hostOutputFrames = 0;
+                if ((currentAudioDriver == AudioDriver::WasapiShared ||
+                     currentAudioDriver == AudioDriver::WasapiExclusive) &&
+                    paStream != nullptr &&
+                    PaWasapi_GetFramesPerHostBuffer(paStream, &hostInputFrames,
+                                                    &hostOutputFrames) == paNoError &&
+                    hostOutputFrames > 0) {
+                    swprintf_s(info, L"%d/%d fr | %.1f ms | CPU %.0f%% | x%lu",
+                               currentAudioFrames, hostOutputFrames,
+                               outputLatencyMs, cpuLoadPercent, underflows);
+                } else
 #endif
-            {
-                swprintf_s(info, L"%d samples | %.2f ms | %.1f ms out",
-                           currentAudioFrames, blockMs, outputLatencyMs);
+                {
+                    swprintf_s(info, L"%d fr | %.2f ms | %.1f ms out | CPU %.0f%% | x%lu",
+                               currentAudioFrames, blockMs, outputLatencyMs,
+                               cpuLoadPercent, underflows);
+                }
             }
         }
         SetWindowTextW(audioInfoLabel, info);
@@ -3301,13 +3321,13 @@ public:
         // The CI launches this GUI-subsystem executable headlessly. Persist a
         // compact text report so the workflow can distinguish a real endpoint
         // test from a clean skip when no 96 kHz WASAPI endpoint is available.
-        std::ofstream output("wasapi-96k-256-probe.txt",
+        std::ofstream output("wasapi-96k-128-probe.txt",
                              std::ios::out | std::ios::binary | std::ios::trunc);
         if (output)
             output << report << "\n";
     }
 
-    static int runWasapi96k256DeviceProbe(std::string& report) {
+    static int runWasapi96k128DeviceProbe(std::string& report) {
 #if defined(PA_USE_WASAPI)
         const PaHostApiIndex wasapiIndex = Pa_HostApiTypeIdToHostApiIndex(paWASAPI);
         if (wasapiIndex < 0) {
@@ -3384,7 +3404,7 @@ public:
             if (result != paNoError || stream == nullptr) {
                 std::ostringstream detail;
                 detail << "FAIL: WASAPI device " << device
-                       << " advertised 96 kHz but Pa_OpenStream failed: "
+                       << " advertised 96 kHz / 128 frames but Pa_OpenStream failed: "
                        << Pa_GetErrorText(result) << ".";
                 report = detail.str();
                 return 17;
@@ -3394,14 +3414,14 @@ public:
             if (result != paNoError) {
                 std::ostringstream detail;
                 detail << "FAIL: WASAPI device " << device
-                       << " opened 96 kHz / 256 but Pa_StartStream failed: "
+                       << " opened 96 kHz / 128 but Pa_StartStream failed: "
                        << Pa_GetErrorText(result) << ".";
                 report = detail.str();
                 Pa_CloseStream(stream);
                 return 18;
             }
 
-            // Exercise fixed 256-frame callbacks on an actual WASAPI endpoint.
+            // Exercise fixed 128-frame callbacks on an actual WASAPI endpoint.
             Sleep(500);
             const PaError active = Pa_IsStreamActive(stream);
             const PaStreamInfo* streamInfo = Pa_GetStreamInfo(stream);
@@ -3504,7 +3524,7 @@ public:
 
         std::string wasapiProbeReport;
         const int wasapiProbeResult = hasWasapi
-            ? runWasapi96k256DeviceProbe(wasapiProbeReport) : 0;
+            ? runWasapi96k128DeviceProbe(wasapiProbeReport) : 0;
         if (!hasWasapi)
             wasapiProbeReport = "SKIPPED: this build does not enumerate a WASAPI host API.";
         Pa_Terminate();
@@ -3542,10 +3562,13 @@ public:
             return false;
         if (!legalAsioBufferSizes(64, 1024, 256, -2).empty())
             return false;
-        const double shared96k256Latency = wasapiSuggestedLatency(
+        if (kDefaultWasapiFrames != 128 || kDefaultAsioFrames != 128 ||
+            kDefaultWinMmFrames != 256 || kAudioBufferCount != 2)
+            return false;
+        const double shared96k128Latency = wasapiSuggestedLatency(
             AudioDriver::WasapiShared, kDefaultWasapiRate,
             kDefaultWasapiFrames, 0.010);
-        if (std::fabs(shared96k256Latency -
+        if (std::fabs(shared96k128Latency -
                       (double(kDefaultWasapiFrames) / kDefaultWasapiRate)) > 1e-12 ||
             wasapiSuggestedLatency(AudioDriver::WasapiExclusive,
                                    kDefaultWasapiRate, kDefaultWasapiFrames,
@@ -3648,8 +3671,8 @@ public:
                 return false;
         }
 
-        // Dedicated WASAPI target profile: render a sustained eight-note
-        // chord at the exact 96 kHz / 256-frame callback size. This checks the
+        // Dedicated WASAPI low-latency profile: render a sustained eight-note
+        // chord at the exact 96 kHz / 128-frame callback size. This checks the
         // fixed-block path and verifies useful average realtime headroom.
         {
             CommandQueue wasapiQueue;
@@ -3926,7 +3949,7 @@ public:
             }
 
             // Sustained 128-note benchmark: warm the renderer, then collect
-            // per-callback latency over 1024 consecutive 96 kHz / 256-frame
+            // per-callback latency over 1024 consecutive 96 kHz / 128-frame
             // blocks for a more stable tail-latency estimate.
             CommandQueue sustainedQueue;
             auto sustainedRenderer =
@@ -3982,7 +4005,7 @@ public:
         // Exercise actual callback sizes used by the UI. A 1024-frame buffer
         // must trigger one worker dispatch, not four 256-frame dispatches.
         // Record callback tail latency at each size as well as dispatch count.
-        constexpr std::array<int, 3> callbackSizes = {256, 512, 1024};
+        constexpr std::array<int, 4> callbackSizes = {128, 256, 512, 1024};
         for (const int callbackFrames : callbackSizes) {
             CommandQueue bufferQueue;
             auto bufferRenderer =
@@ -4177,7 +4200,7 @@ private:
     PaDeviceIndex selectedPortAudioDevice = paNoDevice;
     AudioDriver currentAudioDriver = AudioDriver::WinMM;
     int currentAudioRate = kDefaultAudioRate;
-    int currentAudioFrames = kDefaultAudioFrames;
+    int currentAudioFrames = kDefaultWinMmFrames;
     bool portAudioInitialized = false;
 #if defined(PA_USE_WASAPI)
     PaWasapiStreamInfo activeWasapiStreamInfo {};

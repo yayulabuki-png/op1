@@ -21,10 +21,10 @@ From PowerShell in the folder containing `PURE PIANO.exe`, run:
 
 ```powershell
 & '.\PURE PIANO.exe' --audio-backend-self-test
-Get-Content .\wasapi-96k-256-probe.txt
+Get-Content .\wasapi-96k-128-probe.txt
 ```
 
-The probe checks whether a WASAPI stereo endpoint accepts a 96 kHz Shared-mode stream with a 256-frame application callback. When an eligible endpoint is present, it renders an eight-note chord for approximately 500 ms and records:
+The probe checks whether a WASAPI stereo endpoint accepts a 96 kHz Shared-mode stream with a 128-frame application callback. When an eligible endpoint is present, it renders an eight-note chord for approximately 500 ms and records:
 
 - negotiated client sample rate;
 - observed application callback frame range;
@@ -40,13 +40,13 @@ This probe is deliberately narrow: it exercises WASAPI Shared, not Exclusive or 
 
 1. Launch the standalone app and select **WASAPI Shared**.
 2. Select the intended stereo output endpoint.
-3. Select 96 kHz and a 256-frame application block when offered. If the endpoint does not support that combination, record the nearest supported format rather than claiming a 96 kHz / 256-frame result.
+3. Select 96 kHz and a 128-frame application block when offered. If the endpoint does not support that combination, record the nearest supported format rather than claiming a 96 kHz / 128-frame result.
 4. Start audio and play a sustained chord, then play a representative passage with repeated notes, velocity changes, sustain and half-pedal transitions.
 5. The app resets its callback underflow counter when the stream starts. Observe the status line for **output underruns**; it updates with the count when an underflow is reported. Record the final displayed count. If no underrun message appears, record `no underrun reported` rather than assuming the UI displayed a numeric zero.
-6. Repeat with 512- and 1024-frame application blocks. Larger blocks normally provide more scheduling margin at the cost of increased buffering latency.
+6. The live readout now reports PortAudio CPU load and underflow count. Record those values alongside the actual output latency. If the 128-frame profile produces any underruns or audible glitches on this machine, repeat at 256, 512, and 1024 frames; larger blocks trade latency for more scheduling margin.
 7. Repeat for at least 10 minutes at the settings intended for normal use. Note clicks, dropouts, stuck notes, stream restarts, and endpoint changes.
 
-In Shared mode Windows may convert the stream to the system mix format and may impose a host period larger than the application callback. Record both values when shown; do not treat the 256-frame application block as proof that the hardware itself is running at 256 frames.
+In Shared mode Windows may convert the stream to the system mix format and may impose a host period larger than the application callback. Record both values when shown; do not treat the 128-frame application block as proof that the hardware itself uses the same period.
 
 ## Manual WASAPI Exclusive test
 
@@ -72,7 +72,7 @@ ASIO appears only in builds configured with `-DFMVST_ENABLE_ASIO=ON` and only wh
 
 Run the standalone's `--self-test` on the target PC to exercise the synthetic renderer, including its 128-voice serial/parallel comparison and timing diagnostics. This is an offline render test: it does not open the selected device and does not measure device underflows.
 
-The 128-voice stress fixture creates 128 active voice slots, including notes distributed across MIDI channels. A normal eight-note hardware chord or an ordinary keyboard passage is not equivalent to that load. A full 128-voice device test requires a MIDI event source capable of injecting 128 overlapping note events; record the event generator and routing used. Do not infer 128-voice device stability from the offline test alone.
+The offline renderer stress sweep now includes 128, 256, 512, and 1024-frame callbacks at 96 kHz and records mean/p95/maximum render time and callback-budget misses for 128 simultaneous voices. These are hosted/offline timings, not physical output measurements. The 128-voice stress fixture creates 128 active voice slots, including notes distributed across MIDI channels. A normal eight-note hardware chord or an ordinary keyboard passage is not equivalent to that load. A full 128-voice device test requires a MIDI event source capable of injecting 128 overlapping note events; record the event generator and routing used. Do not infer 128-voice device stability from the offline test alone.
 
 ### Generate a repeatable 128-note MIDI fixture for the VST3 hardware path
 
@@ -102,6 +102,7 @@ Copy and fill one record for each driver/buffer configuration.
 | Application callback frames | |
 | Host output buffer frames (if reported) | |
 | PortAudio reported output latency (if available) | |
+| Live PortAudio CPU load | |
 | Physical loopback round-trip latency (if measured) | |
 | Start underflow count | |
 | End underflow count | |

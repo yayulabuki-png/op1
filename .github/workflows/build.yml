@@ -110,8 +110,8 @@ jobs:
           $number = '[0-9]+(?:\.[0-9]+)?'
           $bufferPattern = "128-voice buffer jitter: frames=(?<frames>\d+), internal_dispatches=(?<dispatches>\d+), mean=(?<mean>$number) ms, p95=(?<p95>$number) ms, max=(?<max>$number) ms, deadline=(?<deadline>$number) ms, misses=(?<misses>\d+), clipped_samples=(?<clipped>\d+)"
           $bufferMatches = [regex]::Matches($logText, $bufferPattern)
-          if ($bufferMatches.Count -ne 3) {
-            throw "Expected 3 callback-size telemetry records (256/512/1024 frames), found $($bufferMatches.Count). See $log."
+          if ($bufferMatches.Count -ne 4) {
+            throw "Expected 4 callback-size telemetry records (128/256/512/1024 frames), found $($bufferMatches.Count). See $log."
           }
 
           $culture = [System.Globalization.CultureInfo]::InvariantCulture
@@ -233,7 +233,7 @@ jobs:
       - name: Run Windows audio backend self-test
         shell: pwsh
         run: |
-          $report = 'wasapi-96k-256-probe.txt'
+          $report = 'wasapi-96k-128-probe.txt'
           if (Test-Path -LiteralPath $report) {
             Remove-Item -LiteralPath $report -Force
           }
@@ -242,9 +242,9 @@ jobs:
             throw "Windows audio backend self-test failed with exit code $($testProcess.ExitCode)."
           }
           if (!(Test-Path -LiteralPath $report)) {
-            throw 'WASAPI 96 kHz / 256-frame probe did not write its result report.'
+            throw 'WASAPI 96 kHz / 128-frame probe did not write its result report.'
           }
-          Write-Host 'WASAPI 96 kHz / 256-frame live probe result:'
+          Write-Host 'WASAPI 96 kHz / 128-frame live probe result:'
           Get-Content -LiteralPath $report
 
       - name: Upload renderer and Windows audio probe telemetry
@@ -256,7 +256,7 @@ jobs:
             renderer-stress-report.json
             renderer-self-test.log
             renderer-self-test-error.log
-            wasapi-96k-256-probe.txt
+            wasapi-96k-128-probe.txt
           if-no-files-found: ignore
           retention-days: 30
 
