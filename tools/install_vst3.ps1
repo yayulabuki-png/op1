@@ -1,6 +1,6 @@
 [CmdletBinding()]
 param(
-    [string]$BundlePath = (Join-Path $PSScriptRoot 'Fmvst Piano.vst3'),
+    [string]$BundlePath = (Join-Path $PSScriptRoot 'PURE PIANO.vst3'),
     [string]$Destination = (Join-Path ([Environment]::GetFolderPath('CommonProgramFiles')) 'VST3'),
     [switch]$Force
 )
@@ -21,8 +21,8 @@ if ($null -eq $binary) {
 }
 
 $destinationPath = [IO.Path]::GetFullPath($Destination)
-$target = Join-Path $destinationPath 'Fmvst Piano.vst3'
-$stage = Join-Path $destinationPath 'Fmvst Piano.vst3.installing'
+$target = Join-Path $destinationPath 'PURE PIANO.vst3'
+$stage = Join-Path $destinationPath 'PURE PIANO.vst3.installing'
 $backup = $null
 
 New-Item -ItemType Directory -Path $destinationPath -Force | Out-Null
@@ -56,7 +56,7 @@ catch {
     throw
 }
 
-Write-Host "Installed Fmvst Piano VST3 to: $target"
+Write-Host "Installed PURE PIANO VST3 to: $target"
 if ($backup) {
     Write-Host "Previous version kept at: $backup"
 }
