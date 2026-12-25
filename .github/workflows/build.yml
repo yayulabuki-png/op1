@@ -32,7 +32,7 @@ jobs:
           python-version: '3.12'
 
       - name: Install Meta Piano measurement tools
-        run: python -m pip install --upgrade numpy soundfile
+        run: python -m pip install -r requirements-measurement.txt
 
       - name: Test measurement analysis and pure-synthesis contract
         run: python -m unittest discover -s tests -p 'test_*.py'

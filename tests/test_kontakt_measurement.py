@@ -3,10 +3,13 @@ from __future__ import annotations
 
 import tempfile
 import unittest
+
+import numpy as np
+import soundfile as sf
 from pathlib import Path
 
 from measurement_engine.kontakt import (
-    expand_kontakt_zones, parse_kontakt_nka, _resolve_sample,
+    expand_kontakt_zones, parse_kontakt_nka, _apply_zone_playback, _resolve_sample,
 )
 from measurement_engine.library import aggregate_note_takes
 
@@ -14,7 +17,7 @@ from measurement_engine.library import aggregate_note_takes
 def zone_row(zone_id=7, sample="Samples/C4.wav", low_key=59, high_key=60,
              root_key=60, low_vel=1, high_vel=127):
     return "|".join(map(str, [
-        "ZONE", 0, zone_id, sample, ".wav", low_key, high_key, root_key,
+        "ZONE", 0, zone_id, sample, "wav", low_key, high_key, root_key,
         low_vel, high_vel, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 44100,
     ]))
 
@@ -32,6 +35,7 @@ class KontaktZoneMapTests(unittest.TestCase):
             zones, loops = parse_kontakt_nka(path)
         self.assertEqual(len(zones), 1)
         self.assertEqual(zones[0]["root_key"], 60)
+        self.assertEqual(zones[0]["sample_extension"], ".wav")
         self.assertEqual(zones[0]["low_velocity"], 1)
         self.assertEqual(len(zones[0]["loops"]), 1)
         self.assertEqual(loops[0]["length"], 4000)
@@ -57,6 +61,36 @@ class KontaktZoneMapTests(unittest.TestCase):
         expanded = expand_kontakt_zones(zones)
         self.assertEqual(len(expanded), 2)
         self.assertEqual({zone["zone_id"] for zone, _, _ in expanded}, {1, 2})
+
+
+    def test_zone_root_key_pitch_shift_is_applied_to_analysis_audio(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            sample_rate = 44100
+            time = np.arange(sample_rate, dtype=np.float64) / sample_rate
+            source_audio = 0.2 * np.sin(2.0 * np.pi * 440.0 * time)
+            source = root / "C4.wav"
+            destination = root / "shifted-C-sharp-4.wav"
+            sf.write(source, source_audio, sample_rate, subtype="PCM_16")
+            zone = {
+                "zone_id": 9,
+                "root_key": 60,
+                "tune_raw": 0,
+                "volume_raw": 0,
+                "pan_raw": 0,
+            }
+
+            metadata = _apply_zone_playback(source, destination, zone, 61)
+            shifted, actual_rate = sf.read(destination, always_2d=True)
+
+        expected_ratio = 2.0 ** (1.0 / 12.0)
+        peak_bin = int(np.argmax(np.abs(np.fft.rfft(shifted[:, 0]))))
+        measured_hz = peak_bin * actual_rate / len(shifted)
+        self.assertEqual(actual_rate, sample_rate)
+        self.assertEqual(shifted.shape[1], 2)
+        self.assertLess(len(shifted), len(source_audio))
+        self.assertAlmostEqual(metadata["pitch_ratio"], expected_ratio, places=6)
+        self.assertAlmostEqual(measured_hz, 440.0 * expected_ratio, delta=1.5)
 
     def test_ncW_map_can_resolve_to_unique_exported_wav_with_same_stem(self):
         with tempfile.TemporaryDirectory() as directory:
