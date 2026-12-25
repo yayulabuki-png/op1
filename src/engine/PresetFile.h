@@ -378,8 +378,7 @@ private:
         if (!parsed)
             return false;
         std::shared_ptr<const KontaktPlaybackBank> immutable = std::move(parsed);
-        std::atomic_store_explicit(
-            &kontaktPlaybackBank_, std::move(immutable), std::memory_order_release);
+        replaceKontaktPlaybackBank(std::move(immutable));
         return true;
     }
 
@@ -417,8 +416,29 @@ private:
     }
 
     void clearKontaktPlaybackBank() noexcept {
+        replaceKontaktPlaybackBank({});
+    }
+
+    void replaceKontaktPlaybackBank(
+        std::shared_ptr<const KontaktPlaybackBank> replacement) noexcept {
+        std::lock_guard<std::mutex> guard(kontaktBankMutex_);
+        auto previous = std::atomic_load_explicit(
+            &kontaktPlaybackBank_, std::memory_order_acquire);
+        if (previous) {
+            // A voice can finish on the audio thread after the active bank is
+            // replaced. Keep retired banks pinned until no voice references
+            // them, then reclaim them on this non-audio loading/control path.
+            auto it = retiredKontaktPlaybackBanks_.begin();
+            while (it != retiredKontaktPlaybackBanks_.end()) {
+                if (it->use_count() == 1)
+                    it = retiredKontaktPlaybackBanks_.erase(it);
+                else
+                    ++it;
+            }
+            retiredKontaktPlaybackBanks_.push_back(std::move(previous));
+        }
         std::atomic_store_explicit(
-            &kontaktPlaybackBank_, std::shared_ptr<const KontaktPlaybackBank>{},
+            &kontaktPlaybackBank_, std::move(replacement),
             std::memory_order_release);
     }
 
@@ -976,6 +996,9 @@ private:
     std::atomic<uint64_t> generation_ {0};
     std::mutex writerMutex_;
     mutable std::shared_ptr<const KontaktPlaybackBank> kontaktPlaybackBank_;
+    std::mutex kontaktBankMutex_;
+    std::vector<std::shared_ptr<const KontaktPlaybackBank>>
+        retiredKontaktPlaybackBanks_;
 };
 
 } // namespace detail
