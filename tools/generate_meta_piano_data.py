@@ -37,6 +37,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from measurement_engine import (
     MIN_PARTIAL_FREQUENCY_RATIO,
     MAX_PARTIAL_FREQUENCY_RATIO,
+    LOSSLESS_AUDIO_SUBTYPES,
 )
 
 RELEASE_REPO = "facebookincubator/Meta-open-sound"
@@ -335,7 +336,7 @@ def sha256_audio_source(payload: bytes | str | os.PathLike, chunk_bytes: int = 1
     return digest.hexdigest()
 
 
-def analyze_wav(name: str, payload: bytes | Path, strict_format: bool = True):
+def analyze_wav(name: str, payload: bytes | Path, strict_format: bool = True, include_source_hash: bool = True):
     """Measure one isolated note. Strict Meta Piano validation stays enabled by default.
 
     User-imported WAV/AIFF files may be mono/stereo and use common PCM/float
@@ -345,6 +346,11 @@ def analyze_wav(name: str, payload: bytes | Path, strict_format: bool = True):
     midi, layer = parse_filename(name)
     source = os.fspath(payload) if isinstance(payload, (str, os.PathLike)) else io.BytesIO(payload)
     info = sf.info(source)
+    if info.subtype not in LOSSLESS_AUDIO_SUBTYPES:
+        raise ValueError(
+            f"{name}: precision analysis requires linear PCM or IEEE float; "
+            f"got {info.subtype}"
+        )
     if strict_format and (
         info.samplerate != 48000 or info.subtype != "PCM_24" or info.channels != 2
     ):
@@ -804,7 +810,7 @@ def analyze_wav(name: str, payload: bytes | Path, strict_format: bool = True):
 
     return {
         "file": Path(name).name,
-        "midi": midi, "layer": layer, "sha256": sha256_audio_source(payload),
+        "midi": midi, "layer": layer, "sha256": sha256_audio_source(payload) if include_source_hash else None,
         "sample_rate": sr, "subtype": info.subtype, "channels": info.channels,
         "analysis_channel": analysis_channel,
         "channel_rms": channel_rms,

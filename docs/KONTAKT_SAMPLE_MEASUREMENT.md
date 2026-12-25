@@ -25,7 +25,7 @@ The current PURE PIANO renderer does not reproduce Kontakt round-robin selection
 
 ## Audio formats, performance and protection
 
-Lossless WAV/WAVE, RF64, Wave64, AIFF/AIFF-C, FLAC, CAF and AU audio is measured. PCM and floating-point data are analyzed at float64 precision and the source sample rate is preserved. Lossy MP3/AAC/OGG files are intentionally excluded because perceptual coding can alter phase and decay measurements. NCW, NKI, NKM, NKB and NKX containers are never decoded. For unprotected libraries that permit audio export, use Kontakt's supported conversion; for restricted libraries, use only audio you are authorized to render. The script never bypasses copy protection. CLI measurements use a RAM-aware worker pool; large source files reduce concurrency, and --workers 1 forces serial processing.
+Lossless WAV/WAVE, RF64, Wave64, AIFF/AIFF-C, FLAC, CAF and AU audio is measured. Linear PCM and floating-point data are analyzed at float64 precision and the source sample rate is preserved; companded U-law/A-law and ADPCM sources are rejected. Companded U-law/A-law, ADPCM and lossy MP3/AAC/OGG subtypes are rejected because their coding can alter phase, transients and decay measurements; the analyzer requires linear PCM or IEEE float. NCW, NKI, NKM, NKB and NKX containers are never decoded. For unprotected libraries that permit audio export, use Kontakt's supported conversion; for restricted libraries, use only audio you are authorized to render. The script never bypasses copy protection. CLI measurements use a RAM-aware worker pool; large source files reduce concurrency, and --workers 1 forces serial processing.
 
 ## Command line
 

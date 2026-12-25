@@ -132,6 +132,20 @@ class KontaktZoneMapTests(unittest.TestCase):
                 parse_kontakt_nka(path)
 
 
+    def test_explicit_worker_count_is_validated_and_capped_by_task_count(self):
+        from measurement_engine.cli import automatic_worker_count
+        with tempfile.TemporaryDirectory() as directory:
+            first = Path(directory) / "one.wav"
+            second = Path(directory) / "two.wav"
+            first.write_bytes(b"header")
+            second.write_bytes(b"header")
+            self.assertEqual(automatic_worker_count([first, second], requested=1), 1)
+            self.assertEqual(automatic_worker_count([first], requested=12), 1)
+            self.assertEqual(automatic_worker_count([], requested=12), 1)
+            with self.assertRaises(ValueError):
+                automatic_worker_count([first], requested=-1)
+
+
 class KontaktTakeAggregationTests(unittest.TestCase):
     def test_round_robin_takes_are_median_aggregated(self):
         takes = [

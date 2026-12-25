@@ -10,6 +10,7 @@ import argparse
 import csv
 import hashlib
 import os
+import soundfile as sf
 import time
 from concurrent.futures import ProcessPoolExecutor, wait, FIRST_COMPLETED
 import json
@@ -46,19 +47,33 @@ def sha256_file(path: Path, chunk_bytes: int = 1024 * 1024) -> str:
 
 
 def automatic_worker_count(paths: Iterable[Path], requested: int = 0) -> int:
-    """Choose a bounded process count using CPU count and largest source size."""
+    """Choose a bounded process count using decoded-audio size and CPU count."""
     if requested < 0:
         raise ValueError("worker count must be zero (automatic) or a positive integer")
-    if requested > 0:
-        return max(1, min(32, requested, len(source_paths)))
     source_paths = list(paths)
     if not source_paths:
         return 1
+    if requested > 0:
+        return max(1, min(32, requested, len(source_paths)))
+
     cpu_count = os.cpu_count() or 1
-    largest_bytes = max((path.stat().st_size for path in source_paths), default=0)
-    # Float64 stereo decode plus FFT/trajectory workspaces can peak at several
-    # times the compressed source size; reserve about 1 GiB for concurrent jobs.
-    estimated_bytes_per_worker = max(32 * 1024 * 1024, largest_bytes * 10)
+    largest_decoded_bytes = 0
+    for path in source_paths:
+        try:
+            info = sf.info(str(path))
+            decoded_bytes = int(info.frames) * int(info.channels) * 8
+        except Exception:
+            # A malformed file is reported by the analyzer worker. Use a
+            # conservative on-disk estimate here so scheduling can continue.
+            decoded_bytes = path.stat().st_size * 12
+        largest_decoded_bytes = max(largest_decoded_bytes, decoded_bytes)
+
+    # Float64 decode, FFTs, phase searches and trajectories create multiple
+    # work arrays. Reserve ten times decoded audio plus 64 MiB/process.
+    estimated_bytes_per_worker = max(
+        64 * 1024 * 1024,
+        largest_decoded_bytes * 10 + 64 * 1024 * 1024,
+    )
     memory_limited = max(1, (1024 * 1024 * 1024) // estimated_bytes_per_worker)
     return max(1, min(8, cpu_count, memory_limited, len(source_paths)))
 
@@ -109,7 +124,8 @@ def _measure_profile_task(task: tuple) -> dict[str, Any]:
         path = Path(path)
         layer = nearest_legacy_layer(velocity)
         measured = analysis.analyze_wav(
-            canonical_filename(midi, layer), path, strict_format=False
+            canonical_filename(midi, layer), path, strict_format=False,
+            include_source_hash=include_hash,
         )
         measured.update({
             "midi": midi,
@@ -120,7 +136,7 @@ def _measure_profile_task(task: tuple) -> dict[str, Any]:
         return {
             "file": relative_name,
             "measurement": measured,
-            "source_sha256": sha256_file(path) if include_hash else None,
+            "source_sha256": measured.get("sha256") if include_hash else None,
             "error": None,
         }
     except Exception as exc:

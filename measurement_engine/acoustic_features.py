@@ -15,6 +15,8 @@ from typing import Any
 import numpy as np
 import soundfile as sf
 
+from . import LOSSLESS_AUDIO_SUBTYPES
+
 
 EVENT_ENVELOPE_TIMES = (
     0.000, 0.001, 0.002, 0.003, 0.005, 0.008, 0.012, 0.018,
@@ -43,6 +45,13 @@ def _read(payload: bytes | Path) -> tuple[np.ndarray, int]:
         if not payload:
             raise ValueError("empty event recording")
         source = io.BytesIO(payload)
+    info = sf.info(source)
+    if info.subtype not in LOSSLESS_AUDIO_SUBTYPES:
+        raise ValueError(
+            f"precision event analysis requires linear PCM or IEEE float; got {info.subtype}"
+        )
+    if isinstance(source, io.BytesIO):
+        source.seek(0)
     audio, sample_rate = sf.read(source, dtype="float64", always_2d=True)
     audio = np.asarray(audio, dtype=np.float64)
     if sample_rate < 22050 or sample_rate > 192000:

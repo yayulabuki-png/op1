@@ -63,6 +63,19 @@ class MeasurementAnalysisTests(unittest.TestCase):
             self.assertGreater(measured["partial_detected_count"], 0)
 
 
+
+    def test_lossy_companded_audio_is_rejected_for_precision_analysis(self):
+        with tempfile.TemporaryDirectory() as directory:
+            sample_rate = 48000
+            time = np.arange(sample_rate, dtype=np.float64) / sample_rate
+            audio = 0.25 * np.sin(2.0 * np.pi * 440.0 * time)
+            source = Path(directory) / "C4_vel80-ulaw.wav"
+            sf.write(source, audio, sample_rate, format="WAV", subtype="ULAW")
+            with self.assertRaisesRegex(ValueError, "linear PCM or IEEE float"):
+                analysis.analyze_wav(
+                    "INSPiano_Vel03_C4_01.wav", source, strict_format=False
+                )
+
 class MeasurementMappingTests(unittest.TestCase):
     def test_meta_style_filename_mapping(self):
         self.assertEqual(infer_mapping(Path("INSPiano_Vel03_C4_01.wav")), (60, 80))

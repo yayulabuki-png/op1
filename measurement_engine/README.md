@@ -7,10 +7,10 @@ contain measured synthesis parameters only (no PCM audio).
 
 ## Input audio
 
-- Supports lossless WAV/WAVE, RF64, Wave64, AIFF/AIFF-C, FLAC, CAF and AU through SoundFile/libsndfile. Lossy MP3/AAC/OGG are intentionally excluded from phase/decay analysis.
+- Supports lossless WAV/WAVE, RF64, Wave64, AIFF/AIFF-C, FLAC, CAF and AU through SoundFile/libsndfile. Only linear PCM and IEEE float subtypes are accepted; companded U-law/A-law, ADPCM and lossy MP3/AAC/OGG are rejected because their coding can alter phase, transients and decay.
 - Prefer dry, isolated, unlooped single-note recordings with the full attack
   and decay. Stereo is recommended; mono is accepted.
-- Supports 22.05–192 kHz mono/stereo input and preserves the source sample rate. PCM and floating-point sources are converted to float64 for analysis; 44.1 or 48 kHz dry recordings are recommended.
+- Supports 22.05–192 kHz mono/stereo input and preserves the source sample rate. Linear PCM and floating-point sources are converted to float64 for analysis; companded/adaptive codecs are rejected. 44.1 or 48 kHz dry recordings are recommended.
 - The parameter bank supports any captured velocity value from 1–127 and up to 127 distinct velocity profiles per key; it is not limited to four layers. Provide as many independent strikes/velocity steps as the source library contains.
 - Filenames may use the Meta Piano convention (with WAV, AIFF or AIF
   extensions), for example INSPiano_Vel01_C3_01.wav, C3_v1.wav, C3_vel80.wav,

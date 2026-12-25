@@ -20,6 +20,7 @@ from typing import Any
 import numpy as np
 import soundfile as sf
 
+from . import LOSSLESS_AUDIO_SUBTYPES
 from .cli import SUPPORTED, sha256_file
 
 MAP_MAGIC = ("PURE_PIANO_KONTAKT_MAP", "1")
@@ -209,6 +210,12 @@ class _DecodedSampleCache:
             return cached
 
         self.misses += 1
+        info = sf.info(str(key))
+        if info.subtype not in LOSSLESS_AUDIO_SUBTYPES:
+            raise ValueError(
+                f"Kontakt sample {key.name} uses {info.subtype}; "
+                "linear PCM or IEEE float is required for precision analysis."
+            )
         audio, sample_rate = sf.read(
             str(key), dtype="float64", always_2d=True
         )
