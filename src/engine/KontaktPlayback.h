@@ -54,10 +54,15 @@ struct KontaktZoneData {
 
 class KontaktPlaybackBank {
 public:
+    KontaktPlaybackBank() noexcept {
+        for (auto& counter : counters_)
+            counter.store(0, std::memory_order_relaxed);
+    }
+
     static constexpr std::size_t kMaximumBytes = 1024u * 1024u * 1024u;
     static constexpr std::uint32_t kMaximumZones = 262144;
     static constexpr std::uint32_t kMaximumSamples = 65536;
-    static constexpr std::uint32_t kMaximumRoundRobinClasses = 1024;
+    static constexpr std::uint32_t kMaximumRoundRobinClasses = 4097;
 
     std::vector<KontaktZoneData> zones;
     std::vector<KontaktSampleData> samples;
