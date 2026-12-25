@@ -1,4 +1,4 @@
-"""Versioned Fmvst measured-preset writer.
+"""Versioned PURE PIANO measured-preset writer.
 
 The .fmpreset payload contains only scalar acoustic model parameters. It does
 not contain source audio, sample chunks, or Kontakt instrument content.
@@ -412,7 +412,7 @@ def write_preset(measurements, output: Path, preset_name: str,
     if decay_fit_ratios and min(decay_fit_ratios) < 0.25:
         recommendations.append("Capture longer note tails so more partial decay curves can be measured.")
     report = {
-        "format": "Fmvst measured tone preset",
+        "format": "PURE PIANO measured tone preset",
         "format_version": format_version,
         "acoustic_event_count": event_count,
         "microphone_profile_count": microphone_count,

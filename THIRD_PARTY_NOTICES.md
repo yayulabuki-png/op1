@@ -1,6 +1,6 @@
 # Third-party notices
 
-This file identifies third-party components used by the Windows packages and records the license information for the exact upstream revisions used by this repository. It does not state or grant a license for the original Fmvst-Piano source code or project-authored data; see issue #28 for that separate rights review.
+This file identifies third-party components used by the Windows packages and records the license information for the exact upstream revisions used by this repository. It does not state or grant a license for the original PURE-PIANO source code or project-authored data; see issue #28 for that separate rights review.
 
 ## Meta Piano measurement source
 

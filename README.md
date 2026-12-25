@@ -1,4 +1,4 @@
-# Fmvst Piano
+# PURE PIANO
 
 Windows-first measured piano instrument and synthesis engine.
 
@@ -15,7 +15,7 @@ CLAP is not part of this project.
 
 The standalone app runs without a DAW. It includes an on-screen 88-key keyboard, computer-keyboard playing, Windows MIDI input selection, a 0–100% sustain-depth slider for half-pedal, a soft-pedal toggle, microphone-profile selection (model/type/position/distance), a reference-to-selected microphone blend control, and Brightness, Warmth, String Resonance, Room, and Output controls. Its Audio section lets you choose the driver, output device, a device-supported sample rate, and the application callback/render-block size. The default Windows build provides WinMM (waveOut) compatibility, WASAPI Shared (the first-launch default when available), and WASAPI Exclusive; optional ASIO support is available only in builds configured with `-DFMVST_ENABLE_ASIO=ON` and a working driver, and ASIO distribution requires Steinberg's applicable licensing agreement. The live readout distinguishes the application callback block, the host buffer when reported, and PortAudio's reported output latency; none of these is a measured round-trip latency. Audio preferences are saved under the current user's AppData folder and restored at launch. Runtime sound generation is strictly sample-free: no PCM sample playback, no wavetable oscillator, and no waveform bank. See [`standalone/README.md`](standalone/README.md) for the audio backend details. For repeatable on-device WASAPI Shared/Exclusive and optional ASIO checks, see [`docs/WINDOWS_AUDIO_HARDWARE_VALIDATION.md`](docs/WINDOWS_AUDIO_HARDWARE_VALIDATION.md).
 
-Download the `fmvst-piano-standalone-windows` artifact from GitHub Actions, extract it, and launch `Fmvst Piano.exe`. No separate VST host is required.
+Download the `pure-piano-standalone-windows` artifact from GitHub Actions, extract it, and launch `PURE PIANO.exe`. No separate VST host is required.
 
 The standalone currently targets Windows x64. The CI runs its headless renderer self-test before packaging, including a forced 16-lane worker-pool stress test, 128-voice latency sweeps at 256/512/1024 callback frames, a sustained forced-16-lane 1024-frame test, PCM clipping counts, a one-dispatch-per-callback check, and bounded audio-difference checks for the 96-sample oscillator refresh and fast pitch-glide fallback.
 
@@ -158,7 +158,7 @@ ctest --test-dir build -C Release --output-on-failure
 
 The generated `MetaPianoData.h` is a large constexpr header included by multiple targets. Keep MSVC build parallelism bounded (the examples use two concurrent compile jobs) to avoid compiler heap exhaustion on memory-constrained Windows systems.
 
-The VST 3 SDK is fetched and pinned to a specific upstream commit. The Windows CI builds the instrument, runs the Steinberg VST3 validator, and uploads `fmvst-piano-windows-vst3` with an installer and uninstaller script.
+The VST 3 SDK is fetched and pinned to a specific upstream commit. The Windows CI builds the instrument, runs the Steinberg VST3 validator, and uploads `pure-piano-windows-vst3` with an installer and uninstaller script.
 
 To install from the VST3 artifact, extract the ZIP and run PowerShell as Administrator in the extracted folder:
 
@@ -166,7 +166,7 @@ To install from the VST3 artifact, extract the ZIP and run PowerShell as Adminis
 powershell -ExecutionPolicy Bypass -File .\install_vst3.ps1
 ```
 
-The installer copies `Fmvst Piano.vst3` to `%CommonProgramFiles%\VST3`. Use `-Force` to replace an existing installation; the previous bundle is kept as a timestamped backup. To uninstall:
+The installer copies `PURE PIANO.vst3` to `%CommonProgramFiles%\VST3`. Use `-Force` to replace an existing installation; the previous bundle is kept as a timestamped backup. To uninstall:
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\uninstall_vst3.ps1
@@ -223,4 +223,11 @@ The Windows CI performs this generation from the pinned source release before bu
 
 ## Licensing note
 
-The VST 3 SDK is provided under the MIT license by Steinberg. The original Fmvst-Piano source/data license still needs confirmation before redistribution. Keep the original attribution and license notices with the project.
+The VST 3 SDK is provided under the MIT license by Steinberg. The original PURE-PIANO source/data license still needs confirmation before redistribution. Keep the original attribution and license notices with the project.
+
+
+## Kontakt zone measurement
+
+PURE PIANO imports Kontakt zone metadata through the included KSP script at `kontakt/PURE_PIANO_KONTAKT_ZONE_EXPORTER.ksp`. The script exports sample paths, root keys, key/velocity ranges, fades, groups, tuning, volume/pan, sample markers and active loop descriptors to an NKA file. Select the authorized WAV/AIFF sample folder and this `.nka` map in the Measurement menu. The importer expands zones across MIDI 21–108, measures each zone sample using its root-key pitch ratio, and median-aggregates overlapping takes per key/velocity. Zone metadata and source hashes are retained in the JSON audit sidecar.
+
+This is metadata export only; it does not extract audio or decode Kontakt containers. NKI/NKM/NKB/NKX/NCW files are not parsed or decrypted. Use authorized Kontakt WAV/AIFF export or isolated DAW renders. The current renderer does not reproduce Kontakt round-robin, loops, zone crossfades or sample-start modulation. See [Kontakt measurement](docs/KONTAKT_SAMPLE_MEASUREMENT.md).

@@ -1,4 +1,4 @@
-# Fmvst Piano Measurement Engine
+# PURE PIANO Measurement Engine
 
 The measurement engine is a separate offline module. It does not run in the
 audio callback and does not modify the factory parameter bank. It converts
@@ -153,3 +153,12 @@ The sidecar lists the measured inharmonicity, minimum/maximum partial ratio,
 and count of ratios outside the former 0.90x–1.10x range. These values make
 spectral stretching visible rather than silently compressing it into a nearly
 harmonic model.
+
+
+## Kontakt KSP zone map
+
+Kontakt instruments can be measured using a zone map exported by `kontakt/PURE_PIANO_KONTAKT_ZONE_EXPORTER.ksp`. Load the script in Kontakt, press its export button, then choose the resulting `.nka` map and the folder containing authorized WAV/AIF/AIFF audio in PURE PIANO. The CLI accepts the same input through `--kontakt-map`.
+
+Each zone's key range is expanded across MIDI 21–108, with the velocity span represented by its midpoint. Root-key pitch and zone tune, volume and pan are applied to a temporary analysis copy before the shared analyzer runs. Overlapping zones (including round-robin alternatives) are measured as separate takes and median-aggregated into one key/velocity profile. The sidecar preserves each take's zone, group, fade, sample marker, loop and source-hash metadata.
+
+The KSP file exports mapping metadata only; it never extracts audio. The measurement worker accepts WAV/AIF/AIFF only and does not decode NCW/NKI/NKM/NKB/NKX or bypass protection. Kontakt loops, zone crossfades, sample-start modulation and round-robin playback are not reproduced by the current renderer; these are audit metadata. See [Kontakt measurement](../docs/KONTAKT_SAMPLE_MEASUREMENT.md).
