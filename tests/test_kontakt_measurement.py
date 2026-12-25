@@ -10,16 +10,16 @@ from pathlib import Path
 
 from measurement_engine.kontakt import (
     expand_kontakt_zones, parse_kontakt_nka, _apply_zone_playback,
-    _DecodedSampleCache, _resolve_sample,
+    _DecodedSampleCache, _resolve_sample, write_kontakt_playback_bank,
 )
 from measurement_engine.library import aggregate_note_takes
 
 
 def zone_row(zone_id=7, sample="Samples/C4.wav", low_key=59, high_key=60,
-             root_key=60, low_vel=1, high_vel=127):
+             root_key=60, low_vel=1, high_vel=127, group_index=0):
     return "|".join(map(str, [
         "ZONE", 0, zone_id, sample, "wav", low_key, high_key, root_key,
-        low_vel, high_vel, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 44100,
+        low_vel, high_vel, 0, 0, 0, 0, 0, 0, 0, group_index, 0, 0, 0, 44100,
     ]))
 
 
@@ -40,6 +40,62 @@ class KontaktZoneMapTests(unittest.TestCase):
         self.assertEqual(zones[0]["low_velocity"], 1)
         self.assertEqual(len(zones[0]["loops"]), 1)
         self.assertEqual(loops[0]["length"], 4000)
+
+
+    def test_parses_group_cycle_round_robin_classes_and_positions(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "kontakt-map.nka"
+            path.write_text(
+                "rows\\nPURE_PIANO_KONTAKT_MAP|1\\n"
+                "GROUP|4|3\\nGROUP|2|3\\n"
+                + zone_row(zone_id=8, low_key=60, high_key=60, group_index=4)
+                + "\\n"
+                + zone_row(zone_id=9, low_key=61, high_key=61, group_index=2),
+                encoding="utf-8",
+            )
+            zones, _ = parse_kontakt_nka(path)
+        by_id = {zone["zone_id"]: zone for zone in zones}
+        self.assertEqual(by_id[8]["round_robin_class"], 4)
+        self.assertEqual(by_id[8]["round_robin_position"], 2)
+        self.assertEqual(by_id[9]["round_robin_class"], 4)
+        self.assertEqual(by_id[9]["round_robin_position"], 1)
+
+    def test_writes_distinct_pcm_playback_bank_and_zone_metadata(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / "C4.wav"
+            sf.write(source, np.linspace(-0.25, 0.25, 512), 44100, subtype="PCM_24")
+            zone = {
+                "zone_id": 7, "group_index": 0,
+                "round_robin_class": 1, "round_robin_position": 1,
+                "low_key": 60, "high_key": 60, "root_key": 60,
+                "low_velocity": 1, "high_velocity": 127,
+                "fade_low_key": 0, "fade_high_key": 0,
+                "fade_low_velocity": 0, "fade_high_velocity": 0,
+                "sample_start": 4, "sample_end": 500,
+                "sample_mod_range": 64, "sample_rate": 44100,
+                "tune_raw": 0, "volume_raw": -125, "pan_raw": 150,
+                "loops": [{
+                    "mode": 3, "start": 100, "length": 200,
+                    "crossfade": 5000, "count": 0, "tuning": 25,
+                }],
+            }
+            output = root / "Measured.fmpreset"
+            report = write_kontakt_playback_bank(
+                root, [zone], {7: source}, output
+            )
+            bank = root / report["file"]
+            data = bank.read_bytes()
+
+        self.assertEqual(data[:8], b"PPKTBK1\\0")
+        import struct
+        version, sample_count, zone_count = struct.unpack_from("<III", data, 8)
+        self.assertEqual((version, sample_count, zone_count), (1, 1, 1))
+        self.assertEqual(report["unique_source_sample_count"], 1)
+        self.assertEqual(report["zone_count"], 1)
+        self.assertEqual(report["contains_pcm_audio"], True)
+        self.assertEqual(len(report["sha256"]), 64)
+        self.assertGreater(len(data), 512 * 4)
 
     def test_zone_key_range_expands_and_uses_velocity_midpoint(self):
         zones = [{
