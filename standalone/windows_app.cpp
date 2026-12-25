@@ -198,6 +198,7 @@ public:
         reverb.prepare(rate, 2.4, 4200.0);
         sustain.fill(0.f);
         softPedal.fill(0.0f);
+        sampleStartModulation.fill(0.0f);
         sostenuto.fill(false);
         preparedPresetGeneration = PianoModel::presetGeneration();
         configureMicrophoneProfile();
@@ -753,7 +754,8 @@ private:
         }
 
         selected->start(channel, note, std::clamp(velocity, 1, 127), tone,
-                        ++voiceStamp, softPedal[static_cast<size_t>(channel)]);
+                        ++voiceStamp, softPedal[static_cast<size_t>(channel)],
+                        sampleStartModulation[static_cast<size_t>(channel)]);
         if (sustain[static_cast<size_t>(channel)] > 0.005f)
             selected->setSustainAmount(sustain[static_cast<size_t>(channel)]);
     }
@@ -773,7 +775,9 @@ private:
         if (channel < 0 || channel > 15)
             return;
         const size_t ch = static_cast<size_t>(channel);
-        if (controller == 64) {
+        if (controller == 1) {
+            sampleStartModulation[ch] = float(std::clamp(value, 0, 127)) / 127.0f;
+        } else if (controller == 64) {
             const float previous = sustain[ch];
             sustain[ch] = float(std::clamp(value, 0, 127)) / 127.f;
             if ((previous > 0.005f) != (sustain[ch] > 0.005f)) {
@@ -911,6 +915,7 @@ private:
     bool profilingEnabled = false;
     std::array<float, 16> sustain {};
     std::array<float, 16> softPedal {};
+    std::array<float, 16> sampleStartModulation {};
     std::array<bool, 16> sostenuto {};
     PianoTone tone {};
     Sympathetic strings;
