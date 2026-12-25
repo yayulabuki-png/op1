@@ -2,15 +2,15 @@
 
 The measurement engine is a separate offline module. It does not run in the
 audio callback and does not modify the factory parameter bank. It converts
-user-owned WAV/AIFF note recordings into versioned `.fmpreset` files that
+user-owned lossless audio note recordings into versioned `.fmpreset` files that
 contain measured synthesis parameters only (no PCM audio).
 
 ## Input audio
 
-- Supports WAV, AIFF and AIF audio readable by SoundFile/libsndfile.
+- Supports lossless WAV/WAVE, RF64, Wave64, AIFF/AIFF-C, FLAC, CAF and AU through SoundFile/libsndfile. Lossy MP3/AAC/OGG are intentionally excluded from phase/decay analysis.
 - Prefer dry, isolated, unlooped single-note recordings with the full attack
   and decay. Stereo is recommended; mono is accepted.
-- Supports 22.05–192 kHz mono/stereo input; 44.1 or 48 kHz dry recordings are recommended. Analysis uses the source sample rate.
+- Supports 22.05–192 kHz mono/stereo input and preserves the source sample rate. PCM and floating-point sources are converted to float64 for analysis; 44.1 or 48 kHz dry recordings are recommended.
 - The parameter bank supports any captured velocity value from 1–127 and up to 127 distinct velocity profiles per key; it is not limited to four layers. Provide as many independent strikes/velocity steps as the source library contains.
 - Filenames may use the Meta Piano convention (with WAV, AIFF or AIF
   extensions), for example INSPiano_Vel01_C3_01.wav, C3_v1.wav, C3_vel80.wav,
@@ -70,7 +70,11 @@ python -m measurement_engine.cli --input-dir .\\kontakt-export --mapping .\\samp
 When the source filenames follow a supported convention, omit `--mapping`.
 
 The app's Measurement menu runs this worker outside the real-time render
-callback. The generated preset is loaded independently; the factory measured
+callback. The CLI accepts `--workers N` (zero selects a RAM-aware automatic count;
+one forces serial mode). CPU-heavy note analysis uses a bounded process pool
+with at most two queued tasks per worker. Automatic concurrency is capped at
+eight and reduced for large source files. Manifest loading retains paths and
+streaming SHA-256 hashes, not all source PCM payloads. The generated preset is loaded independently; the factory measured
 piano remains unchanged and can be restored from the same menu.
 
 ## Preset format
@@ -102,7 +106,8 @@ incompatible custom mode frequencies.
 ## High-precision sample analysis
 
 The measurement worker reads source audio as float64 and keeps the file's
-native sample rate (22.05–192 kHz). It supports mono and stereo WAV/AIFF.
+native sample rate (22.05–192 kHz). It supports mono/stereo WAV/WAVE,
+RF64, Wave64, AIFF/AIFF-C, FLAC, CAF and AU.
 For stereo input, the analysis signal is selected from mid, side, left, and
 right according to measured energy. This avoids losing a valid signal when
 left/right happen to be close to opposite polarity. Left/right channels are

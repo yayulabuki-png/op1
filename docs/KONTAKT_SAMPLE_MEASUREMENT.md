@@ -1,12 +1,12 @@
 # Kontakt zone-based measurement in PURE PIANO
 
-PURE PIANO imports Kontakt zone metadata through an official KSP script and measures WAV/AIFF audio separately available to the user. It does not parse or decrypt Kontakt instrument/sample containers (.nki, .nkm, .nkb, .nkx, .ncw).
+PURE PIANO imports Kontakt zone metadata through an official KSP script and measures authorized lossless WAV/AIFF/FLAC or supported PCM audio separately available to the user. It does not parse or decrypt Kontakt instrument/sample containers (.nki, .nkm, .nkb, .nkx, .ncw).
 
 ## Workflow
 
 1. Open the Kontakt instrument whose sample content you are authorized to use.
 2. Open Kontakt's Script Editor and paste kontakt/PURE_PIANO_KONTAKT_ZONE_EXPORTER.ksp into an Instrument Script slot. Apply the script and press "Export PURE PIANO zone map (.nka)". Save the resulting NKA file.
-3. Make the underlying sample audio available as WAV/AIF/AIFF inside a readable folder. For libraries that permit extraction, use Kontakt's supported Collect Samples / Batch Compress conversion to uncompressed WAV/AIF. If extraction is not permitted or the library is protected, render isolated notes from Kontakt to WAV/AIFF in a DAW instead. Do not bypass protection.
+3. Make the underlying sample audio available as WAV/WAVE, RF64/W64, AIFF/AIFC, FLAC, CAF or AU inside a readable folder. For libraries that permit extraction, use Kontakt's supported Collect Samples / Batch Compress conversion to uncompressed WAV/AIF. If extraction is not permitted or the library is protected, render isolated notes from Kontakt to WAV/AIFF in a DAW instead. Do not bypass protection.
 4. In PURE PIANO choose Measurement → Measure WAV/AIFF or Kontakt-exported folder..., select the folder containing the audio, then select the exported .nka map. Save the generated .fmpreset.
 
 The KSP exporter writes metadata only; it does not extract, copy, convert, or render audio. The sample paths are resolved against the selected folder. If the map references NCW but a unique authorized WAV/AIFF file with the same basename exists in the selected folder, that exported audio is used.
@@ -23,9 +23,9 @@ When several zones overlap at the same key/velocity (for example, round-robin al
 
 The current PURE PIANO renderer does not reproduce Kontakt round-robin selection, key/velocity crossfade curves, sample-start modulation, or Kontakt sample-loop playback. These settings are retained as audit metadata. Velocity range is represented by one midpoint anchor, not by Kontakt's full response curve. Sample start/end marker values are recorded, but the current importer analyzes the full exported waveform. Release, pedal and key-action zones are not yet converted into runtime event models by this note-profile workflow.
 
-## Supported assets and protection
+## Audio formats, performance and protection
 
-Only WAV, AIF and AIFF audio is measured. NCW, NKI, NKM, NKB and NKX containers are never decoded. For unprotected libraries that permit audio export, use Kontakt's supported conversion; for restricted libraries, use only audio you are authorized to render. The script never bypasses copy protection.
+Lossless WAV/WAVE, RF64, Wave64, AIFF/AIFF-C, FLAC, CAF and AU audio is measured. PCM and floating-point data are analyzed at float64 precision and the source sample rate is preserved. Lossy MP3/AAC/OGG files are intentionally excluded because perceptual coding can alter phase and decay measurements. NCW, NKI, NKM, NKB and NKX containers are never decoded. For unprotected libraries that permit audio export, use Kontakt's supported conversion; for restricted libraries, use only audio you are authorized to render. The script never bypasses copy protection. CLI measurements use a RAM-aware worker pool; large source files reduce concurrency, and --workers 1 forces serial processing.
 
 ## Command line
 

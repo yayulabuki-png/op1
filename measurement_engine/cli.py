@@ -101,14 +101,14 @@ def bounded_process_map(
                 next_yield += 1
 
 
-def _measure_profile_task(task: tuple[Path, int, int, str]) -> dict[str, Any]:
+def _measure_profile_task(task: tuple) -> dict[str, Any]:
     """Spawn-safe worker: decode one file, analyze it, and return parameters only."""
-    path, midi, velocity, relative_name = task
+    path, midi, velocity, relative_name = task[:4]
+    include_hash = bool(task[4]) if len(task) > 4 else True
     try:
-        payload = path.read_bytes()
         layer = nearest_legacy_layer(velocity)
         measured = analysis.analyze_wav(
-            canonical_filename(midi, layer), payload, strict_format=False
+            canonical_filename(midi, layer), path, strict_format=False
         )
         measured.update({
             "midi": midi,
@@ -119,7 +119,7 @@ def _measure_profile_task(task: tuple[Path, int, int, str]) -> dict[str, Any]:
         return {
             "file": relative_name,
             "measurement": measured,
-            "source_sha256": hashlib.sha256(payload).hexdigest(),
+            "source_sha256": sha256_file(path) if include_hash else None,
             "error": None,
         }
     except Exception as exc:

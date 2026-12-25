@@ -240,7 +240,7 @@ def measure_library_manifest(
         (record["path"] for record in note_records), workers
     )
     note_tasks = (
-        (record["path"], record["midi"], record["velocity"], record["file"])
+        (record["path"], record["midi"], record["velocity"], record["file"], False)
         for record in note_records
     )
     measured_note_records = bounded_process_map(

@@ -9,11 +9,11 @@ Sustain Depth, Soft Pedal, and an on-screen 88-key playing surface. MIDI input
 and audio-device selection remain owned by the DAW host.
 
 The **Presets** menu loads a measured `.fmpreset` or restores the factory
-piano. The **Measurement** menu analyzes authorized WAV/AIFF/AIF recordings
+piano. The **Measurement** menu analyzes authorized lossless WAV/WAVE, AIFF/AIFC, FLAC, CAF and AU recordings
 outside the real-time audio callback. The measurement worker and its Python
 requirements are bundled under `PURE PIANO.vst3/Contents/Resources`.
 
-To enable measurement, install Python 3.8+ and all measurement dependencies from that
+To enable measurement, install Python 3.10+ and all measurement dependencies from that
 folder:
 
 ```powershell
@@ -22,7 +22,7 @@ py -3 -m pip install -r ".\\PURE PIANO.vst3\\Contents\\Resources\\requirements-m
 
 A Kontakt .nki or .ncw container is not imported or decrypted. Use the
 KSP zone exporter at `kontakt/PURE_PIANO_KONTAKT_ZONE_EXPORTER.ksp` in the
-extracted VST3 ZIP to save an .nka map, then provide authorized WAV/AIFF audio
+extracted VST3 ZIP to save an .nka map, then provide authorized lossless WAV/AIFF/FLAC audio
 alongside it. The importer measures root-key-transposed zone
 takes and retains fades, groups and loops as metadata; round-robin takes are
 median-aggregated and are not played as rotating sample variations.

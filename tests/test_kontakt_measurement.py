@@ -9,7 +9,8 @@ import soundfile as sf
 from pathlib import Path
 
 from measurement_engine.kontakt import (
-    expand_kontakt_zones, parse_kontakt_nka, _apply_zone_playback, _resolve_sample,
+    expand_kontakt_zones, parse_kontakt_nka, _apply_zone_playback,
+    _DecodedSampleCache, _resolve_sample,
 )
 from measurement_engine.library import aggregate_note_takes
 
@@ -91,6 +92,26 @@ class KontaktZoneMapTests(unittest.TestCase):
         self.assertLess(len(shifted), len(source_audio))
         self.assertAlmostEqual(metadata["pitch_ratio"], expected_ratio, places=6)
         self.assertAlmostEqual(measured_hz, 440.0 * expected_ratio, delta=1.5)
+
+
+    def test_decoded_sample_cache_reads_and_hashes_a_zone_source_once(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / "C4.wav"
+            signal = np.zeros(44100, dtype=np.float64)
+            signal[100] = 0.25
+            sf.write(source, signal, 44100, subtype="PCM_16")
+            cache = _DecodedSampleCache(max_bytes=1024 * 1024)
+
+            first = cache.get(source)
+            second = cache.get(source)
+
+        self.assertIs(first[0], second[0])
+        self.assertEqual(first[1], 44100)
+        self.assertEqual(first[2], second[2])
+        self.assertEqual(cache.misses, 1)
+        self.assertEqual(cache.hits, 1)
+        self.assertGreater(cache.current_bytes, 0)
 
     def test_ncW_map_can_resolve_to_unique_exported_wav_with_same_stem(self):
         with tempfile.TemporaryDirectory() as directory:

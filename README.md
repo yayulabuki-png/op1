@@ -39,7 +39,7 @@ synthesizer and DSP; libraries supply measurements, not engine variants.
 The Windows standalone includes separate **Measurement** and **Presets** menus.
 The measurement worker is an offline Python module and never runs inside the
 real-time audio callback or rewrites the factory parameter bank. It accepts
-authorized, isolated WAV/AIFF/AIF note recordings (mono or stereo, 22.05–192 kHz)
+authorized, isolated lossless WAV/WAVE, RF64/W64, AIFF/AIFF-C, FLAC, CAF or AU note recordings (mono or stereo, 22.05–192 kHz)
 with MIDI/velocity mapping for keys 21–108 and up to four velocity layers.
 Use the included CSV mapping template when filenames do not identify a key and
 layer. Dry, unlooped recordings with the complete attack and natural decay are
@@ -96,7 +96,7 @@ performing trigonometric corrections on every audio block. Pitch glides and
 the existing measured frequency/stereo refresh schedule are retained.
 
 The offline measurement engine reads source samples as float64 at their
-native rate (22.05–192 kHz), supports mono/stereo WAV and AIFF, and selects
+native rate (22.05–192 kHz), supports mono/stereo WAV/WAVE, RF64/W64, AIFF/AIFF-C, FLAC, CAF and AU, and selects
 the strongest of mid, side, left, and right for pitch/envelope analysis so
 anti-phase stereo does not silently cancel the source. It records left/right
 measurements independently for stereo width and residual-noise position.
@@ -230,4 +230,4 @@ The VST 3 SDK is provided under the MIT license by Steinberg. The original PURE-
 
 PURE PIANO imports Kontakt zone metadata through the included KSP script at `kontakt/PURE_PIANO_KONTAKT_ZONE_EXPORTER.ksp`. The script exports sample paths, root keys, key/velocity ranges, fades, groups, tuning, volume/pan, sample markers and active loop descriptors to an NKA file. Select the authorized WAV/AIFF sample folder and this `.nka` map in the Measurement menu. The importer expands zones across MIDI 21–108, measures each zone sample using its root-key pitch ratio, and median-aggregates overlapping takes per key/velocity. Zone metadata and source hashes are retained in the JSON audit sidecar.
 
-This is metadata export only; it does not extract audio or decode Kontakt containers. NKI/NKM/NKB/NKX/NCW files are not parsed or decrypted. Use authorized Kontakt WAV/AIFF export or isolated DAW renders. The current renderer does not reproduce Kontakt round-robin, loops, zone crossfades or sample-start modulation. See [Kontakt measurement](docs/KONTAKT_SAMPLE_MEASUREMENT.md).
+This is metadata export only; it does not extract audio or decode Kontakt containers. NKI/NKM/NKB/NKX/NCW files are not parsed or decrypted. Use authorized Kontakt WAV/AIFF/FLAC export or isolated DAW renders. The current renderer does not reproduce Kontakt round-robin, loops, zone crossfades or sample-start modulation. See [Kontakt measurement](docs/KONTAKT_SAMPLE_MEASUREMENT.md).

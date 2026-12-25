@@ -1215,7 +1215,7 @@ private:
                         L"Restore factory piano");
         } else {
             AppendMenuW(menu, MF_STRING, kMeasureFolderCommand,
-                        L"Measure WAV/AIFF or Kontakt-exported folder...");
+                        L"Measure lossless audio or Kontakt-exported folder...");
         }
         HWND button = presets ? presetsButton_ : measurementButton_;
         RECT bounds {};
@@ -1238,7 +1238,7 @@ private:
             return false;
         BROWSEINFOW browse {};
         browse.hwndOwner = owner;
-        browse.lpszTitle = L"Choose a folder containing isolated piano-note WAV/AIFF recordings";
+        browse.lpszTitle = L"Choose a folder containing isolated piano-note lossless audio";
         browse.ulFlags = BIF_RETURNONLYFSDIRS | BIF_NEWDIALOGSTYLE | BIF_EDITBOX;
         PIDLIST_ABSOLUTE item = SHBrowseForFolderW(&browse);
         bool success = false;

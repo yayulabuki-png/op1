@@ -11,6 +11,8 @@ import hashlib
 import json
 import math
 import tempfile
+import time
+from collections import OrderedDict
 from fractions import Fraction
 from pathlib import Path
 from typing import Any
@@ -18,7 +20,7 @@ from typing import Any
 import numpy as np
 import soundfile as sf
 
-from .cli import SUPPORTED
+from .cli import SUPPORTED, sha256_file
 
 MAP_MAGIC = ("PURE_PIANO_KONTAKT_MAP", "1")
 ZONE_FIELDS = 22
@@ -187,8 +189,57 @@ def _resolve_sample(root: Path, zone: dict[str, Any]) -> Path:
     )
 
 
+
+class _DecodedSampleCache:
+    """Small LRU of decoded source samples; never caches per-note resampled copies."""
+    def __init__(self, max_bytes: int = 256 * 1024 * 1024):
+        self.max_bytes = max_bytes
+        self.current_bytes = 0
+        self.entries: OrderedDict[Path, tuple[np.ndarray, int, str]] = OrderedDict()
+        self.hits = 0
+        self.misses = 0
+        self.evictions = 0
+
+    def get(self, path: Path) -> tuple[np.ndarray, int, str]:
+        key = path.resolve()
+        cached = self.entries.get(key)
+        if cached is not None:
+            self.entries.move_to_end(key)
+            self.hits += 1
+            return cached
+
+        self.misses += 1
+        audio, sample_rate = sf.read(
+            str(key), dtype="float64", always_2d=True
+        )
+        if audio.size == 0 or not np.isfinite(audio).all():
+            raise ValueError(f"Kontakt sample is empty or contains non-finite audio: {key.name}")
+        if sample_rate < 22050 or sample_rate > 192000:
+            raise ValueError(
+                f"Kontakt sample rate {sample_rate} is outside 22050–192000 Hz: {key.name}"
+            )
+        audio = np.asarray(audio, dtype=np.float64)
+        digest = sha256_file(key)
+        entry = (audio, int(sample_rate), digest)
+
+        # A single oversized sample is retained alone so a multi-key zone still
+        # decodes/hashes its source only once. Otherwise enforce the byte budget.
+        while self.entries and self.current_bytes + audio.nbytes > self.max_bytes:
+            _, removed = self.entries.popitem(last=False)
+            self.current_bytes -= removed[0].nbytes
+            self.evictions += 1
+        self.entries[key] = entry
+        self.current_bytes += audio.nbytes
+        return entry
+
+
+
 def _apply_zone_playback(
-    source: Path, destination: Path, zone: dict[str, Any], target_key: int
+    source: Path,
+    destination: Path,
+    zone: dict[str, Any],
+    target_key: int,
+    decoded_sample: tuple[np.ndarray, int, str] | None = None,
 ) -> dict[str, Any]:
     """Apply static zone pitch, gain, and pan to a temporary analysis copy."""
     try:
@@ -199,7 +250,14 @@ def _apply_zone_playback(
             "requirements with: python -m pip install -r requirements-measurement.txt"
         ) from exc
 
-    audio, sample_rate = sf.read(str(source), dtype="float64", always_2d=True)
+    if decoded_sample is None:
+        base_audio, sample_rate = sf.read(
+            str(source), dtype="float64", always_2d=True
+        )
+        source_digest = sha256_file(source)
+    else:
+        base_audio, sample_rate, source_digest = decoded_sample
+    audio = np.array(base_audio, dtype=np.float64, copy=True)
     if audio.size == 0 or not np.isfinite(audio).all():
         raise ValueError(f"Zone {zone['zone_id']}: source audio is empty or non-finite.")
     if sample_rate < 22050 or sample_rate > 192000:
@@ -236,7 +294,7 @@ def _apply_zone_playback(
     sf.write(str(destination), audio, sample_rate, format="WAV", subtype="FLOAT")
     return {
         "source_file": source.name,
-        "source_sha256": hashlib.sha256(source.read_bytes()).hexdigest(),
+        "source_sha256": source_digest,
         "source_sample_rate_hz": int(sample_rate),
         "target_midi": int(target_key),
         "pitch_shift_semitones": float(semitones),
@@ -253,9 +311,11 @@ def measure_kontakt_zone_map(
     output: Path,
     preset_name: str,
     body_modes_file: Path | None = None,
+    workers: int = 0,
 ) -> dict[str, Any]:
     from .library import measure_library_manifest
 
+    started = time.perf_counter()
     root = input_dir.resolve()
     zones, loops = parse_kontakt_nka(map_file)
     expanded = expand_kontakt_zones(zones)
@@ -272,14 +332,18 @@ def measure_kontakt_zone_map(
         recordings = []
         expanded_metadata = []
         source_hashes: dict[str, str] = {}
+        sample_cache = _DecodedSampleCache()
         for zone, midi, velocity in expanded:
             source = sample_paths[zone["zone_id"]]
+            decoded_sample = sample_cache.get(source)
             filename = (
                 f"zone-{zone['zone_index']:05d}-id-{zone['zone_id']}-"
                 f"midi-{midi:03d}-velocity-{velocity:03d}.wav"
             )
             destination = audio_dir / filename
-            transformed = _apply_zone_playback(source, destination, zone, midi)
+            transformed = _apply_zone_playback(
+                source, destination, zone, midi, decoded_sample
+            )
             source_hashes[str(source.relative_to(root)).replace("\\", "/")] = (
                 transformed["source_sha256"]
             )
@@ -324,7 +388,8 @@ def measure_kontakt_zone_map(
         }, ensure_ascii=False, indent=2), encoding="utf-8")
 
         report = measure_library_manifest(
-            audio_dir, manifest_path, output, preset_name, body_modes_file
+            audio_dir, manifest_path, output, preset_name, body_modes_file,
+            workers=workers,
         )
 
     interpretation = (
@@ -367,6 +432,15 @@ def measure_kontakt_zone_map(
     report["kontakt_zone_measurement"]["zone_metadata_record_count"] = len(expanded_metadata)
     report["kontakt_zone_measurement"]["zone_metadata"] = expanded_metadata
     report["kontakt_runtime_scope"] = interpretation
+    report["kontakt_measurement_performance"] = {
+        "elapsed_seconds": round(max(time.perf_counter() - started, 1e-9), 4),
+        "zone_key_velocity_takes": len(expanded),
+        "source_decode_cache_hits": sample_cache.hits,
+        "source_decode_cache_misses": sample_cache.misses,
+        "source_decode_cache_evictions": sample_cache.evictions,
+        "source_decode_cache_bytes": sample_cache.current_bytes,
+        "source_audio_decode_reused": True,
+    }
     report["acoustic_sidecar_sha256"] = hashlib.sha256(sidecar_path.read_bytes()).hexdigest()
     report_path = output.with_suffix(output.suffix + ".json")
     report_path.write_text(json.dumps(report, ensure_ascii=False, indent=2),

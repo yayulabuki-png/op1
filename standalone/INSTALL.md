@@ -12,12 +12,12 @@ The default Windows build includes WinMM, WASAPI Shared, and WASAPI Exclusive. A
 
 ## Optional measurement and preset support
 
-The standalone package includes the offline measurement module. To enable the Measurement menu, install Python 3.8+ and the measurement requirements, including SciPy for Kontakt pitch mapping from the extracted folder:
+The standalone package includes the offline measurement module. To enable the Measurement menu, install Python 3.10+ and the measurement requirements, including SciPy for Kontakt pitch mapping from the extracted folder:
 
 ```powershell
 py -3 -m pip install -r .\requirements-measurement.txt
 ```
 
-The Measurement menu accepts WAV/AIFF notes and a Kontakt KSP-exported .nka zone map. Export mapping metadata with kontakt/PURE_PIANO_KONTAKT_ZONE_EXPORTER.ksp, then provide the authorized WAV/AIFF audio folder. NKI/NCW containers are not decoded and library protection is not bypassed. See docs/KONTAKT_SAMPLE_MEASUREMENT.md.
+The Measurement menu accepts lossless WAV/WAVE, AIFF/AIFC, FLAC, CAF and AU notes and a Kontakt KSP-exported .nka zone map. Export mapping metadata with kontakt/PURE_PIANO_KONTAKT_ZONE_EXPORTER.ksp, then provide the authorized lossless audio folder. NKI/NCW containers are not decoded and library protection is not bypassed. See docs/KONTAKT_SAMPLE_MEASUREMENT.md.
 
 To uninstall, close the app and delete the extracted folder. User audio settings can be removed separately by deleting `%APPDATA%\\PURE PIANO\\settings.ini`.

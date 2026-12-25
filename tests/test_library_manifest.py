@@ -109,6 +109,10 @@ class LibraryManifestTests(unittest.TestCase):
             )
             self.assertTrue(all(len(record["sha256"]) == 64
                                 for record in manifest["recordings"]))
+            self.assertTrue(all("payload" not in record
+                                for record in manifest["recordings"]))
+            self.assertTrue(all(isinstance(record["path"], Path)
+                                for record in manifest["recordings"]))
 
     def test_manifest_rejects_path_escape(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -149,6 +153,10 @@ class LibraryManifestTests(unittest.TestCase):
             self.assertEqual(report["microphone_profile_count"], 2)
             self.assertEqual(report["event_type_count"], 1)
             self.assertEqual(report["event_take_count"], 2)
+            self.assertFalse(report["measurement_runtime"]["source_audio_retained_in_memory"])
+            self.assertEqual(report["measurement_runtime"]["worker_processes"], 2)
+            self.assertEqual(report["measurement_runtime"]["parallel_strategy"],
+                             "bounded-process-pool")
             self.assertEqual(sidecar["event_models"][0]["event_type"],
                              "pedal_sustain_down")
             self.assertEqual(sidecar["event_models"][0]["take_count"], 2)

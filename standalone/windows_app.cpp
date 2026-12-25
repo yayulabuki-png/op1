@@ -1275,7 +1275,7 @@ private:
         AppendMenuW(presetMenu, MF_STRING, kMenuLoadPreset, L"Load measured tone preset...");
         AppendMenuW(presetMenu, MF_STRING, kMenuFactoryPreset, L"Restore factory piano");
         AppendMenuW(measurementMenu, MF_STRING, kMenuMeasureFolder,
-                    L"Measure WAV/AIFF or Kontakt-exported folder...");
+                    L"Measure lossless audio or Kontakt-exported folder...");
         AppendMenuW(menuBar, MF_POPUP, reinterpret_cast<UINT_PTR>(presetMenu), L"Presets");
         AppendMenuW(menuBar, MF_POPUP, reinterpret_cast<UINT_PTR>(measurementMenu), L"Measurement");
         SetMenu(hwnd, menuBar);
@@ -1285,7 +1285,7 @@ private:
     static bool chooseMeasurementFolder(std::filesystem::path& folder, HWND owner) {
         BROWSEINFOW browse {};
         browse.hwndOwner = owner;
-        browse.lpszTitle = L"Choose a folder containing isolated piano-note WAV/AIFF recordings";
+        browse.lpszTitle = L"Choose a folder containing isolated piano-note lossless audio";
         browse.ulFlags = BIF_RETURNONLYFSDIRS | BIF_NEWDIALOGSTYLE | BIF_EDITBOX;
 
         // SHBrowseForFolderW's new-style dialog requires an initialized COM
