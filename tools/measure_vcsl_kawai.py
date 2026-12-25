@@ -75,8 +75,8 @@ def parse_sfz_regions(text: str) -> list[SfzRegion]:
         if any(name not in op for name in required):
             raise ValueError(f"SFZ sustain region lacks pitch_keycenter: {sample}")
         root = int(float(op["pitch_keycenter"]))
-        low_key = int(float(op.get("lokey", str(root))))
-        high_key = int(float(op.get("hikey", str(root))))
+        low_key = max(NOTE_MIN, int(float(op.get("lokey", str(root)))))
+        high_key = min(NOTE_MAX, int(float(op.get("hikey", str(root)))))
         low_velocity = max(0, int(float(op.get("lovel", "0"))))
         high_velocity = min(127, int(float(op.get("hivel", "127"))))
         tune_cents = float(op.get("tune", "0"))
