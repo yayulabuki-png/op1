@@ -56,10 +56,25 @@ https://github.com/JefroB/Multisample-format-docs/blob/main/nki.md
 NKI zone/sample mapping and sample-audio decoding are separate problems:
 
 - **Standalone NCW audio:** the public monomadic/ncw Rust project provides an
-  NCW reader for mono/stereo PCM16/PCM24 and 32-bit float, including documented
-  mid/side blocks. It is a promising decoder dependency for authorized NCW
-  files that are already accessible as individual files:
+  NCW reader for mono/stereo PCM16/PCM24 and 32-bit float, including mid/side
+  block handling. The current documented release is 0.4.0, requires Rust 1.85
+  (edition 2024), and is licensed MIT OR Apache-2.0. It is a promising decoder
+  dependency for authorized NCW files that are already accessible as individual
+  files:
   https://github.com/monomadic/ncw
+- **Memory constraint:** the current public NcwReader::decode_samples() API
+  decodes the entire file into one Vec<i32> of
+  num_samples * channels entries. Do not wire that call directly into the
+  large-library measurement path. First provide or obtain a reviewed
+  block-at-a-time decoder interface, then connect it to the measurement
+  engine's bounded working-set/cache design. If a pull/block API cannot be
+  established, impose an explicit per-file memory ceiling and report that
+  direct decode is unavailable for larger files.
+- **Coverage constraint:** the decoder's own documentation identifies gaps in
+  real-world validation for some uncommon block types and file variants.
+  Treat decode success as necessary but not sufficient: validate header fields,
+  exact frame count, channel layout, finite float values, truncation and known
+  reference fixtures before allowing a source into a measured preset.
 - **NKX Monolith:** NKX is a container holding Kontakt resources; an NCW decoder
   does not index or unpack NKX. A separate NKX container/index reader is needed
   before its contained sample payloads can be supplied to the NCW decoder.
@@ -116,7 +131,12 @@ https://github.com/maxton/nkxtract
 - Show a preview of discovered programs, groups, zones, velocity/key coverage,
   sample counts, unsupported resources and missing references before measuring.
 - Run analysis locally using bounded memory and a streaming decode cache.
-- Generate the existing .fmpreset and optional .kontaktbank outputs.
+- Keep compressed source references where possible. The current .kontaktbank
+  format stores PCM; do not silently expand a multi-gigabyte compressed library
+  into a similarly large companion file. Add a compressed-source/streaming
+  bank option or require an explicit storage estimate and user choice.
+- Generate the existing .fmpreset and optional .kontaktbank outputs only
+  after sample mapping, decode coverage and storage requirements are validated.
 - Keep source samples at their original location; never rewrite the library.
 - Preserve full provenance, source hashes, incomplete-coverage warnings and
   unsupported Kontakt behavior in the acoustic sidecar.
