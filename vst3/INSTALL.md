@@ -20,14 +20,24 @@ folder:
 py -3 -m pip install -r ".\\PURE PIANO.vst3\\Contents\\Resources\\requirements-measurement.txt"
 ```
 
-A Kontakt .nki or .ncw container is not imported or decrypted. Use the
+A Kontakt `.nki` or `.ncw` container is not imported or decrypted. Use the
 KSP zone exporter at `kontakt/PURE_PIANO_KONTAKT_ZONE_EXPORTER.ksp` in the
-extracted VST3 ZIP to save an .nka map, then provide authorized lossless WAV/AIFF/FLAC audio
-alongside it. The importer measures root-key-transposed zone
-takes and retains fades, groups and loops as metadata; round-robin takes are
-median-aggregated and are not played as rotating sample variations.
-Measured preset data is embedded in the VST3 component state so DAW projects
-retain the selected tone independently of the original preset file.
+extracted VST3 ZIP to save an `.nka` map, then provide authorized lossless
+WAV/AIFF/FLAC audio alongside it. The importer creates a parameter-only
+`.fmpreset` and a same-stem `.kontaktbank` containing the authorized source
+PCM and zone mappings. When both files are present, loading the `.fmpreset`
+automatically loads its companion bank. The playback layer supports ordered
+Cycle Round Robin classes, root-key/tuning playback, key/velocity fades,
+sample start/end markers, normalized MIDI CC1 Sample Start offset, loop modes
+1–4, repeat counts/tuning, and microsecond loop crossfades. It uses PURE
+PIANO's equal-power fades and linear PCM interpolation rather than Kontakt's
+proprietary implementation, and renders only the first active loop per zone.
+Random Cycle and other group-start conditions, keyswitch/controller logic,
+arbitrary modulation routing, group envelopes/effects, and One Shot are not
+imported. The VST3 component state embeds both preset and companion-bank
+contents so DAW projects retain the selected tone and mapped samples without
+relying on the original files. The KSP exporter still needs validation inside
+the target Kontakt installation.
 
 ## Install
 
