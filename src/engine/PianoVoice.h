@@ -148,6 +148,8 @@ public:
         note = n;
         age = stamp;
         active = held = true;
+        for (auto& eventVoice : eventVoices_)
+            eventVoice.prepare(sr);
         sustained = dying = damping = false;
         sostenutoLatched = false;
         sustainAmount = 0.f;

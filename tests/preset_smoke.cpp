@@ -406,7 +406,17 @@ int main() {
             !near(roomTransfer.relativeGainDb, -6.0f) ||
             !near(roomTransfer.relativeDelayMs, 1.25f) ||
             !near(roomTransfer.bandGainDb[0], 3.0f)) {
-            std::cerr << "Acoustic event variants or microphone v4 data did not round-trip.\\n";
+            std::cerr << "Acoustic v4 mismatch: cents=" << PianoModel::lookup(60, 80).cents
+                      << " variants=" << PianoModel::acousticEventVariantCount(kAcousticHammer, 60, 80)
+                      << " event0=" << hammer.masterGain
+                      << " eventDelay=" << hammer.onsetDelaySeconds
+                      << " mode=" << hammer.modes[0].frequencyHz
+                      << " microphones=" << PianoModel::microphoneCount()
+                      << " refIndex=" << PianoModel::referenceMicrophoneIndex()
+                      << " roomId=" << roomMic.id
+                      << " roomGain=" << roomTransfer.relativeGainDb
+                      << " roomDelay=" << roomTransfer.relativeDelayMs
+                      << " roomBand=" << roomTransfer.bandGainDb[0] << "\\n";
             return 17;
         }
     }

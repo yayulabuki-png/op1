@@ -82,7 +82,9 @@ int main() {
             postOnsetPeak = std::max(postOnsetPeak, value);
     }
     if (preOnsetPeak > 1e-9f || postOnsetPeak <= 1e-8f) {
-        std::fprintf(stderr, "Measured event onset-delay scheduling failed.\\n");
+        std::fprintf(stderr,
+            "Measured event onset-delay scheduling failed: pre=%.9g post=%.9g active=%d\\n",
+            preOnsetPeak, postOnsetPeak, delayedVoice.active() ? 1 : 0);
         return 7;
     }
 
@@ -162,7 +164,9 @@ int main() {
         std::fabs(mixL[96] - 0.5f) > 1e-3f ||
         std::fabs(mixR[96] - 0.5f) > 1e-3f ||
         !mixer.blend()) {
-        std::fprintf(stderr, "Reference/room microphone blend failed.\\n");
+        std::fprintf(stderr,
+            "Reference/room microphone blend failed: l0=%.9g r0=%.9g l96=%.9g r96=%.9g blend=%.9g\\n",
+            mixL[0], mixR[0], mixL[96], mixR[96], mixer.blend());
         return 6;
     }
 
