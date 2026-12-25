@@ -3949,7 +3949,7 @@ public:
             }
 
             // Sustained 128-note benchmark: warm the renderer, then collect
-            // per-callback latency over 1024 consecutive 96 kHz / 256-frame
+            // per-callback latency over 1024 consecutive 96 kHz / 128-frame
             // blocks for a more stable tail-latency estimate.
             CommandQueue sustainedQueue;
             auto sustainedRenderer =
