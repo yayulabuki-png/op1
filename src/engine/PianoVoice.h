@@ -314,7 +314,10 @@ public:
             (sustainAmount > 0.005f || sostenutoLatched);
         triggerMeasuredEvent(2, kAcousticKeyUp, 80);
         triggerMeasuredEvent(4, kAcousticRelease, 80);
-        if (note < 90 && !sustained) {
+        // The sostenuto latch keeps this note's dampers lifted. Sustain
+        // pedal depth, in contrast, is continuous: even a partly raised pedal
+        // must use the corresponding interpolated damper time constant.
+        if (note < 90 && !sostenutoLatched) {
             beginDamper();
             triggerMeasuredEvent(3, kAcousticDamperContact, 80);
             triggerMeasuredEvent(8, kAcousticDamperReturn, 80);
@@ -331,16 +334,15 @@ public:
         sustainAmount = std::isfinite(amount) ? std::clamp(amount, 0.f, 1.f) : 0.f;
         sustained = note < 90 && !held &&
             (sustainAmount > 0.005f || sostenutoLatched);
-        if (!held && note < 90) {
+        if (!held && note < 90 && !sostenutoLatched) {
+            if (!damping)
+                beginDamper();
+            else
+                updateDamperSteps(sustainAmount);
+
             if (wasProtected && !sustained) {
-                if (!damping)
-                    beginDamper();
                 triggerMeasuredEvent(3, kAcousticDamperContact, 80);
                 triggerMeasuredEvent(8, kAcousticDamperReturn, 80);
-            } else if (!damping && !sustained) {
-                beginDamper();
-            } else if (damping) {
-                updateDamperSteps(sustainAmount);
             }
         }
     }
@@ -356,14 +358,14 @@ public:
         if (!wasLatched || held || note >= 90)
             return;
         sustained = sustainAmount > 0.005f;
-        if (!sustained) {
-            if (!damping)
-                beginDamper();
-            triggerMeasuredEvent(3, kAcousticDamperContact, 80);
-            triggerMeasuredEvent(8, kAcousticDamperReturn, 80);
-        } else if (damping) {
+        // Once sostenuto is lifted, resume the current continuous sustain-pedal
+        // depth rather than treating every nonzero value as fully open.
+        if (!damping)
+            beginDamper();
+        else
             updateDamperSteps(sustainAmount);
-        }
+        triggerMeasuredEvent(3, kAcousticDamperContact, 80);
+        triggerMeasuredEvent(8, kAcousticDamperReturn, 80);
     }
 
     float sustainPedalAmount() const { return sustainAmount; }
