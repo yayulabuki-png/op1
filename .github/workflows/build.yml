@@ -2,7 +2,7 @@ name: build
 
 on:
   push:
-    branches: [main, master, 'improve/**']
+    branches: [main, master, 'improve/**', 'feature/**']
   pull_request:
     branches: [main, master]
   workflow_dispatch:
