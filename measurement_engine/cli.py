@@ -22,7 +22,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from tools import generate_meta_piano_data as analysis
 from measurement_engine.preset import write_preset
 
-SUPPORTED = {".wav", ".aif", ".aiff"}
+SUPPORTED = {".wav", ".aif", ".aiff", ".flac"}
 NOTE_PC = {"C": 0, "Cs": 1, "D": 2, "Ds": 3, "E": 4, "F": 5,
            "Fs": 6, "G": 7, "Gs": 8, "A": 9, "As": 10, "B": 11}
 NOTE_NAMES = ("C", "Cs", "D", "Ds", "E", "F", "Fs", "G", "Gs", "A", "As", "B")
