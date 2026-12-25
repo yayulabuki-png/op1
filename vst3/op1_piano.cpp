@@ -1329,6 +1329,17 @@ private:
                        directory / L"02-Salamander-Grand.fmpreset";
     }
 
+    std::filesystem::path salamanderPresetLoadPath() const {
+        const auto userPreset = salamanderPresetPath();
+        if (!userPreset.empty() && std::filesystem::is_regular_file(userPreset))
+            return userPreset;
+        const auto resources = resourcesDirectory();
+        const auto packaged = resources / L"Presets" / L"02-Salamander-Grand.fmpreset";
+        if (!resources.empty() && std::filesystem::is_regular_file(packaged))
+            return packaged;
+        return userPreset;
+    }
+
     void loadPresetDialog() {
         std::filesystem::path path;
         if (!choosePresetInput(path, hwnd_))
@@ -1345,7 +1356,7 @@ private:
     }
 
     void loadSalamanderPreset() {
-        const auto path = salamanderPresetPath();
+        const auto path = salamanderPresetLoadPath();
         if (path.empty() || !std::filesystem::is_regular_file(path)) {
             MessageBoxW(hwnd_,
                 L"Preset 2 has not been measured yet. Use Measurement > Measure Salamander Grand SFZ package first.",
