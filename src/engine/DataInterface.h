@@ -152,6 +152,20 @@ struct PianoModel {
         return preset.acousticEventVariantCount(eventId, note, velocity);
     }
 
+    static bool loadKontaktPlaybackBankFromBytes(
+        const void* bytes, size_t size, std::string* error = nullptr) {
+        return detail::RuntimePresetStore::loadKontaktPlaybackBankBytes(
+            bytes, size, error);
+    }
+
+    static std::shared_ptr<const KontaktPlaybackBank> kontaktPlaybackBank() noexcept {
+        return detail::RuntimePresetStore::kontaktPlaybackBank();
+    }
+
+    static void clearKontaktPlaybackBank() noexcept {
+        detail::RuntimePresetStore::clearKontaktPlaybackBank();
+    }
+
     static size_t microphoneCount() noexcept {
         const auto preset = detail::RuntimePresetStore::acquire();
         return preset.microphoneCount();
