@@ -22,6 +22,7 @@ try {
     $measurementResources = Join-Path $installed 'Contents/Resources'
     foreach ($relative in @(
         'measurement_engine/cli.py',
+        'measurement_engine/sfz.py',
         'measurement_engine/preset.py',
         'measurement_engine/sample-map-template.csv',
         'requirements-measurement.txt',
