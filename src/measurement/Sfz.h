@@ -61,4 +61,20 @@ SfzMapResult prepareSfzProfiles(
     const SfzMapProgressCallback& progress = {},
     const std::atomic<bool>* cancel = nullptr);
 
+// Shared bounded transform primitives used by static SFZ and the native
+// Kontakt KSP zone-map importer.
+void limitMeasurementResampleRatio(
+    double ratio, std::uint32_t maximumDenominator,
+    std::uint32_t& numerator, std::uint32_t& denominator);
+bool resampleMeasurementAudio(
+    const std::vector<double>& source, std::uint32_t channels,
+    std::uint32_t up, std::uint32_t down, std::uint64_t maximumFrames,
+    std::vector<double>& output, std::string& error,
+    const std::atomic<bool>* cancel = nullptr);
+bool writeMeasurementFloat64Wave(
+    const std::filesystem::path& path, const std::vector<double>& samples,
+    std::uint32_t sampleRate, std::uint32_t channels,
+    std::uint64_t maximumBytes, std::uint64_t& bytesWritten,
+    std::string& error);
+
 } // namespace fmvst::measurement
