@@ -427,8 +427,9 @@ def _read_audio_to_memmap(
 
     temp_root.mkdir(parents=True, exist_ok=True)
     path = temp_root / "source-audio-float64.bin"
-    audio = np.memmap(path, dtype=np.float64, mode="w+", shape=(frames, channels))
+    audio = None
     try:
+        audio = np.memmap(path, dtype=np.float64, mode="w+", shape=(frames, channels))
         with sf.SoundFile(_audio_source(payload), mode="r") as reader:
             if (
                 int(reader.frames) != frames
@@ -453,7 +454,11 @@ def _read_audio_to_memmap(
         audio.flush()
         return audio
     except BaseException:
-        del audio
+        if audio is not None:
+            try:
+                audio._mmap.close()
+            except Exception:
+                pass
         try:
             path.unlink()
         except OSError:
