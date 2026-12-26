@@ -62,9 +62,7 @@ private:
     T* value_ = nullptr;
 };
 
-inline const GUID& dialogClientGuid() noexcept {
-    // A stable identity lets Windows remember the last measurement folder
-    // independently of unrelated Open/Save dialogs in the DAW or desktop app.
+inline const GUID& folderPickerClientGuid() noexcept {
     static const GUID value = {
         0x74e2a935, 0xe4d8, 0x4bc2,
         {0x9f, 0x46, 0x6e, 0x3d, 0x2c, 0xa8, 0x91, 0x50}
@@ -72,8 +70,25 @@ inline const GUID& dialogClientGuid() noexcept {
     return value;
 }
 
+inline const GUID& mappingPickerClientGuid() noexcept {
+    static const GUID value = {
+        0xa54b2d81, 0xe9a4, 0x4792,
+        {0x8f, 0x21, 0x4a, 0x0e, 0x35, 0x8b, 0xc6, 0x73}
+    };
+    return value;
+}
+
+inline const GUID& presetSaveClientGuid() noexcept {
+    static const GUID value = {
+        0x2f08c6d1, 0x7a45, 0x4df0,
+        {0xa4, 0x18, 0x6d, 0x93, 0x20, 0xf7, 0x5b, 0x2e}
+    };
+    return value;
+}
+
 inline void setStartingFolder(IFileDialog* dialog,
-                              const std::filesystem::path& folder) {
+                              const std::filesystem::path& folder,
+                              bool force = false) {
     if (dialog == nullptr || folder.empty())
         return;
     std::error_code error;
@@ -82,9 +97,12 @@ inline void setStartingFolder(IFileDialog* dialog,
     ComRelease<IShellItem> item;
     if (SUCCEEDED(SHCreateItemFromParsingName(
             folder.c_str(), nullptr, IID_PPV_ARGS(item.put())))) {
-        // SetDefaultFolder respects the user's remembered location when one
-        // exists, while providing the last selected library on first use.
-        dialog->SetDefaultFolder(item.get());
+        // The folder browser remembers its own last-used location. Map and
+        // Save dialogs force the just-selected library as their starting point.
+        if (force)
+            dialog->SetFolder(item.get());
+        else
+            dialog->SetDefaultFolder(item.get());
     }
 }
 
@@ -119,7 +137,7 @@ inline bool chooseFolder(std::filesystem::path& folder, HWND owner,
     if (FAILED(dialog->SetOptions(options)))
         return false;
 
-    dialog->SetClientGuid(dialogClientGuid());
+    dialog->SetClientGuid(folderPickerClientGuid());
     dialog->SetTitle(L"Choose a piano sample library");
     dialog->SetOkButtonLabel(L"Use this folder");
     setStartingFolder(dialog.get(), lastFolder);
@@ -155,10 +173,10 @@ inline bool chooseMapping(std::filesystem::path& mapping, HWND owner,
     options |= FOS_FORCEFILESYSTEM | FOS_FILEMUSTEXIST | FOS_PATHMUSTEXIST | FOS_NOCHANGEDIR;
     if (FAILED(dialog->SetOptions(options)))
         return false;
-    dialog->SetClientGuid(dialogClientGuid());
+    dialog->SetClientGuid(mappingPickerClientGuid());
     dialog->SetTitle(L"Choose an optional sample mapping file");
     dialog->SetOkButtonLabel(L"Use this map");
-    setStartingFolder(dialog.get(), initialFolder);
+    setStartingFolder(dialog.get(), initialFolder, true);
 
     if (FAILED(dialog->Show(owner)))
         return false;
@@ -192,10 +210,10 @@ inline bool choosePresetOutput(std::filesystem::path& output, HWND owner,
     options |= FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST | FOS_OVERWRITEPROMPT | FOS_NOCHANGEDIR;
     if (FAILED(dialog->SetOptions(options)))
         return false;
-    dialog->SetClientGuid(dialogClientGuid());
+    dialog->SetClientGuid(presetSaveClientGuid());
     dialog->SetTitle(L"Save your measured piano tone");
     dialog->SetOkButtonLabel(L"Save preset");
-    setStartingFolder(dialog.get(), folder);
+    setStartingFolder(dialog.get(), folder, true);
 
     if (FAILED(dialog->Show(owner)))
         return false;
