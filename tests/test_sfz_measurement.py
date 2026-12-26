@@ -253,5 +253,56 @@ volume=-1
             self.assertIn("A4 recorded.wav", report["sfz_source_sha256"])
 
 
+
+    def test_cli_auto_detects_single_sfz_without_mapping_csv(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            self._write_sample(root / "Samples" / "A4 recorded.wav")
+            sfz = root / "Grand Piano.sfz"
+            sfz.write_text(
+                "<control>\\ndefault_path=Samples\\n"
+                "<region>\\nsample=A4 recorded.wav\\n"
+                "pitch_keycenter=69\\nkey=A4\\n"
+                "lovel=1\\nhivel=127\\n",
+                encoding="utf-8",
+            )
+            output = root / "Auto Detected.fmpreset"
+
+            # The GUI's folder-only workflow discovers the one main SFZ map.
+            result = main([
+                "--input-dir", str(root),
+                "--output", str(output),
+                "--name", "SFZ Auto Detect",
+                "--workers", "1",
+            ])
+
+            self.assertEqual(result, 0)
+            report = json.loads(
+                output.with_suffix(".fmpreset.json").read_text(encoding="utf-8")
+            )
+            self.assertIsNone(report["mapping_csv"])
+            self.assertEqual(report["sfz_map"], sfz.name)
+            self.assertEqual(report["sfz_region_count"], 1)
+            self.assertEqual(report["sfz_profile_count"], 1)
+
+    def test_cli_requires_explicit_selection_when_multiple_root_sfz_maps_exist(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for name in ("Grand Piano.sfz", "Upright Piano.sfz"):
+                (root / name).write_text(
+                    "<region>\\nsample=missing.wav\\npitch_keycenter=69\\nkey=69\\n",
+                    encoding="utf-8",
+                )
+            output = root / "Ambiguous.fmpreset"
+
+            result = main([
+                "--input-dir", str(root),
+                "--output", str(output),
+                "--workers", "1",
+            ])
+
+            self.assertEqual(result, 2)
+            self.assertFalse(output.exists())
+
 if __name__ == "__main__":
     unittest.main()
