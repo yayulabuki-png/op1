@@ -698,7 +698,7 @@ def measure_kontakt_zone_map(
                 }],
                 "recordings": recordings,
             }, manifest_stream, ensure_ascii=False, indent=2)
-            manifest_stream.write("\\n")
+            manifest_stream.write("\n")
 
         report = measure_library_manifest(
             audio_dir, manifest_path, output, preset_name, body_modes_file,
@@ -763,7 +763,7 @@ def measure_kontakt_zone_map(
     sidecar["kontakt_zone_measurement"] = kontakt_metadata
     with sidecar_path.open("w", encoding="utf-8") as sidecar_stream:
         json.dump(sidecar, sidecar_stream, ensure_ascii=False, indent=2)
-        sidecar_stream.write("\\n")
+        sidecar_stream.write("\n")
     report["kontakt_zone_measurement"] = {
         key: value for key, value in kontakt_metadata.items()
         if key != "zone_metadata"
@@ -785,5 +785,5 @@ def measure_kontakt_zone_map(
     report_path = output.with_suffix(output.suffix + ".json")
     with report_path.open("w", encoding="utf-8") as report_stream:
         json.dump(report, report_stream, ensure_ascii=False, indent=2)
-        report_stream.write("\\n")
+        report_stream.write("\n")
     return report
