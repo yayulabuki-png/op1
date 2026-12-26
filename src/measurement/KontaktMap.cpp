@@ -300,16 +300,16 @@ bool resolveSample(const std::filesystem::path& root,
         return true;
     };
 
-    if (candidate.is_absolute()) {
-        if (accept(candidate))
-            return true;
-        error = "Kontakt zone " + std::to_string(zone.zoneId) +
-            ": sample path is not an accessible WAV/AIFF/CAF/AU file inside the selected folder: " +
-            raw;
-        return false;
-    }
+    // The KSP exporter records Kontakt's absolute source path. When a user
+    // has copied an authorized PCM export into the selected folder, that old
+    // path may no longer exist or may be outside the selection. In that case
+    // only the basename is used for a unique, sandboxed same-stem lookup below.
+    if (candidate.is_absolute() && accept(candidate))
+        return true;
 
-    const auto direct = rootCanonical / candidate;
+    const std::filesystem::path relativeCandidate = candidate.is_absolute()
+        ? candidate.filename() : candidate;
+    const auto direct = rootCanonical / relativeCandidate;
     const auto directNormal = direct.lexically_normal();
     if (!pathIsWithin(directNormal, rootCanonical)) {
         error = "Kontakt zone " + std::to_string(zone.zoneId) +
@@ -655,9 +655,15 @@ KontaktMapResult prepareKontaktProfiles(
             static_cast<std::size_t>(zoneStart) * sourceInfo.channels;
         const std::size_t endSample =
             static_cast<std::size_t>(zoneEnd) * sourceInfo.channels;
-        std::vector<double> analysisSource(
-            sourceAudio.begin() + static_cast<std::ptrdiff_t>(firstSample),
-            sourceAudio.begin() + static_cast<std::ptrdiff_t>(endSample));
+        // Crop the decoded source in place so a large Kontakt sample does not
+        // require a second full-sized PCM allocation.
+        sourceAudio.erase(
+            sourceAudio.begin() + static_cast<std::ptrdiff_t>(endSample),
+            sourceAudio.end());
+        sourceAudio.erase(
+            sourceAudio.begin(),
+            sourceAudio.begin() + static_cast<std::ptrdiff_t>(firstSample));
+        std::vector<double> analysisSource = std::move(sourceAudio);
         const std::uint64_t analysisSourceFrames = zoneEnd - zoneStart;
         const double zonePan = std::clamp(
             static_cast<double>(zone.panRaw) / 1000.0, -1.0, 1.0);
