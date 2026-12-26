@@ -56,6 +56,22 @@ if(WIN32)
       set(INSTALL_MANPAGES OFF)
       set(INSTALL_PKGCONFIG_MODULES OFF)
       set(INSTALL_CMAKE_CONFIG_MODULE OFF)
+
+      # libFLAC 1.4.3's legacy CMake policy scope may reset normal variables
+      # inside option(). Cache entries make the minimal static configuration
+      # deterministic even when CMP0077 is reset in a nested CMake function.
+      set(BUILD_CXXLIBS OFF CACHE BOOL "Disable libFLAC++" FORCE)
+      set(BUILD_PROGRAMS OFF CACHE BOOL "Disable libFLAC command-line tools" FORCE)
+      set(BUILD_EXAMPLES OFF CACHE BOOL "Disable libFLAC examples" FORCE)
+      set(BUILD_TESTING OFF CACHE BOOL "Disable libFLAC upstream tests" FORCE)
+      set(BUILD_DOCS OFF CACHE BOOL "Disable libFLAC documentation" FORCE)
+      set(WITH_OGG OFF CACHE BOOL "Disable Ogg FLAC" FORCE)
+      set(BUILD_SHARED_LIBS OFF CACHE BOOL "Build static libraries" FORCE)
+      set(WITH_FORTIFY_SOURCE OFF CACHE BOOL "Disable optional fortify flags" FORCE)
+      set(WITH_STACK_PROTECTOR OFF CACHE BOOL "Disable optional stack protector flags" FORCE)
+      set(INSTALL_MANPAGES OFF CACHE BOOL "Disable libFLAC manpages" FORCE)
+      set(INSTALL_PKGCONFIG_MODULES OFF CACHE BOOL "Disable libFLAC pkg-config files" FORCE)
+      set(INSTALL_CMAKE_CONFIG_MODULE OFF CACHE BOOL "Disable libFLAC CMake package files" FORCE)
       FetchContent_Declare(flac
         GIT_REPOSITORY https://github.com/xiph/flac.git
         # GIT_SHALLOW only accepts named branches/tags; retain the exact
