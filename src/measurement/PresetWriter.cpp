@@ -493,7 +493,12 @@ bool writeAuditSidecar(const std::vector<StableNoteAnalysis>& measurements,
                << "        \"midi\": " << item.midi << ",\n"
                << "        \"velocity\": " << item.velocity << ",\n"
                << "        \"sample_rate_hz\": " << item.sampleRate << ",\n"
-               << "        \"sample_subtype\": \"lossless PCM or IEEE float\",\n"
+               << "        \"sample_subtype\": ";
+        jsonString(stream, audioEncodingName(item.encoding));
+        stream << ",\n"
+               << "        \"container\": ";
+        jsonString(stream, audioContainerName(item.container));
+        stream << ",\n"
                << "        \"channels\": " << item.channels << ",\n"
                << "        \"analysis_channel\": ";
         jsonString(stream, analysisChannelName(item.analysisChannel));
