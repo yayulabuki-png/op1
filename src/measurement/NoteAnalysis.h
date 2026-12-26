@@ -50,6 +50,7 @@ struct StableNoteAnalysis {
     AnalysisChannel analysisChannel = AnalysisChannel::Mono;
     double durationSeconds = 0.0;
     double sampleRms = 0.0;
+    double sustainGain = 1.0;
     double signalPeak = 0.0;
     double audioPeak = 0.0;
     double clippingFraction = 0.0;
