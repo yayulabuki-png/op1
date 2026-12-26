@@ -693,12 +693,15 @@ struct FlacDecoderState {
     std::uint32_t channels = 0;
     std::uint32_t bitsPerSample = 0;
     std::uint32_t sampleRate = 0;
+    std::uint32_t maximumBlockSize = 0;
     std::uint64_t totalFrames = 0;
     std::uint64_t position = 0;
+    std::uint64_t seekTarget = 0;
     std::vector<double> samples;
     std::uint32_t cachedFrames = 0;
     std::uint32_t cacheOffset = 0;
     bool streamInfoReceived = false;
+    bool seekInProgress = false;
     std::string callbackError;
 };
 
@@ -727,18 +730,49 @@ FLAC__StreamDecoderWriteStatus flacWriteCallback(
             return FLAC__STREAM_DECODER_WRITE_STATUS_ABORT;
         }
 
+        const std::uint64_t frameStart =
+            frame->header.number_type == FLAC__FRAME_NUMBER_TYPE_SAMPLE_NUMBER
+                ? frame->header.number.sample_number
+                : static_cast<std::uint64_t>(frame->header.number.frame_number) *
+                    state->maximumBlockSize;
+        const std::uint64_t frameEnd = frameStart + frames;
+        if (frameEnd > state->totalFrames) {
+            state->callbackError =
+                "FLAC frame extends beyond the STREAMINFO sample count.";
+            return FLAC__STREAM_DECODER_WRITE_STATUS_ABORT;
+        }
+        std::uint32_t firstFrame = 0;
+        if (state->seekInProgress) {
+            if (frameEnd <= state->seekTarget)
+                return FLAC__STREAM_DECODER_WRITE_STATUS_CONTINUE;
+            if (frameStart > state->seekTarget) {
+                state->callbackError =
+                    "FLAC seeking skipped past the requested sample position.";
+                return FLAC__STREAM_DECODER_WRITE_STATUS_ABORT;
+            }
+            firstFrame = static_cast<std::uint32_t>(
+                state->seekTarget - frameStart);
+            state->seekInProgress = false;
+        } else if (frameStart != state->position) {
+            state->callbackError =
+                "FLAC frame sequence is discontinuous at the current sample position.";
+            return FLAC__STREAM_DECODER_WRITE_STATUS_ABORT;
+        }
+
+        const std::uint32_t outputFrames = frames - firstFrame;
         const std::size_t values =
-            static_cast<std::size_t>(frames) * channelCount;
+            static_cast<std::size_t>(outputFrames) * channelCount;
         state->samples.resize(values);
         const double denominator = static_cast<double>(
             std::uint64_t{1} << (depth - 1u));
-        for (std::uint32_t frameIndex = 0; frameIndex < frames; ++frameIndex) {
+        for (std::uint32_t frameIndex = 0; frameIndex < outputFrames; ++frameIndex) {
             for (std::uint32_t channel = 0; channel < channelCount; ++channel) {
                 if (channels[channel] == nullptr) {
                     state->callbackError = "FLAC decoder returned a null channel buffer.";
                     return FLAC__STREAM_DECODER_WRITE_STATUS_ABORT;
                 }
-                const std::int32_t value = channels[channel][frameIndex];
+                const std::int32_t value =
+                    channels[channel][frameIndex + firstFrame];
                 const std::int64_t lower =
                     -(std::int64_t{1} << (depth - 1u));
                 const std::int64_t upper =
@@ -753,7 +787,7 @@ FLAC__StreamDecoderWriteStatus flacWriteCallback(
                         static_cast<double>(value) / denominator;
             }
         }
-        state->cachedFrames = frames;
+        state->cachedFrames = outputFrames;
         state->cacheOffset = 0;
         return FLAC__STREAM_DECODER_WRITE_STATUS_CONTINUE;
     } catch (...) {
@@ -773,6 +807,7 @@ void flacMetadataCallback(
     state->channels = streamInfo.channels;
     state->bitsPerSample = streamInfo.bits_per_sample;
     state->sampleRate = streamInfo.sample_rate;
+    state->maximumBlockSize = streamInfo.max_blocksize;
     state->totalFrames = streamInfo.total_samples;
     state->streamInfoReceived = true;
 }
@@ -819,7 +854,18 @@ bool readFlacFrames(FlacDecoderState& state, double* destination,
             state.cachedFrames = 0;
             state.cacheOffset = 0;
             state.callbackError.clear();
-            if (!FLAC__stream_decoder_process_single(state.decoder)) {
+            const FLAC__bool processed =
+                FLAC__stream_decoder_process_single(state.decoder);
+            const auto decoderStatus =
+                FLAC__stream_decoder_get_state(state.decoder);
+            if (!processed) {
+                if (decoderStatus == FLAC__STREAM_DECODER_END_OF_STREAM) {
+                    if (state.position == state.totalFrames)
+                        break;
+                    setError(error, "flac-stream-truncated",
+                        "FLAC stream ended before the STREAMINFO sample count.");
+                    return false;
+                }
                 const auto decoderState =
                     FLAC__stream_decoder_get_resolved_state_string(state.decoder);
                 setError(error, "flac-decode-failed",
@@ -836,9 +882,15 @@ bool readFlacFrames(FlacDecoderState& state, double* destination,
                 return false;
             }
             if (state.cachedFrames == 0) {
-                if (FLAC__stream_decoder_get_state(state.decoder) ==
-                    FLAC__STREAM_DECODER_END_OF_STREAM)
-                    break;
+                if (decoderStatus == FLAC__STREAM_DECODER_END_OF_STREAM) {
+                    if (state.position == state.totalFrames)
+                        break;
+                    setError(error, "flac-stream-truncated",
+                        "FLAC stream ended before the STREAMINFO sample count.");
+                    return false;
+                }
+                if (state.seekInProgress)
+                    continue;
                 const auto decoderState =
                     FLAC__stream_decoder_get_resolved_state_string(state.decoder);
                 setError(error, "flac-frame-missing",
@@ -1002,6 +1054,7 @@ std::unique_ptr<AudioFileReader> AudioFileReader::open(
         if (!flac.streamInfoReceived || flac.totalFrames == 0 ||
             flac.channels == 0 || flac.channels > 2 ||
             flac.sampleRate < 8000 || flac.sampleRate > 768000 ||
+            flac.maximumBlockSize == 0 || flac.maximumBlockSize > 65536 ||
             (flac.bitsPerSample != 16 && flac.bitsPerSample != 24 &&
              flac.bitsPerSample != 32)) {
             setError(error, "unsupported-flac-streaminfo",
@@ -1165,10 +1218,13 @@ bool AudioFileReader::seekFrame(std::uint64_t frame, AudioFileError& error) {
         flac.callbackError.clear();
         if (frame == flac.totalFrames) {
             flac.position = frame;
+            flac.seekInProgress = false;
             return true;
         }
         const std::uint64_t previousPosition = flac.position;
         flac.position = frame;
+        flac.seekTarget = frame;
+        flac.seekInProgress = true;
         if (!FLAC__stream_decoder_seek_absolute(flac.decoder, frame) ||
             !flac.callbackError.empty()) {
             const auto decoderState =
@@ -1180,6 +1236,7 @@ bool AudioFileReader::seekFrame(std::uint64_t frame, AudioFileError& error) {
                         ? std::string("Could not seek in FLAC stream: ") + decoderState
                         : "Could not seek in FLAC stream."));
             flac.position = previousPosition;
+            flac.seekInProgress = false;
             flac.samples.clear();
             flac.cachedFrames = 0;
             flac.cacheOffset = 0;
