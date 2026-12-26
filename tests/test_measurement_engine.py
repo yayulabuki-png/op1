@@ -377,7 +377,7 @@ class ArchiveStreamingTests(unittest.TestCase):
         with zipfile.ZipFile(archive_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
             zf.writestr(sample_name, sample_bytes)
             if checksum:
-                manifest = f"{hashlib.sha256(sample_bytes).hexdigest()}  {sample_name}\\n"
+                manifest = f"{hashlib.sha256(sample_bytes).hexdigest()}  {sample_name}\n"
                 zf.writestr("SHA256SUMS", manifest)
         return sample_name
 
@@ -452,6 +452,49 @@ class ArchiveStreamingTests(unittest.TestCase):
             self.assertEqual(len(seen_paths), 1)
             self.assertFalse(seen_paths[0].exists())
             self.assertEqual(list(analysis_root.iterdir()), [])
+
+    def test_zip_member_real_audio_measurement_matches_direct_path(self):
+        sample_rate = 48000
+        time = np.arange(sample_rate * 2, dtype=np.float64) / sample_rate
+        envelope = np.exp(-time * 1.15)
+        left = envelope * (
+            0.55 * np.sin(2.0 * np.pi * 440.0 * time)
+            + 0.16 * np.sin(2.0 * np.pi * 880.0 * time + 0.3)
+        )
+        right = envelope * (
+            0.48 * np.sin(2.0 * np.pi * 440.0 * time + 0.04)
+            + 0.14 * np.sin(2.0 * np.pi * 880.0 * time + 0.5)
+        )
+        audio = np.column_stack((left, right))
+        sample_name = "INSPiano_Vel03_A4_01.wav"
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source_path = root / sample_name
+            sf.write(source_path, audio, sample_rate, format="WAV", subtype="PCM_24")
+            sample_bytes = source_path.read_bytes()
+            archive_path = root / "samples.zip"
+            with zipfile.ZipFile(archive_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+                zf.write(source_path, sample_name)
+
+            expected = analysis.analyze_wav(sample_name, source_path)
+            with zipfile.ZipFile(archive_path) as zf:
+                actual = analysis.analyze_zip_member(
+                    zf, sample_name, root / "analysis-temp",
+                    hashlib.sha256(sample_bytes).hexdigest(),
+                )
+
+            self.assertEqual(actual["sha256"], expected["sha256"])
+            for key in (
+                "midi", "layer", "sample_rate", "subtype", "channels",
+                "analysis_channel", "pitch_cents", "sample_rms",
+                "stereo_corr", "stereo_width_db",
+            ):
+                self.assertEqual(actual[key], expected[key])
+            np.testing.assert_allclose(
+                actual["envelope"], expected["envelope"], rtol=0.0, atol=0.0
+            )
+            self.assertEqual(list((root / "analysis-temp").iterdir()), [])
 
     def test_zip_checksum_mismatch_fails_before_analysis_and_cleans_temp_file(self):
         sample_bytes = bytes(range(251)) * 100
