@@ -378,6 +378,23 @@ bool analyzePartialTrajectories(
             }
         }
 
+        if (timeIndex == 10) {
+            result.bodyFrequenciesHz.resize(residual.size());
+            result.bodyResidual.resize(residual.size());
+            result.bodyResidualLeft.resize(residual.size());
+            result.bodyResidualRight.resize(residual.size());
+            for (std::size_t bin = 0; bin < residual.size(); ++bin) {
+                result.bodyFrequenciesHz[bin] = static_cast<float>(
+                    static_cast<double>(bin) * partialSpectrum.frequencyResolution);
+                result.bodyResidual[bin] = static_cast<float>(residual[bin]);
+                result.bodyResidualLeft[bin] = static_cast<float>(
+                    hasLeftRight ? residualLeft[bin] : residual[bin]);
+                result.bodyResidualRight[bin] = static_cast<float>(
+                    hasLeftRight ? residualRight[bin] : residual[bin]);
+            }
+            result.bodySpectrumComplete = true;
+        }
+
         relayProgress(progress, "Tracking partial time trajectories",
                       result.midi, result.velocity,
                       timeIndex + 1, kNativePartialTrackPointCount);
@@ -833,6 +850,216 @@ bool analyzeStablePianoNote(AudioFileReader& reader, int midi, int velocity,
             reader, result, fundamentalHz, cancel, progress, error))
         return false;
     return true;
+}
+
+BodyModeBank selectBodyModes(
+    const std::vector<StableNoteAnalysis>& measurements) {
+    constexpr std::array<double, kNativeBodyModeCount> fallback {{
+        45.0, 138.6956522, 232.3913043, 326.0869565, 419.7826087,
+        513.4782609, 607.1739130, 700.8695652, 794.5652174,
+        888.2608696, 981.9565217, 1075.652174, 1169.347826,
+        1263.043478, 1356.739130, 1450.434783, 1544.130435,
+        1637.826087, 1731.521739, 1825.217391, 1918.913043,
+        2012.608696, 2106.304348, 2200.0
+    }};
+    BodyModeBank bank;
+    bank.frequenciesHz = fallback;
+
+    std::vector<const StableNoteAnalysis*> preferred;
+    std::vector<const StableNoteAnalysis*> middleRegister;
+    for (const auto& item : measurements) {
+        if (!item.bodySpectrumComplete ||
+            item.bodyFrequenciesHz.size() < 5 ||
+            item.bodyResidual.size() != item.bodyFrequenciesHz.size())
+            continue;
+        if (item.midi >= 48 && item.midi <= 84) {
+            middleRegister.push_back(&item);
+            if (item.velocity == 48 || item.velocity == 80 || item.velocity == 112)
+                preferred.push_back(&item);
+        }
+    }
+    std::vector<const StableNoteAnalysis*> profiles =
+        !preferred.empty() ? preferred : middleRegister;
+    if (profiles.empty()) {
+        for (const auto& item : measurements) {
+            if (item.bodySpectrumComplete &&
+                item.bodyFrequenciesHz.size() >= 5 &&
+                item.bodyResidual.size() == item.bodyFrequenciesHz.size())
+                profiles.push_back(&item);
+        }
+    }
+    if (profiles.empty())
+        return bank;
+
+    const auto* reference = profiles.front();
+    const std::size_t bins = reference->bodyFrequenciesHz.size();
+    std::vector<std::vector<float>> normalizedSpectra;
+    normalizedSpectra.reserve(profiles.size());
+    for (const auto* item : profiles) {
+        if (item->bodyFrequenciesHz.size() != bins ||
+            item->bodyResidual.size() != bins)
+            continue;
+        bool aligned = true;
+        for (std::size_t i = 0; i < bins; ++i) {
+            if (std::abs(item->bodyFrequenciesHz[i] -
+                         reference->bodyFrequenciesHz[i]) > 1e-3f) {
+                aligned = false;
+                break;
+            }
+        }
+        if (!aligned)
+            continue;
+        const float maximum = *std::max_element(
+            item->bodyResidual.begin(), item->bodyResidual.end());
+        const float divisor = std::max(maximum, 1e-12f);
+        std::vector<float> normalized(bins);
+        for (std::size_t i = 0; i < bins; ++i)
+            normalized[i] = item->bodyResidual[i] / divisor;
+        normalizedSpectra.push_back(std::move(normalized));
+    }
+    if (normalizedSpectra.empty())
+        return bank;
+
+    std::vector<double> aggregate(bins, 0.0);
+    std::vector<float> column;
+    column.reserve(normalizedSpectra.size());
+    for (std::size_t bin = 0; bin < bins; ++bin) {
+        column.clear();
+        for (const auto& spectrum : normalizedSpectra)
+            column.push_back(spectrum[bin]);
+        const auto middle = column.begin() +
+            static_cast<std::ptrdiff_t>(column.size() / 2);
+        std::nth_element(column.begin(), middle, column.end());
+        double median = *middle;
+        if ((column.size() & 1u) == 0u) {
+            const auto lower = std::max_element(column.begin(), middle);
+            median = 0.5 * (median + *lower);
+        }
+        aggregate[bin] = median;
+    }
+
+    const auto& frequencies = reference->bodyFrequenciesHz;
+    std::vector<std::size_t> candidates;
+    for (std::size_t i = 2; i + 1 < bins; ++i) {
+        if (frequencies[i] < 45.0f || frequencies[i] >= 2200.0f)
+            continue;
+        if (aggregate[i] >= aggregate[i - 1] &&
+            aggregate[i] > aggregate[i + 1])
+            candidates.push_back(i);
+    }
+    std::sort(candidates.begin(), candidates.end(),
+        [&aggregate](std::size_t left, std::size_t right) {
+            return aggregate[left] > aggregate[right];
+        });
+
+    std::vector<double> selected;
+    selected.reserve(kNativeBodyModeCount);
+    for (const std::size_t index : candidates) {
+        const double frequency = frequencies[index];
+        const bool separated = std::all_of(
+            selected.begin(), selected.end(),
+            [frequency](double old) {
+                return std::abs(frequency - old) >=
+                    std::max(22.0, old * 0.035);
+            });
+        if (separated)
+            selected.push_back(frequency);
+        if (selected.size() == kNativeBodyModeCount)
+            break;
+    }
+    for (const double frequency : fallback) {
+        if (selected.size() == kNativeBodyModeCount)
+            break;
+        const bool separated = std::all_of(
+            selected.begin(), selected.end(),
+            [frequency](double old) {
+                return std::abs(frequency - old) >= 22.0;
+            });
+        if (separated)
+            selected.push_back(frequency);
+    }
+    std::sort(selected.begin(), selected.end());
+    for (std::size_t i = 0; i < kNativeBodyModeCount; ++i)
+        bank.frequenciesHz[i] = selected[i];
+
+    std::vector<double> decays;
+    decays.reserve(measurements.size());
+    for (const auto& item : measurements) {
+        if (std::isfinite(item.decayT20Seconds) &&
+            item.decayT20Seconds > 0.0)
+            decays.push_back(item.decayT20Seconds);
+    }
+    double overallDecay = 3.0;
+    if (!decays.empty()) {
+        std::sort(decays.begin(), decays.end());
+        const std::size_t middle = decays.size() / 2;
+        overallDecay = (decays.size() & 1u)
+            ? decays[middle]
+            : 0.5 * (decays[middle - 1] + decays[middle]);
+    }
+    for (std::size_t i = 0; i < kNativeBodyModeCount; ++i) {
+        bank.decaySeconds[i] = clamp(
+            overallDecay * (0.16 - 0.0035 * static_cast<double>(i)),
+            0.08, 0.65);
+    }
+    bank.selectedFromMeasurements = !candidates.empty();
+    return bank;
+}
+
+void applyBodyModes(StableNoteAnalysis& measurement,
+                    const BodyModeBank& bank) noexcept {
+    measurement.bodyModeAmplitude.fill(0.0);
+    measurement.bodyModePan.fill(0.0);
+    if (!measurement.bodySpectrumComplete ||
+        measurement.bodyFrequenciesHz.empty() ||
+        measurement.bodyResidual.size() != measurement.bodyFrequenciesHz.size() ||
+        measurement.bodyResidualLeft.size() != measurement.bodyFrequenciesHz.size() ||
+        measurement.bodyResidualRight.size() != measurement.bodyFrequenciesHz.size()) {
+        measurement.bodyAnalysisComplete = false;
+        return;
+    }
+
+    const double envelopeAtMeasureTime = interpolateEnvelope(
+        measurement.envelope, kPartialTimes[10]);
+    const double denominator = std::max(
+        measurement.sampleRms * envelopeAtMeasureTime, 1e-12);
+    const auto& frequencies = measurement.bodyFrequenciesHz;
+    for (std::size_t mode = 0; mode < kNativeBodyModeCount; ++mode) {
+        const double centre = bank.frequenciesHz[mode];
+        if (!std::isfinite(centre) || centre <= 0.0)
+            continue;
+        const double radius = std::max(8.0, centre * 0.025);
+        double power = 0.0;
+        double leftPower = 0.0;
+        double rightPower = 0.0;
+        std::size_t count = 0;
+        for (std::size_t i = 0; i < frequencies.size(); ++i) {
+            if (std::abs(static_cast<double>(frequencies[i]) - centre) > radius)
+                continue;
+            const double mono = measurement.bodyResidual[i];
+            power += mono * mono;
+            const double left = measurement.bodyResidualLeft[i];
+            const double right = measurement.bodyResidualRight[i];
+            leftPower += left * left;
+            rightPower += right * right;
+            ++count;
+        }
+        if (count == 0)
+            continue;
+        const double modeRms = std::sqrt(power / static_cast<double>(count));
+        const double normalized = modeRms / denominator;
+        measurement.bodyModeAmplitude[mode] =
+            std::min(0.30, normalized * 0.025);
+        const double leftLevel = std::sqrt(
+            leftPower / static_cast<double>(count));
+        const double rightLevel = std::sqrt(
+            rightPower / static_cast<double>(count));
+        measurement.bodyModePan[mode] = clamp(
+            (rightLevel - leftLevel) /
+            std::max(rightLevel + leftLevel, 1e-15),
+            -0.85, 0.85);
+    }
+    measurement.bodyAnalysisComplete = true;
 }
 
 } // namespace fmvst::measurement
