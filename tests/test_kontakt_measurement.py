@@ -212,6 +212,18 @@ class KontaktZoneMapTests(unittest.TestCase):
             self.assertEqual(len(owners), 1)
             self.assertFalse(Path(owners[0].name).exists())
 
+    def test_playback_bank_rejects_samples_outside_selected_root(self):
+        with tempfile.TemporaryDirectory() as directory:
+            parent = Path(directory)
+            root = parent / "SelectedSamples"
+            root.mkdir()
+            outside = parent / "Outside.wav"
+            outside.write_bytes(b"not audio; path check must happen first")
+            with self.assertRaisesRegex(ValueError, "outside the selected folder"):
+                write_kontakt_playback_bank(
+                    root, [{"zone_id": 7}], {7: outside}, root / "Measured.fmpreset"
+                )
+
     def test_zone_key_range_expands_and_uses_velocity_midpoint(self):
         zones = [{
             "zone_id": 11, "low_key": 58, "high_key": 61,
