@@ -103,6 +103,37 @@ class AcousticFeatureTests(unittest.TestCase):
                     _read(path, max_output_bytes=1024)
                 create_temporary.assert_not_called()
 
+    def test_keyboard_interrupt_cleans_partial_event_memmap(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            path = root / "cancelled.wav"
+            sf.write(path, np.zeros((4096, 2), dtype=np.float64), 48000,
+                     format="WAV", subtype="DOUBLE")
+
+            original_temporary_directory = tempfile.TemporaryDirectory
+            owners = []
+
+            def capture_temporary_directory(*args, **kwargs):
+                owner = original_temporary_directory(*args, **kwargs)
+                owners.append(owner)
+                return owner
+
+            def interrupt_read(reader, *args, **kwargs):
+                raise KeyboardInterrupt("simulated cancellation")
+
+            with (
+                mock.patch(
+                    "measurement_engine.acoustic_features.tempfile.TemporaryDirectory",
+                    side_effect=capture_temporary_directory,
+                ),
+                mock.patch.object(sf.SoundFile, "read", new=interrupt_read),
+            ):
+                with self.assertRaises(KeyboardInterrupt):
+                    _read(path)
+
+            self.assertEqual(len(owners), 1)
+            self.assertFalse(Path(owners[0].name).exists())
+
     def test_non_finite_event_audio_cleans_partial_memmap_directory(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
