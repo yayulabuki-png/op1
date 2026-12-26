@@ -166,8 +166,9 @@ int main() {
     std::ifstream stream(bankPath, std::ios::binary);
     if (!stream)
         return fail("Kontakt playback bank file was not created");
-    std::vector<char> bytes(
-        std::istreambuf_iterator<char>(stream), std::istreambuf_iterator<char>());
+    std::vector<char> bytes;
+    bytes.assign(std::istreambuf_iterator<char>(stream),
+                 std::istreambuf_iterator<char>());
     std::string loadError;
     auto bank = fmvst::KontaktPlaybackBank::load(
         bytes.data(), bytes.size(), &loadError);
