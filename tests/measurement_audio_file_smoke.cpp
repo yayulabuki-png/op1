@@ -205,8 +205,10 @@ int main() {
             }))
         return fail("native stable note analysis failed: " + noteError.message);
     if (!check(noteAnalysis.stableAnalysisComplete &&
-               !noteAnalysis.timeTrajectoryComplete,
-               "stable analyzer did not expose its staged completion state") ||
+               noteAnalysis.timeTrajectoryComplete &&
+               noteAnalysis.noiseAnalysisComplete &&
+               !noteAnalysis.bodyAnalysisComplete,
+               "native analyzer did not expose trajectory/noise completion state") ||
         !check(std::abs(noteAnalysis.pitchCents) < 0.5,
                "native piano pitch estimate is outside the 440 Hz tolerance") ||
         !check(noteAnalysis.detectedPartialCount > 0 &&
@@ -215,14 +217,19 @@ int main() {
         !check(noteAnalysis.searchablePartialCount >=
                noteAnalysis.detectedPartialCount,
                "partial search counters are inconsistent") ||
+        !check(noteAnalysis.partials[0].trajectory.amplitude[0] > 0.0,
+               "native fundamental time trajectory was not measured") ||
+        !check(noteAnalysis.partials[0].trajectory.frequencyRatio[0] > 0.99 &&
+               noteAnalysis.partials[0].trajectory.frequencyRatio[0] < 1.01,
+               "native partial time-frequency ratio is outside tolerance") ||
         !check(noteAnalysis.partials[0].stableRatio > 0.99 &&
                noteAnalysis.partials[0].stableRatio < 1.01,
                "stable fundamental ratio is outside tolerance") ||
         !check(noteAnalysis.partials[0].unisonLevel == 0.0,
                "pure sine fixture was reported as a stable unison pair") ||
         !check(!noteEvents.empty() &&
-               noteEvents.back().stage == "Stable spectral analysis complete",
-               "stable note analyzer did not publish completion progress"))
+               noteEvents.back().stage == "Partial and noise trajectories complete",
+               "native note analyzer did not publish final progress"))
         return 1;
 
     if (!check(!analysisEvents.empty() &&
