@@ -17,6 +17,13 @@
 #include <unordered_map>
 #include <utility>
 
+#if defined(_WIN32)
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
+
 namespace fmvst::measurement {
 namespace {
 
@@ -372,7 +379,8 @@ bool readSourceAudio(const KontaktZone& zone,
         return false;
     }
     if (info.frames > std::numeric_limits<std::size_t>::max() / info.channels ||
-        info.frames * info.channels * sizeof(double) > maximumBytes) {
+        info.frames > maximumBytes /
+            (static_cast<std::uint64_t>(info.channels) * sizeof(double))) {
         error = pathUtf8(zone.resolvedSample) +
             ": decoded Kontakt source exceeds the configured per-sample memory limit.";
         return false;
@@ -746,8 +754,8 @@ bool writeKontaktPlaybackBank(
         error = "Cannot write a Kontakt playback bank without a successful zone map.";
         return false;
     }
-    const auto output = presetPath.parent_path() /
-        presetPath.stem().concat(".kontaktbank");
+    auto output = presetPath;
+    output.replace_extension(".kontaktbank");
     const auto temporary = std::filesystem::path(output.wstring() + L".tmp");
     std::error_code ec;
     std::filesystem::remove(temporary, ec);
@@ -956,12 +964,22 @@ bool writeKontaktPlaybackBank(
         return false;
     }
     stream.close();
+#if defined(_WIN32)
+    if (!MoveFileExW(temporary.c_str(), output.c_str(),
+            MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+        error = "Could not atomically publish Kontakt playback bank (Windows error " +
+            std::to_string(GetLastError()) + ").";
+        std::filesystem::remove(temporary, ec);
+        return false;
+    }
+#else
     std::filesystem::rename(temporary, output, ec);
     if (ec) {
         error = "Could not atomically publish Kontakt playback bank: " + ec.message();
         std::filesystem::remove(temporary, ec);
         return false;
     }
+#endif
     return true;
 
 write_failed:
