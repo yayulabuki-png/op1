@@ -369,9 +369,12 @@ int main() {
             (std::istreambuf_iterator<char>(runtimePreset)),
             std::istreambuf_iterator<char>());
         std::string runtimeError;
-        if (!check(fmvst::detail::RuntimePresetStore::loadBytes(
-                       runtimeBytes.data(), runtimeBytes.size(), &runtimeError),
-                   "runtime loader rejected native FMVSTP3 output: " + runtimeError))
+        const bool runtimeLoaded = fmvst::detail::RuntimePresetStore::loadBytes(
+            runtimeBytes.data(), runtimeBytes.size(), &runtimeError);
+        if (!check(runtimeLoaded,
+                   "runtime loader rejected native FMVSTP3 output: " +
+                       (runtimeError.empty() ? std::string("no diagnostic was supplied")
+                                             : runtimeError)))
             return 1;
     }
 
