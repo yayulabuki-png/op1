@@ -387,6 +387,10 @@ bool writeAuditSidecar(const std::vector<StableNoteAnalysis>& measurements,
     if (!clippedMidi.empty())
         recommendations.emplace_back(
             "One or more source recordings contain near-full-scale clipping; re-record or lower the input gain before measurement.");
+    if (std::any_of(profileDcOffsetToRms.begin(), profileDcOffsetToRms.end(),
+        [](double value) { return value > 0.01; }))
+        recommendations.emplace_back(
+            "Review source DC offsets; remove hardware or interface bias before capturing precision measurements.");
     if (!stereoCancellationMidi.empty())
         recommendations.emplace_back(
             "Some stereo sources have strong anti-correlation; inspect microphone polarity and phase alignment.");
