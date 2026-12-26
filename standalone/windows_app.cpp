@@ -1313,13 +1313,26 @@ private:
     }
 
     static std::wstring quoteProcessArgument(const std::wstring& value) {
+        // Follow the Windows argv quoting rules: backslashes immediately
+        // before a quote are doubled, and trailing backslashes are doubled
+        // so a folder path cannot escape its closing quote.
         std::wstring quoted = L"\"";
+        std::size_t slashes = 0;
         for (wchar_t character : value) {
-            if (character == L'\"')
-                quoted += L'\\';
-            quoted += character;
+            if (character == L'\\') {
+                ++slashes;
+            } else if (character == L'\"') {
+                quoted.append(slashes * 2 + 1, L'\\');
+                quoted.push_back(L'\"');
+                slashes = 0;
+            } else {
+                quoted.append(slashes, L'\\');
+                slashes = 0;
+                quoted.push_back(character);
+            }
         }
-        quoted += L'\"';
+        quoted.append(slashes * 2, L'\\');
+        quoted.push_back(L'\"');
         return quoted;
     }
 
