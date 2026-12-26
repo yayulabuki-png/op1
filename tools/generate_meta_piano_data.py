@@ -624,9 +624,10 @@ def _analyze_ncw(
 def analyze_wav(name: str, payload: bytes | Path, strict_format: bool = True, include_source_hash: bool = True):
     """Measure one isolated note using bounded-memory, file-backed audio input.
 
-    Paths are decoded in chunks into a temporary float64 memory map. FFT and
-    time-domain analysis read only the windows they need; source audio is never
-    embedded in the resulting preset.
+    SoundFile paths are decoded in chunks into a temporary float64 memory map.
+    Standalone .ncw paths use the conservative block decoder to create the same
+    file-backed representation. FFT and time-domain analysis read only the
+    windows they need; source audio is never embedded in the resulting preset.
     """
     midi, layer = parse_filename(name)
     if isinstance(payload, (str, os.PathLike)) and Path(payload).suffix.lower() == ".ncw":
