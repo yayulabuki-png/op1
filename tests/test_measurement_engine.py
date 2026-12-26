@@ -18,9 +18,75 @@ import soundfile as sf
 from tools import generate_meta_piano_data as analysis
 
 from measurement_engine.cli import (
-    canonical_filename, discover_profiles, infer_mapping, normalize_layer, normalize_velocity, SUPPORTED,
+    canonical_filename, discover_profiles, infer_mapping, normalize_layer, normalize_velocity, SUPPORTED, bounded_process_map,
 )
 from measurement_engine.preset import MAGIC, write_preset
+
+
+class BoundedProcessMapTests(unittest.TestCase):
+    def test_completed_results_remain_inside_the_in_flight_window(self):
+        class FakeFuture:
+            def __init__(self, index, value, done):
+                self.index = index
+                self.value = value
+                self.done = done
+
+            def result(self):
+                if not self.done:
+                    raise AssertionError("result requested before the future completed")
+                return self.value
+
+        class RecordingExecutor:
+            def __init__(self, max_workers):
+                self.max_workers = max_workers
+                self.submitted = []
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, exc_type, exc_value, traceback):
+                return False
+
+            def submit(self, worker, task):
+                index = len(self.submitted)
+                self.submitted.append(task)
+                # Task zero remains active while every later task can finish.
+                return FakeFuture(index, worker(task), done=(index != 0))
+
+        executors = []
+
+        def create_executor(max_workers):
+            executor = RecordingExecutor(max_workers)
+            executors.append(executor)
+            return executor
+
+        def complete_available_futures(futures, return_when):
+            pending = tuple(futures)
+            done = {future for future in pending if future.done}
+            if not done and pending:
+                # Once only the deliberately slow first task remains, finish it.
+                first = min(pending, key=lambda future: future.index)
+                first.done = True
+                done = {first}
+            return done, set(pending) - done
+
+        with (
+            mock.patch(
+                "measurement_engine.cli.ProcessPoolExecutor",
+                side_effect=create_executor,
+            ),
+            mock.patch(
+                "measurement_engine.cli.wait",
+                side_effect=complete_available_futures,
+            ),
+        ):
+            results = bounded_process_map(lambda value: value, range(30), max_workers=3)
+            self.assertEqual(next(results), 0)
+            # The limit is 2 * workers, including ready results waiting for
+            # task zero soaks up the ordering slot.
+            self.assertEqual(executors[0].submitted, list(range(6)))
+            self.assertEqual(list(results), list(range(1, 30)))
+            self.assertEqual(executors[0].submitted, list(range(30)))
 
 
 class MeasurementAnalysisTests(unittest.TestCase):
