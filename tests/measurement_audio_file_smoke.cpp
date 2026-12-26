@@ -13,6 +13,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <iterator>
 #include <string>
 #include <vector>
 
@@ -357,6 +358,20 @@ int main() {
         if (!check(nameLength == std::string("Native Test").size() &&
                    factoryBody == 0,
                    "native preset metadata header is incorrect"))
+            return 1;
+    }
+
+    {
+        std::ifstream runtimePreset(presetPath, std::ios::binary);
+        if (!runtimePreset)
+            return fail("could not reopen native preset for runtime validation");
+        std::vector<char> runtimeBytes(
+            (std::istreambuf_iterator<char>(runtimePreset)),
+            std::istreambuf_iterator<char>());
+        std::string runtimeError;
+        if (!check(fmvst::detail::RuntimePresetStore::loadBytes(
+                       runtimeBytes.data(), runtimeBytes.size(), &runtimeError),
+                   "runtime loader rejected native FMVSTP3 output: " + runtimeError))
             return 1;
     }
 
