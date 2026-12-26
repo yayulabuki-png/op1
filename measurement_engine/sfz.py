@@ -404,7 +404,7 @@ def _render_profile(
     source_bytes = int(info.frames) * int(info.channels) * np.dtype(np.float64).itemsize
     if source_bytes <= 0 or source_bytes > SFZ_MAX_SOURCE_BYTES:
         raise ValueError(
-            f"{region.sample_name}: decoded float32 source size {source_bytes} "
+            f"{region.sample_name}: decoded float64 source size {source_bytes} "
             f"exceeds the {SFZ_MAX_SOURCE_BYTES}-byte SFZ source limit"
         )
     audio, sample_rate = sf.read(
