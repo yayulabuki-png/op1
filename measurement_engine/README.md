@@ -13,7 +13,7 @@ contain measured synthesis parameters only (no PCM audio).
   and decay. Stereo is recommended; mono is accepted.
 - Supports 22.05–192 kHz mono/stereo input and preserves the source sample rate. Linear PCM and floating-point sources are converted to float64 for analysis; companded/adaptive codecs are rejected. 44.1 or 48 kHz dry recordings are recommended.
 - The parameter bank supports any captured velocity value from 1–127 and up to 127 distinct velocity profiles per key; it is not limited to four layers. Provide as many independent strikes/velocity steps as the source library contains.
-- Filenames may use the Meta Piano convention (with WAV, AIFF or AIF
+- Filenames may use the Meta Piano convention (with WAV, AIFF, AIF or NCW
   extensions), for example INSPiano_Vel01_C3_01.wav, C3_v1.wav, C3_vel80.wav,
   C3_layer3.wav, or MIDI60_vel80.wav.
 - For other filename schemes, the basic single-capture CLI can use a CSV with columns file,midi,layer. For a full multi-capture library (multiple microphones and mechanical-event takes), use the JSON manifest workflow below.
