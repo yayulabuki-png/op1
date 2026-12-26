@@ -585,12 +585,12 @@ bool initializeNcw(FileHandle file, const std::filesystem::path& path,
     }
     const std::uint64_t minimumGroup =
         static_cast<std::uint64_t>(state.channels) * (16u + 2u * 512u / 8u);
+    // The offset table is adjacent and bounded by the validated header, so
+    // traverse it sequentially rather than seeking once per 512-frame block.
     for (std::uint32_t index = 0; index < state.blocks; ++index) {
         unsigned char followingBytes[4] {};
-        const std::uint64_t offsetAt =
-            static_cast<std::uint64_t>(state.tableOffset) +
-            (static_cast<std::uint64_t>(index) + 1u) * 4u;
-        if (!ncwReadAt(file, offsetAt, followingBytes, sizeof(followingBytes))) {
+        if (std::fread(followingBytes, 1, sizeof(followingBytes), file) !=
+            sizeof(followingBytes)) {
             setError(error, "ncw-offset-table-truncated",
                 "NCW offset table is truncated.");
             return false;
@@ -648,6 +648,12 @@ bool readNcwFrames(FileHandle file, const std::filesystem::path& path,
     if (destination == nullptr) {
         setError(error, "invalid-read-buffer",
             "A non-null destination buffer is required for audio decoding.");
+        return false;
+    }
+    if (requestedFrames > std::numeric_limits<std::size_t>::max() /
+            state.channels) {
+        setError(error, "read-size-overflow",
+            "Requested NCW frame block exceeds the addressable buffer size.");
         return false;
     }
     while (framesRead < requestedFrames && state.position < state.frames) {
