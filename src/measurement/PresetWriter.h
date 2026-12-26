@@ -13,6 +13,10 @@ struct PresetWriteOptions {
     std::filesystem::path outputPath;
     std::string presetName;
     bool preserveFactoryBodyModes = false;
+    std::string inputFolderName;
+    std::string mappingFile;
+    double elapsedSeconds = 0.0;
+    std::vector<std::filesystem::path> sourceFiles;
 };
 
 struct PresetWriteReport {
@@ -23,6 +27,8 @@ struct PresetWriteReport {
     std::uint64_t bytesWritten = 0;
     double referenceRms = 0.0;
     BodyModeBank bodyModes;
+    std::string sha256;
+    std::filesystem::path auditPath;
 };
 
 struct PresetWriteError {
