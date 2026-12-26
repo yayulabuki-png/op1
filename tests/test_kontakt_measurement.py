@@ -169,6 +169,49 @@ class KontaktZoneMapTests(unittest.TestCase):
                 1,
             )
 
+    def test_kontakt_zone_workdir_is_cleaned_when_total_temp_audio_cap_is_exceeded(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            samples = root / "Samples"
+            samples.mkdir()
+            sf.write(
+                samples / "C4.wav",
+                np.sin(np.arange(4096) * 2.0 * np.pi * 440.0 / 44100.0),
+                44100, subtype="PCM_24",
+            )
+            map_file = root / "kontakt.nka"
+            map_file.write_text(
+                "zone_rows\\nPURE_PIANO_KONTAKT_MAP|1\\n"
+                + zone_row(sample="Samples/C4.wav", low_key=60, high_key=60),
+                encoding="utf-8",
+            )
+            original_temporary_directory = tempfile.TemporaryDirectory
+            owners = []
+
+            def capture_temporary_directory(*args, **kwargs):
+                owner = original_temporary_directory(*args, **kwargs)
+                owners.append(owner)
+                return owner
+
+            with (
+                mock.patch(
+                    "measurement_engine.kontakt.KONTAKT_MAX_TEMPORARY_AUDIO_BYTES",
+                    1,
+                ),
+                mock.patch(
+                    "measurement_engine.kontakt.tempfile.TemporaryDirectory",
+                    side_effect=capture_temporary_directory,
+                ),
+            ):
+                with self.assertRaisesRegex(ValueError, "total disk limit"):
+                    measure_kontakt_zone_map(
+                        root, map_file, root / "Measured.fmpreset",
+                        "Kontakt cap test", workers=1,
+                    )
+
+            self.assertEqual(len(owners), 1)
+            self.assertFalse(Path(owners[0].name).exists())
+
     def test_zone_key_range_expands_and_uses_velocity_midpoint(self):
         zones = [{
             "zone_id": 11, "low_key": 58, "high_key": 61,
