@@ -1529,7 +1529,7 @@ private:
             if (hwnd != nullptr)
                 PostMessageW(hwnd, kMeasurementCompleteMessage, 0, 0);
         });
-        measurementProgressWindow.show(hwnd, progressPath, canCancelMeasurement);
+        measurementProgressWindow.show(hwnd, progressPath, L"PURE PIANO  ·  Measurement", canCancelMeasurement);
     }
 
     void completeMeasurement() {
