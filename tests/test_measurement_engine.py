@@ -208,6 +208,31 @@ class StreamingAudioInputTests(unittest.TestCase):
             finally:
                 mapped._mmap.close()
 
+    def test_keyboard_interrupt_removes_partial_file_backed_decode(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / "cancelled.wav"
+            sf.write(
+                source,
+                np.zeros((4096, 2), dtype=np.float64),
+                48000,
+                format="WAV",
+                subtype="DOUBLE",
+            )
+            scratch = root / "scratch"
+
+            def interrupt_read(reader, *args, **kwargs):
+                raise KeyboardInterrupt("simulated cancellation")
+
+            with mock.patch.object(sf.SoundFile, "read", new=interrupt_read):
+                with self.assertRaises(KeyboardInterrupt):
+                    analysis._read_audio_to_memmap(
+                        source, sf.info(source), scratch, chunk_frames=997
+                    )
+
+            self.assertTrue(scratch.is_dir())
+            self.assertEqual(list(scratch.iterdir()), [])
+
     def test_memmap_analysis_channel_preserves_mid_and_side_views(self):
         sample_rate = 48000
         time = np.arange(4097, dtype=np.float64) / sample_rate
