@@ -34,6 +34,10 @@ jobs:
       - name: Install Meta Piano measurement tools
         run: python -m pip install -r requirements-measurement.txt
 
+      # Only optional Kontakt zone pitch conversion uses SciPy.
+      - name: Install optional Kontakt measurement test dependency
+        run: python -m pip install -r requirements-kontakt.txt
+
       - name: Test measurement analysis and pure-synthesis contract
         run: python -m unittest discover -s tests -p 'test_*.py'
 
@@ -331,6 +335,7 @@ jobs:
           }
           Copy-Item -LiteralPath 'THIRD_PARTY_NOTICES.md' -Destination $packageRoot
           Copy-Item -LiteralPath 'requirements-measurement.txt' -Destination $packageRoot
+          Copy-Item -LiteralPath 'requirements-kontakt.txt' -Destination $packageRoot
           Copy-Item -Path 'measurement_engine/*' -Destination (Join-Path $packageRoot 'measurement_engine') -Recurse -Force
           Copy-Item -LiteralPath 'tools/__init__.py' -Destination (Join-Path $packageRoot 'tools')
           Copy-Item -LiteralPath 'tools/generate_meta_piano_data.py' -Destination (Join-Path $packageRoot 'tools')
@@ -393,6 +398,7 @@ jobs:
           New-Item -ItemType Directory -Force -Path $resourceTools | Out-Null
           Copy-Item -Path 'measurement_engine/*' -Destination $measurementEngine -Recurse -Force
           Copy-Item -LiteralPath 'requirements-measurement.txt' -Destination $resources
+          Copy-Item -LiteralPath 'requirements-kontakt.txt' -Destination $resources
           Copy-Item -LiteralPath 'tools/__init__.py' -Destination $resourceTools
           Copy-Item -LiteralPath 'tools/generate_meta_piano_data.py' -Destination $resourceTools
 
@@ -507,6 +513,7 @@ jobs:
             "$vst3Root/Contents/Resources/measurement_engine/preset.py",
             "$vst3Root/Contents/Resources/measurement_engine/sample-map-template.csv",
             "$vst3Root/Contents/Resources/requirements-measurement.txt",
+            "$vst3Root/Contents/Resources/requirements-kontakt.txt",
             "$vst3Root/Contents/Resources/tools/generate_meta_piano_data.py",
             "$vst3Root/THIRD_PARTY_NOTICES.md",
             'release-assets/verify-vst3/install_vst3.ps1',
@@ -527,6 +534,7 @@ jobs:
             'release-assets/verify-standalone/BUILD-INFO.txt',
             'release-assets/verify-standalone/THIRD_PARTY_NOTICES.md',
             'release-assets/verify-standalone/requirements-measurement.txt',
+            'release-assets/verify-standalone/requirements-kontakt.txt',
             'release-assets/verify-standalone/measurement_engine/cli.py',
             'release-assets/verify-standalone/measurement_engine/preset.py',
             'release-assets/verify-standalone/measurement_engine/README.md',
