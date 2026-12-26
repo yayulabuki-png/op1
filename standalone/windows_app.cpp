@@ -1385,6 +1385,9 @@ private:
         std::filesystem::path progressPath = outputCopy;
         progressPath += L".progress.json";
         DeleteFileW(progressPath.c_str());
+        std::filesystem::path cancelPath = progressPath;
+        cancelPath += L".cancel";
+        DeleteFileW(cancelPath.c_str());
         const bool useMapping = hasMapping;
         const bool useKontaktMap = useMapping &&
             (mapping.extension() == L".nka" || mapping.extension() == L".NKA");
@@ -1526,7 +1529,7 @@ private:
             if (launchError != ERROR_SUCCESS) {
                 swprintf_s(message,
                     L"Could not start a compatible measurement worker (Windows error %lu).\n"
-                    L"The bundled native C++ worker handles filename/CSV-mapped PCM recordings. SFZ/NKA maps still require the Python fallback in this transition build.",
+                    L"The bundled native C++ worker supports filename, CSV, static SFZ, and the shipped KSP Kontakt zone-map workflow. Reinstall the complete Standalone package if the worker is missing.",
                     launchError);
             } else {
                 swprintf_s(message,

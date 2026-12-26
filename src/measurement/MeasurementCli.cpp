@@ -154,8 +154,12 @@ public:
     explicit CancellationWatcher(std::filesystem::path progressPath)
         : markerPath_(std::move(progressPath)) {
         markerPath_ += L".cancel";
-        std::error_code ec;
-        std::filesystem::remove(markerPath_, ec);
+        // A user can press Cancel after the host starts the process but
+        // before this watcher thread gets scheduled. Preserve that signal and
+        // check it synchronously before starting the polling thread.
+        std::error_code startupError;
+        if (std::filesystem::exists(markerPath_, startupError) && !startupError)
+            cancelled_.store(true, std::memory_order_release);
         watcher_ = std::thread([this] {
             while (!stopping_.load(std::memory_order_acquire)) {
                 std::error_code existsError;

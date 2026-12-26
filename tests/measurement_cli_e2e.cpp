@@ -107,7 +107,8 @@ bool runWorker(const std::filesystem::path& executable,
                const std::filesystem::path& progress,
                std::string& failure,
                const std::filesystem::path& sfzMap = {},
-               const std::filesystem::path& kontaktMap = {}) {
+               const std::filesystem::path& kontaktMap = {},
+               DWORD expectedExitCode = 0) {
     std::wstring command = quoteArgument(executable.wstring());
     command += L" --input " + quoteArgument(input.wstring());
     command += L" --output " + quoteArgument(output.wstring());
@@ -147,9 +148,10 @@ bool runWorker(const std::filesystem::path& executable,
     CloseHandle(process.hProcess);
     if (!failure.empty())
         return false;
-    if (exitCode != 0) {
+    if (exitCode != expectedExitCode) {
         failure = "Native measurement CLI exited with code " +
-            std::to_string(exitCode);
+            std::to_string(exitCode) + "; expected " +
+            std::to_string(expectedExitCode);
         return false;
     }
     return true;
@@ -251,6 +253,55 @@ int wmain(int argc, wchar_t** argv) {
         !fmvst::detail::RuntimePresetStore::loadBytes(
             bytes.data(), bytes.size(), &loaderError))
         return fail("runtime loader rejected native CLI output: " + loaderError);
+
+    // Model the host/user race where Cancel is clicked just after process
+    // creation, before the worker's polling thread has started. The worker
+    // must preserve and honor a cancellation marker already present at launch.
+    const auto cancelInput = root / L"Cancel Input";
+    std::filesystem::create_directories(cancelInput, ec);
+    if (ec || !writeToneFixture(cancelInput / L"A4_vel80.wav"))
+        return fail("could not create the cancellation fixture");
+    const auto cancelOutput =
+        root / L"Output Preset" / L"Cancelled.fmpreset";
+    const std::string sentinel = "existing preset must remain untouched";
+    {
+        std::ofstream existing(cancelOutput, std::ios::binary | std::ios::trunc);
+        existing.write(sentinel.data(),
+                      static_cast<std::streamsize>(sentinel.size()));
+        if (!existing.good())
+            return fail("could not create the existing-preset cancellation sentinel");
+    }
+    const auto cancelProgress =
+        root / L"Output Preset" / L"Cancelled.progress.json";
+    auto cancelMarker = cancelProgress;
+    cancelMarker += L".cancel";
+    {
+        std::ofstream marker(cancelMarker, std::ios::binary | std::ios::trunc);
+        marker << "cancel";
+        if (!marker.good())
+            return fail("could not create the pre-start cancellation marker");
+    }
+    workerError.clear();
+    if (!runWorker(worker, cancelInput, cancelOutput, cancelProgress,
+                   workerError, {}, {}, 5))
+        return fail("pre-start cancellation was not honored: " + workerError);
+    std::ifstream preservedStream(cancelOutput, std::ios::binary);
+    std::string preserved;
+    preserved.assign(std::istreambuf_iterator<char>{preservedStream},
+                     std::istreambuf_iterator<char>{});
+    if (preserved != sentinel)
+        return fail("cancellation replaced the existing preset");
+    std::ifstream cancelProgressStream(cancelProgress, std::ios::binary);
+    std::string cancelSnapshot;
+    cancelSnapshot.assign(std::istreambuf_iterator<char>{cancelProgressStream},
+                          std::istreambuf_iterator<char>{});
+    for (const std::string& token : {
+            "\\"stage\\": \\"Measurement cancelled\\"",
+            "\\"terminal\\": true",
+            "\\"cancelled\\": true"}) {
+        if (cancelSnapshot.find(token) == std::string::npos)
+            return fail("pre-start cancellation progress JSON is missing: " + token);
+    }
 
     const auto sfzMap = input / L"Grand Piano.sfz";
     {

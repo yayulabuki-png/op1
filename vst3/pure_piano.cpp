@@ -1430,6 +1430,9 @@ private:
         std::filesystem::path progressPath = output;
         progressPath += L".progress.json";
         DeleteFileW(progressPath.c_str());
+        std::filesystem::path cancelPath = progressPath;
+        cancelPath += L".cancel";
+        DeleteFileW(cancelPath.c_str());
         const auto resources = resourcesDirectory();
         const auto nativeWorker = resources / L"pure_piano_measurement_cli.exe";
         const auto mappingExtension = mapping.extension();
