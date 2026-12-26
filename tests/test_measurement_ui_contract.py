@@ -117,7 +117,10 @@ class MeasurementUiContractTests(unittest.TestCase):
         for path in UI_SOURCES:
             with self.subTest(source=path.name):
                 source = path.read_text(encoding="utf-8")
-                self.assertIn("show(hwnd", source) if path.name == "windows_app.cpp" else self.assertIn("show(hwnd_", source)
+                if path.name == "windows_app.cpp":
+                    self.assertIn("show(hwnd, progressPath, canCancelMeasurement)", source)
+                else:
+                    self.assertIn("show(hwnd_, progressPath, useNativeWorker)", source)
 
     def test_progress_reporter_publishes_real_profile_results(self):
         cli = (ROOT / "measurement_engine" / "cli.py").read_text(encoding="utf-8")
