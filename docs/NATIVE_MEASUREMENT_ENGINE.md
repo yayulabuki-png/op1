@@ -139,3 +139,16 @@ The current implementation branch now contains additional native work, pending t
 
 These changes are not considered acceptance-complete until the Windows workflow compiles and all native smoke/E2E tests pass. FLAC codec support, the complete NKA/KSP semantic parity matrix, golden-corpus comparison, JSON audit sidecars, and the LGPL-2.1 static-link distribution review remain explicit gates.
 
+
+
+## Native migration implementation status
+
+The Windows-native measurement worker now includes:
+
+- A bounded 512-frame NCW block reader for the validated PCM/IEEE-float subset, with raw and delta-packed PCM smoke fixtures, block-boundary reads and random seeking.
+- A native importer for the shipped `PURE_PIANO_KONTAKT_MAP|1` KSP export, including selected-folder path containment, key/velocity expansion, pitch resampling, zone sample bounds, loop metadata and round-robin group positions.
+- A `.kontaktbank` writer using the existing `PPKTBK1` runtime format. The native smoke test reloads that bank through `KontaktPlaybackBank::load`.
+- Native `--kontakt-map` CLI routing in Standalone and VST3. The measurement UI invokes the bundled native worker instead of launching Python.
+- CMake's generated factory-data header lookup is conditional: a restored header avoids Python discovery during application configuration. The Windows workflow tests configuration with Python removed from `PATH`.
+
+The current CTest/Python UI contracts are being updated to reflect the native routing and progress argument. These implementation items are not the full Issue #69 acceptance gate yet. Native FLAC decoding, broader NCW/Kontakt compatibility fixtures, golden numerical parity against the reference corpus, sidecar parity, final Python-free package verification and a complete green Windows run remain to be verified or completed. Unsupported NCW/Kontakt variants must continue to fail closed rather than being treated as supported.
