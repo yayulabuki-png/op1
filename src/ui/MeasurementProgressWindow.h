@@ -393,8 +393,13 @@ private:
             ShowWindow(window_, SW_HIDE);
             return 0;
         case WM_DESTROY:
-            window_ = nullptr;
             return 0;
+        case WM_NCDESTROY: {
+            const HWND destroyed = window_;
+            SetWindowLongPtrW(destroyed, GWLP_USERDATA, 0);
+            window_ = nullptr;
+            return DefWindowProcW(destroyed, message, wParam, lParam);
+        }
         }
         return DefWindowProcW(window_, message, wParam, lParam);
     }
