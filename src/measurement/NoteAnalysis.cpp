@@ -123,6 +123,28 @@ double interpolateEnvelope(
     return values[left] * (1.0 - fraction) + values[right] * fraction;
 }
 
+double interpolatePartialAmplitude(
+    const std::array<double, kNativePartialTrackPointCount>& values,
+    double timeSeconds) noexcept {
+    if (!std::isfinite(timeSeconds) ||
+        timeSeconds < kPartialTimes.front() ||
+        timeSeconds > kPartialTimes.back())
+        return 0.0;
+    const auto upper = std::upper_bound(
+        kPartialTimes.begin(), kPartialTimes.end(), timeSeconds);
+    if (upper == kPartialTimes.begin())
+        return values.front();
+    if (upper == kPartialTimes.end())
+        return values.back();
+    const std::size_t right = static_cast<std::size_t>(
+        upper - kPartialTimes.begin());
+    const std::size_t left = right - 1;
+    const double span = kPartialTimes[right] - kPartialTimes[left];
+    const double fraction = span > 0.0
+        ? (timeSeconds - kPartialTimes[left]) / span : 0.0;
+    return values[left] * (1.0 - fraction) + values[right] * fraction;
+}
+
 bool analyzePartialTrajectories(
     AudioFileReader& reader, StableNoteAnalysis& result,
     double fundamentalHz, const std::atomic<bool>* cancel,
@@ -490,6 +512,22 @@ bool analyzePartialTrajectories(
     result.timeTrajectoryComplete = true;
     result.noiseAnalysisComplete = true;
     result.bodyAnalysisComplete = false;
+
+    // Match the reference generator's additive partial-bank calibration at
+    // 330 ms after note onset. The factor of 0.5 is the power-to-RMS convention
+    // used by the synthesis engine when summing real sinusoidal partials.
+    double partialPower = 0.0;
+    for (const auto& partial : result.partials) {
+        if (!partial.detected)
+            continue;
+        const double amplitude = interpolatePartialAmplitude(
+            partial.trajectory.amplitude, 0.33);
+        partialPower += amplitude * amplitude;
+    }
+    const double partialRmsFraction =
+        std::sqrt(std::max(0.5 * partialPower, 1e-12));
+    result.sustainGain = clamp(1.0 / partialRmsFraction, 0.5, 2.0);
+
     relayProgress(progress, "Partial and noise trajectories complete",
                   result.midi, result.velocity,
                   kNativePartialTrackPointCount,
