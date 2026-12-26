@@ -272,7 +272,9 @@ int main() {
         return fail("could not write μ-law WAV fixture");
     if (!writeWave(fakeMp3Path, 1, 16, 128))
         return fail("could not write extension-validation fixture");
-    std::vector<FLAC__int32> flacSamples(1200);
+    // More than one quarter-second block exercises cancellation from
+    // inside the streaming checksum callback, not just the preflight check.
+    std::vector<FLAC__int32> flacSamples(48000);
     for (std::size_t i = 0; i < flacSamples.size(); ++i)
         flacSamples[i] = static_cast<FLAC__int32>(
             std::lround(18000.0 * std::sin(
@@ -708,10 +710,20 @@ int main() {
                    static_cast<double>(flacSamples[515]) / 32768.0) < 1e-12,
                "native FLAC sample-accurate seek returned incorrect samples"))
         return 1;
-    std::atomic<bool> cancelFlacIntegrity{true};
-    if (flac->verifyIntegrity(error, &cancelFlacIntegrity) ||
-        error.code != "cancelled")
-        return fail("FLAC whole-stream integrity verification ignored cancellation");
+    std::atomic<bool> cancelFlacIntegrity{false};
+    std::uint64_t cancelledIntegrityFrames = 0;
+    const bool cancelledDuringIntegrity = flac->verifyIntegrity(
+        error, &cancelFlacIntegrity,
+        [&cancelFlacIntegrity, &cancelledIntegrityFrames](
+            std::uint64_t processed, std::uint64_t) {
+            cancelledIntegrityFrames = processed;
+            if (processed != 0)
+                cancelFlacIntegrity.store(true, std::memory_order_relaxed);
+        });
+    if (cancelledDuringIntegrity || error.code != "cancelled" ||
+        cancelledIntegrityFrames == 0 ||
+        cancelledIntegrityFrames >= flacSamples.size())
+        return fail("FLAC whole-stream integrity verification ignored mid-stream cancellation");
 
     std::uint64_t integrityProgressFrames = 0;
     std::uint64_t integrityProgressTotal = 0;
