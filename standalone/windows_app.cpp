@@ -1402,7 +1402,7 @@ private:
             (mapping.extension() == L".sfz" || mapping.extension() == L".SFZ");
         const bool nativeMappingSupported = !useMapping ||
             mapping.extension() == L".csv" || mapping.extension() == L".CSV" ||
-            useSfzMap;
+            useSfzMap || useKontaktMap;
         std::vector<wchar_t> executableForUi(32768, L'\\0');
         const DWORD executableLengthForUi = GetModuleFileNameW(
             nullptr, executableForUi.data(),
@@ -1434,14 +1434,12 @@ private:
                 ? std::filesystem::current_path() : executablePath.parent_path();
             const std::filesystem::path nativeWorker =
                 appDirectory / L"pure_piano_measurement_cli.exe";
-            const std::filesystem::path script =
-                appDirectory / L"measurement_engine" / L"cli.py";
             const std::filesystem::path logPath =
                 appDirectory / L"measurement-engine.log";
             const auto mappingExtension = mappingCopy.extension();
             const bool nativeMappingSupported = !useMapping ||
                 mappingExtension == L".csv" || mappingExtension == L".CSV" ||
-                useSfzMap;
+                useSfzMap || useKontaktMap;
             const bool useNativeWorker =
                 std::filesystem::exists(nativeWorker) && nativeMappingSupported;
 
@@ -1455,27 +1453,9 @@ private:
                 command += L" --name " + quoteProcessArgument(outputCopy.stem().wstring());
                 command += L" --progress " + quoteProcessArgument(progressPath.wstring());
                 if (useMapping) {
-                    command += useSfzMap ? L" --sfz-map " : L" --mapping-csv ";
+                    command += useKontaktMap ? L" --kontakt-map " :
+                        (useSfzMap ? L" --sfz-map " : L" --mapping-csv ");
                     command += quoteProcessArgument(mappingCopy.wstring());
-                }
-            } else {
-                std::wstring python = findExecutableOnPath(L"python.exe");
-                const bool usePythonLauncher = python.empty();
-                if (usePythonLauncher)
-                    python = findExecutableOnPath(L"py.exe");
-                if (!python.empty() && std::filesystem::exists(script)) {
-                    workerProgram = python;
-                    command = quoteProcessArgument(python);
-                    command += usePythonLauncher ? L" -3 " : L" ";
-                    command += quoteProcessArgument(script.wstring());
-                    command += L" --input-dir " + quoteProcessArgument(folderCopy.wstring());
-                    command += L" --output " + quoteProcessArgument(outputCopy.wstring());
-                    command += L" --name " + quoteProcessArgument(outputCopy.stem().wstring());
-                    command += L" --progress-file " + quoteProcessArgument(progressPath.wstring());
-                    if (useMapping)
-                        command += (useKontaktMap ? L" --kontakt-map " :
-                                    (useSfzMap ? L" --sfz-map " : L" --mapping ")) +
-                                   quoteProcessArgument(mappingCopy.wstring());
                 }
             }
 
