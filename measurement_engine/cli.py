@@ -343,8 +343,9 @@ def measure_folder(input_dir: Path, output: Path, preset_name: str,
         "source_audio_retained_in_memory": False,
     }
     report_path = output.with_suffix(output.suffix + ".json")
-    report_path.write_text(json.dumps(report, ensure_ascii=False, indent=2),
-                            encoding="utf-8")
+    with report_path.open("w", encoding="utf-8") as report_stream:
+        json.dump(report, report_stream, ensure_ascii=False, indent=2)
+        report_stream.write("\\n")
     return report
 
 def main(argv=None) -> int:
