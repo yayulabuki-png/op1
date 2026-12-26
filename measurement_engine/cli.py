@@ -38,6 +38,104 @@ NOTE_NAMES = ("C", "Cs", "D", "Ds", "E", "F", "Fs", "G", "Gs", "A", "As", "B")
 VELOCITY_CENTERS = {1: 16, 2: 48, 3: 80, 4: 112}
 
 
+class ProgressReporter:
+    """Publish atomic JSON snapshots for the native host progress window."""
+
+    def __init__(self, path: Optional[Path]):
+        self.path = path
+        self.started = time.perf_counter()
+        self.total = 0
+        self.completed = 0
+        self.successes = 0
+        self.failures = 0
+        self.current_file = ""
+        self.midi = -1
+        self.velocity = -1
+        self.message = ""
+        self.stage = "Starting"
+        self.terminal = False
+        self.failed = False
+        if self.path is not None:
+            self._write()
+
+    def _write(self):
+        if self.path is None:
+            return
+        elapsed = max(0.0, time.perf_counter() - self.started)
+        remaining = (
+            elapsed * (self.total - self.completed) / self.completed
+            if self.total > 0 and self.completed > 0 and self.completed < self.total
+            else (0.0 if self.total > 0 and self.completed >= self.total else -1.0)
+        )
+        snapshot = {
+            "stage": self.stage,
+            "current_file": self.current_file,
+            "message": self.message,
+            "completed": self.completed,
+            "total": self.total,
+            "successes": self.successes,
+            "failures": self.failures,
+            "midi": self.midi,
+            "velocity": self.velocity,
+            "elapsed_seconds": round(elapsed, 3),
+            "remaining_seconds": round(remaining, 3) if remaining >= 0 else -1,
+            "terminal": self.terminal,
+            "failed": self.failed,
+        }
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        temporary = self.path.with_suffix(self.path.suffix + ".tmp")
+        with temporary.open("w", encoding="utf-8", newline="\\n") as stream:
+            json.dump(snapshot, stream, ensure_ascii=False)
+            stream.write("\\n")
+            stream.flush()
+            os.fsync(stream.fileno())
+        temporary.replace(self.path)
+
+    def update(self, stage: str, message: str = ""):
+        self.stage = stage
+        self.message = message
+        self._write()
+
+    def begin_profiles(self, total: int):
+        self.total = max(0, int(total))
+        self.completed = 0
+        self.successes = 0
+        self.failures = 0
+        self.stage = "Analyzing note recordings"
+        self.message = f"Prepared {self.total} mapped note/velocity profiles"
+        self._write()
+
+    def profile_completed(self, file_name: str, midi: int, velocity: int,
+                          succeeded: bool, error: str = ""):
+        self.completed += 1
+        if succeeded:
+            self.successes += 1
+        else:
+            self.failures += 1
+        self.current_file = file_name
+        self.midi = int(midi)
+        self.velocity = int(velocity)
+        self.stage = "Analyzing note recordings"
+        self.message = error or (
+            f"Completed {self.completed} of {self.total} note profiles"
+        )
+        self._write()
+
+    def complete(self, message: str = ""):
+        self.stage = "Complete"
+        self.message = message or "Measured preset and audit report were written"
+        self.terminal = True
+        self.failed = False
+        self._write()
+
+    def fail(self, message: str):
+        self.stage = "Failed"
+        self.message = message[:1200]
+        self.terminal = True
+        self.failed = True
+        self._write()
+
+
 def sha256_file(path: Path, chunk_bytes: int = 1024 * 1024) -> str:
     """Hash large sample files incrementally without retaining their bytes."""
     digest = hashlib.sha256()
@@ -297,12 +395,16 @@ def measure_folder(input_dir: Path, output: Path, preset_name: str,
                    manifest_file: Optional[Path] = None, workers: int = 0,
                    profile_list: Optional[list[tuple[Path, int, int]]] = None,
                    source_metadata: Optional[dict[str, Any]] = None,
-                   input_folder_name: Optional[str] = None):
+                   input_folder_name: Optional[str] = None,
+                   progress: Optional[ProgressReporter] = None):
     root = input_dir.resolve()
     if manifest_file is not None:
         if mapping_file is not None:
             raise ValueError("use either --manifest or --mapping, not both")
         from measurement_engine.library import measure_library_manifest
+        if progress is not None:
+            progress.update("Measuring manifest library",
+                            "Analyzing note, event, and microphone captures")
         return measure_library_manifest(
             root, manifest_file, output, preset_name, body_modes_file,
             workers=workers,
@@ -318,7 +420,12 @@ def measure_folder(input_dir: Path, output: Path, preset_name: str,
         if len(keys) != len(set(keys)):
             raise ValueError("explicit profile list contains duplicate MIDI/velocity pairs")
     else:
+        if progress is not None:
+            progress.update("Mapping note recordings",
+                            "Reading supported audio files and inferring MIDI keys and velocities")
         profiles = discover_profiles(root, mapping_file)
+    if progress is not None:
+        progress.begin_profiles(len(profiles))
     worker_count = automatic_worker_count((item[0] for item in profiles), workers)
     started = time.perf_counter()
     tasks = (
@@ -330,16 +437,34 @@ def measure_folder(input_dir: Path, output: Path, preset_name: str,
     measurements = []
     failures = []
     source_hashes = {}
-    for result in bounded_process_map(_measure_profile_task, tasks, worker_count):
+    for index, result in enumerate(
+        bounded_process_map(_measure_profile_task, tasks, worker_count)
+    ):
+        profile_path, profile_midi, profile_velocity = profiles[index]
         if result["error"] is not None:
             failures.append({"file": result["file"], "error": result["error"]})
+            if progress is not None:
+                progress.profile_completed(
+                    result["file"], profile_midi, profile_velocity,
+                    False, result["error"],
+                )
             continue
         measurements.append(result["measurement"])
         source_hashes[result["file"]] = result["source_sha256"]
+        if progress is not None:
+            progress.profile_completed(
+                result["file"], profile_midi, profile_velocity, True,
+            )
 
     if failures:
-        raise RuntimeError(json.dumps(failures[:30], ensure_ascii=False, indent=2))
+        error_text = json.dumps(failures[:30], ensure_ascii=False, indent=2)
+        if progress is not None:
+            progress.fail(error_text)
+        raise RuntimeError(error_text)
 
+    if progress is not None:
+        progress.update("Writing measured preset",
+                        "Serializing the measured parameters and audit report")
     body_metadata = None
     if body_modes_file and body_modes_file.is_file():
         body_metadata = json.loads(body_modes_file.read_text(encoding="utf-8"))
@@ -362,6 +487,8 @@ def measure_folder(input_dir: Path, output: Path, preset_name: str,
     with report_path.open("w", encoding="utf-8") as report_stream:
         json.dump(report, report_stream, ensure_ascii=False, indent=2)
         report_stream.write("\n")
+    if progress is not None:
+        progress.complete(f"Preset saved: {output}")
     return report
 
 def discover_single_sfz_map(input_dir: Path) -> Optional[Path]:
@@ -402,9 +529,13 @@ def main(argv=None) -> int:
     parser.add_argument("--name", default="Measured Tone")
     parser.add_argument("--body-modes", type=Path)
     parser.add_argument("--workers", type=int, default=0, help="measurement worker processes (0=automatic, 1=serial)")
+    parser.add_argument("--progress-file", type=Path, help="write atomic JSON progress snapshots for the native host UI")
     args = parser.parse_args(argv)
+    progress = ProgressReporter(args.progress_file) if args.progress_file else None
     try:
         body_modes = args.body_modes
+        if progress is not None:
+            progress.update("Scanning library", f"Inspecting {args.input_dir}")
         if args.workers < 0:
             raise ValueError("--workers must be zero (automatic) or a positive integer")
         if all(value is None for value in (
@@ -418,14 +549,22 @@ def main(argv=None) -> int:
             raise ValueError("choose only one of --mapping, --sfz-map, --kontakt-map or --manifest")
         if args.kontakt_map is not None:
             from measurement_engine.kontakt import measure_kontakt_zone_map
+            if progress is not None:
+                progress.update("Preparing Kontakt zone map",
+                                f"Loading zones from {args.kontakt_map.name}")
             report = measure_kontakt_zone_map(
                 args.input_dir, args.kontakt_map, args.output, args.name, body_modes,
                 workers=args.workers,
             )
+            if progress is not None:
+                progress.complete(f"Preset saved: {args.output}")
         elif args.sfz_map is not None:
             from measurement_engine.sfz import prepare_sfz_profiles
             with tempfile.TemporaryDirectory(prefix="pure-piano-sfz-measure-") as temp:
                 prepared_root = Path(temp)
+                if progress is not None:
+                    progress.update("Preparing SFZ zones",
+                                    f"Resolving samples and key/velocity ranges from {args.sfz_map.name}")
                 profile_list, metadata = prepare_sfz_profiles(
                     args.sfz_map, args.input_dir, prepared_root
                 )
@@ -437,15 +576,18 @@ def main(argv=None) -> int:
                     ],
                     source_metadata=metadata,
                     input_folder_name=args.input_dir.name,
+                    progress=progress,
                 )
         else:
             report = measure_folder(args.input_dir, args.output, args.name,
                                     args.mapping, body_modes, args.manifest,
-                                    workers=args.workers)
+                                    workers=args.workers, progress=progress)
         json.dump(report, sys.stdout, ensure_ascii=False, indent=2)
         sys.stdout.write("\n")
         return 0
     except Exception as exc:
+        if progress is not None:
+            progress.fail(str(exc))
         print(f"Measurement failed: {exc}", file=sys.stderr)
         return 2
 
