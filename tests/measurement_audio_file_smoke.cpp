@@ -54,7 +54,8 @@ std::uint32_t readLe32(std::istream& stream) {
 }
 
 bool writeFlacFixture(const std::filesystem::path& path,
-                      const std::vector<std::int16_t>& source) {
+                      const std::vector<FLAC__int32>& source,
+                      std::uint32_t bitsPerSample) {
     if (source.empty() || source.size() > 1000000)
         return false;
 #if defined(_WIN32)
@@ -72,7 +73,7 @@ bool writeFlacFixture(const std::filesystem::path& path,
     }
     const bool configured =
         FLAC__stream_encoder_set_channels(encoder, 1) &&
-        FLAC__stream_encoder_set_bits_per_sample(encoder, 16) &&
+        FLAC__stream_encoder_set_bits_per_sample(encoder, bitsPerSample) &&
         FLAC__stream_encoder_set_sample_rate(encoder, 48000) &&
         FLAC__stream_encoder_set_compression_level(encoder, 5) &&
         FLAC__stream_encoder_set_total_samples_estimate(
@@ -258,7 +259,9 @@ int main() {
     const auto wavePath = root / L"피아노-440.wav";
     const auto compandedPath = root / L"companded-ulaw.wav";
     const auto fakeMp3Path = root / L"not-really-mp3.mp3";
-    const auto flacPath = root / L"lossless-native.flac";
+    const auto flacPath = root / L"lossless-native-16.flac";
+    const auto flac24Path = root / L"lossless-native-24.flac";
+    const auto flac32Path = root / L"lossless-native-32.flac";
     const auto ncwPath = root / L"native-raw.ncw";
     const auto deltaNcwPath = root / L"native-delta.ncw";
 
@@ -268,14 +271,26 @@ int main() {
         return fail("could not write μ-law WAV fixture");
     if (!writeWave(fakeMp3Path, 1, 16, 128))
         return fail("could not write extension-validation fixture");
-    std::vector<std::int16_t> flacSamples(1200);
+    std::vector<FLAC__int32> flacSamples(1200);
     for (std::size_t i = 0; i < flacSamples.size(); ++i)
-        flacSamples[i] = static_cast<std::int16_t>(
+        flacSamples[i] = static_cast<FLAC__int32>(
             std::lround(18000.0 * std::sin(
                 2.0 * 3.14159265358979323846 * 440.0 *
                 static_cast<double>(i) / 48000.0)));
-    if (!writeFlacFixture(flacPath, flacSamples))
-        return fail("could not write native FLAC fixture");
+    if (!writeFlacFixture(flacPath, flacSamples, 16))
+        return fail("could not write native FLAC16 fixture");
+    std::vector<FLAC__int32> flac24Samples(1200);
+    std::vector<FLAC__int32> flac32Samples(1200);
+    for (std::size_t i = 0; i < flac24Samples.size(); ++i) {
+        flac24Samples[i] = static_cast<FLAC__int32>(
+            -4500000 + static_cast<std::int32_t>(i) * 2500);
+        flac32Samples[i] = static_cast<FLAC__int32>(
+            -1000000000 + static_cast<std::int32_t>(i) * 1000000);
+    }
+    if (!writeFlacFixture(flac24Path, flac24Samples, 24))
+        return fail("could not write native FLAC24 fixture");
+    if (!writeFlacFixture(flac32Path, flac32Samples, 32))
+        return fail("could not write native FLAC32 fixture");
     std::vector<std::int16_t> ncwSamples(600);
     for (std::size_t i = 0; i < ncwSamples.size(); ++i)
         ncwSamples[i] = static_cast<std::int16_t>(
@@ -668,6 +683,39 @@ int main() {
                "native FLAC sample-accurate seek returned incorrect samples"))
         return 1;
     flac.reset();
+
+    const auto verifyFlacDepth = [&](const std::filesystem::path& path,
+                                     const std::vector<FLAC__int32>& samples,
+                                     std::uint32_t bits,
+                                     AudioEncoding expectedEncoding) -> bool {
+        auto decodedFile = AudioFileReader::open(path, error);
+        if (!check(decodedFile != nullptr,
+                   "native FLAC bit-depth decoder rejected fixture: " + error.message))
+            return false;
+        if (!check(decodedFile->info().bitsPerSample == bits &&
+                   decodedFile->info().encoding == expectedEncoding &&
+                   decodedFile->info().frames == samples.size(),
+                   "native FLAC bit-depth metadata is incorrect"))
+            return false;
+        std::vector<double> values(samples.size());
+        if (!decodedFile->readFrames(
+                values.data(), values.size(), framesRead, error)) {
+            fail("could not decode FLAC bit-depth fixture: " + error.message);
+            return false;
+        }
+        const double scale = static_cast<double>(std::uint64_t{1} << (bits - 1u));
+        for (std::size_t index : {0u, 1u, 127u, 511u, 1023u, 1199u}) {
+            if (!check(std::abs(values[index] -
+                    static_cast<double>(samples[index]) / scale) < 1e-12,
+                    "native FLAC PCM normalization is incorrect for bit depth " +
+                        std::to_string(bits)))
+                return false;
+        }
+        return true;
+    };
+    if (!verifyFlacDepth(flac24Path, flac24Samples, 24, AudioEncoding::Pcm24) ||
+        !verifyFlacDepth(flac32Path, flac32Samples, 32, AudioEncoding::Pcm32))
+        return 1;
 
     auto ncw = AudioFileReader::open(ncwPath, error);
     if (!check(ncw != nullptr,
