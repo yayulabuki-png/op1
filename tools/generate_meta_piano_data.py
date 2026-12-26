@@ -574,7 +574,6 @@ def _analysis_channel_view(audio: np.ndarray, channel: str, temp_root: Path):
 def _analyze_ncw(
     name: str,
     payload: Path,
-    strict_format: bool,
     midi: int,
     layer: int,
     strict_format: bool,
