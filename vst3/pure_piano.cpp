@@ -1334,10 +1334,10 @@ private:
         OPENFILENAMEW dialog {};
         dialog.lStructSize = sizeof(dialog);
         dialog.hwndOwner = owner;
-        dialog.lpstrFilter = L"CSV mapping or Kontakt zone map (*.csv;*.nka)\0*.csv;*.nka\0All files (*.*)\0*.*\0\0";
+        dialog.lpstrFilter = L"CSV mapping, SFZ map, or Kontakt zone map (*.csv;*.sfz;*.nka)\0*.csv;*.sfz;*.nka\0All files (*.*)\0*.*\0\0";
         dialog.lpstrFile = fileName;
         dialog.nMaxFile = static_cast<DWORD>(std::size(fileName));
-        dialog.lpstrTitle = L"Optional: select a CSV mapping or Kontakt KSP zone map (.nka)";
+        dialog.lpstrTitle = L"Optional: select a CSV mapping, SFZ map (.sfz), or Kontakt KSP zone map (.nka)";
         dialog.Flags = OFN_EXPLORER | OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST |
                        OFN_NOCHANGEDIR | OFN_HIDEREADONLY;
         if (!GetOpenFileNameW(&dialog))
@@ -1497,7 +1497,9 @@ private:
         if (hasMapping) {
             const auto extension = mapping.extension();
             command += ((extension == L".nka" || extension == L".NKA")
-                ? L" --kontakt-map " : L" --mapping ");
+                ? L" --kontakt-map "
+                : ((extension == L".sfz" || extension == L".SFZ")
+                    ? L" --sfz-map " : L" --mapping "));
             command += quoteArgument(mapping.wstring());
         }
         std::vector<wchar_t> mutableCommand(command.begin(), command.end());
