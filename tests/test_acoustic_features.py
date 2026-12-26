@@ -81,6 +81,54 @@ class AcousticFeatureTests(unittest.TestCase):
             actual_correlation, expected_correlation, places=9
         )
 
+    def test_decoded_event_limit_rejects_before_creating_temporary_directory(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "oversized.wav"
+            path.write_bytes(b"metadata fixture")
+            fake_info = type(
+                "AudioInfo", (),
+                {"subtype": "PCM_24", "samplerate": 48000,
+                 "frames": 1000, "channels": 2},
+            )()
+            with (
+                mock.patch(
+                    "measurement_engine.acoustic_features.sf.info",
+                    return_value=fake_info,
+                ),
+                mock.patch(
+                    "measurement_engine.acoustic_features.tempfile.TemporaryDirectory"
+                ) as create_temporary,
+            ):
+                with self.assertRaisesRegex(ValueError, "exceeding"):
+                    _read(path, max_output_bytes=1024)
+                create_temporary.assert_not_called()
+
+    def test_non_finite_event_audio_cleans_partial_memmap_directory(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            path = root / "non-finite.wav"
+            audio = np.zeros((4096, 2), dtype=np.float64)
+            audio[2000, 0] = np.nan
+            sf.write(path, audio, 48000, format="WAV", subtype="DOUBLE")
+
+            original_temporary_directory = tempfile.TemporaryDirectory
+            owners = []
+
+            def capture_temporary_directory(*args, **kwargs):
+                owner = original_temporary_directory(*args, **kwargs)
+                owners.append(owner)
+                return owner
+
+            with mock.patch(
+                "measurement_engine.acoustic_features.tempfile.TemporaryDirectory",
+                side_effect=capture_temporary_directory,
+            ):
+                with self.assertRaisesRegex(ValueError, "non-finite"):
+                    _read(path)
+
+            self.assertEqual(len(owners), 1)
+            self.assertFalse(Path(owners[0].name).exists())
+
     def test_event_path_and_bytes_measurements_are_equivalent(self):
         sr = 48000
         time = np.arange(sr, dtype=np.float64) / sr
