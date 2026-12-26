@@ -113,7 +113,7 @@ class KontaktZoneMapTests(unittest.TestCase):
             )
             map_file = root / "kontakt.nka"
             map_file.write_text(
-                "zone_rows\\nPURE_PIANO_KONTAKT_MAP|1\\n"
+                "zone_rows\nPURE_PIANO_KONTAKT_MAP|1\n"
                 + zone_row(sample="Samples/C4.wav", low_key=60, high_key=60),
                 encoding="utf-8",
             )
@@ -127,7 +127,7 @@ class KontaktZoneMapTests(unittest.TestCase):
                 )
                 with sidecar_path.open("w", encoding="utf-8") as stream:
                     json.dump({"event_models": [], "microphones": []}, stream)
-                    stream.write("\\n")
+                    stream.write("\n")
                 return {
                     "format_version": 4,
                     "acoustic_sidecar_file": sidecar_path.name,
