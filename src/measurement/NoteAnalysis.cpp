@@ -923,7 +923,13 @@ bool analyzeStablePianoNote(AudioFileReader& reader, int midi, int velocity,
         return false;
     if (info.container == AudioContainer::Flac) {
         AudioFileError integrityError;
-        if (!reader.verifyIntegrity(integrityError)) {
+        if (!reader.verifyIntegrity(
+                integrityError, cancel,
+                [&progress, midi, velocity](std::uint64_t processed,
+                                             std::uint64_t total) {
+                    relayProgress(progress, "Verifying FLAC checksum",
+                        midi, velocity, processed, total);
+                })) {
             setError(error, integrityError.code.c_str(),
                 "FLAC whole-stream integrity validation failed: " +
                     integrityError.message);
