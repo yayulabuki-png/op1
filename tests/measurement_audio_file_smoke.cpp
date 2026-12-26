@@ -232,6 +232,66 @@ int main() {
                "native note analyzer did not publish final progress"))
         return 1;
 
+    std::vector<StableNoteAnalysis> bodyCorpus(3);
+    constexpr std::size_t bodyBins = 8193;
+    constexpr double bodyResolution = 48000.0 / 16384.0;
+    for (std::size_t sample = 0; sample < bodyCorpus.size(); ++sample) {
+        auto& item = bodyCorpus[sample];
+        item.midi = 60;
+        item.velocity = static_cast<int>(48 + sample * 32);
+        item.sampleRate = 48000;
+        item.sampleRms = 0.4;
+        item.decayT20Seconds = 2.0;
+        item.envelope[10] = 1.0;
+        item.bodySpectrumComplete = true;
+        item.bodyFrequenciesHz.resize(bodyBins);
+        item.bodyResidual.assign(bodyBins, 0.0001f);
+        item.bodyResidualLeft.assign(bodyBins, 0.0001f);
+        item.bodyResidualRight.assign(bodyBins, 0.0001f);
+        for (std::size_t bin = 0; bin < bodyBins; ++bin)
+            item.bodyFrequenciesHz[bin] =
+                static_cast<float>(static_cast<double>(bin) * bodyResolution);
+        for (double modeHz : {500.0, 950.0, 1600.0}) {
+            const auto bin = static_cast<std::size_t>(
+                std::lround(modeHz / bodyResolution));
+            item.bodyResidual[bin] = 1.0f;
+            item.bodyResidualLeft[bin] = 0.5f;
+            item.bodyResidualRight[bin] = 1.0f;
+        }
+    }
+    const BodyModeBank bodyBank = selectBodyModes(bodyCorpus);
+    if (!check(bodyBank.selectedFromMeasurements,
+               "body mode selection did not use the common residual spectra") ||
+        !check(bodyBank.frequenciesHz.size() == kNativeBodyModeCount,
+               "body mode bank has an unexpected number of frequencies"))
+        return 1;
+    for (double expectedMode : {500.0, 950.0, 1600.0}) {
+        const bool found = std::any_of(
+            bodyBank.frequenciesHz.begin(), bodyBank.frequenciesHz.end(),
+            [expectedMode](double actual) {
+                return std::abs(actual - expectedMode) < 5.0;
+            });
+        if (!check(found, "shared body-mode peak was not selected"))
+            return 1;
+    }
+    applyBodyModes(bodyCorpus[0], bodyBank);
+    if (!check(bodyCorpus[0].bodyAnalysisComplete,
+               "per-note body-mode excitation was not completed") ||
+        !check(*std::max_element(bodyCorpus[0].bodyModeAmplitude.begin(),
+                                 bodyCorpus[0].bodyModeAmplitude.end()) > 0.0,
+               "per-note body-mode excitation is empty") ||
+        !check(*std::max_element(bodyCorpus[0].bodyModePan.begin(),
+                                 bodyCorpus[0].bodyModePan.end()) > 0.0,
+               "per-note body-mode stereo balance was not measured"))
+        return 1;
+
+    const BodyModeBank fallbackBodyBank = selectBodyModes({});
+    if (!check(!fallbackBodyBank.selectedFromMeasurements &&
+               fallbackBodyBank.frequenciesHz.front() == 45.0 &&
+               fallbackBodyBank.frequenciesHz.back() == 2200.0,
+               "empty body corpus did not return the validated fallback bank"))
+        return 1;
+
     if (!check(!analysisEvents.empty() &&
                analysisEvents.back().stage == "Frame RMS complete",
                "native analysis did not publish its terminal progress stage"))
