@@ -903,6 +903,7 @@ BodyModeBank selectBodyModes(
     BodyModeBank bank;
     bank.frequenciesHz = fallback;
 
+
     std::vector<const StableNoteAnalysis*> preferred;
     std::vector<const StableNoteAnalysis*> middleRegister;
     for (const auto& item : measurements) {
