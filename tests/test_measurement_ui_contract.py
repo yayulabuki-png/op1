@@ -87,9 +87,12 @@ class MeasurementUiContractTests(unittest.TestCase):
     def test_nka_remains_a_scoped_legacy_fallback_until_native_port(self):
         standalone = UI_SOURCES[0].read_text(encoding="utf-8")
         vst3 = UI_SOURCES[1].read_text(encoding="utf-8")
-        for source in (standalone, vst3):
-            self.assertIn('L" --kontakt-map "', source)
-            self.assertIn('mappingExtension == L".nka" || mappingExtension == L".NKA"', source)
+        self.assertIn("const bool useKontaktMap = useMapping &&", standalone)
+        self.assertIn('(mapping.extension() == L".nka" || mapping.extension() == L".NKA")', standalone)
+        self.assertIn('L" --kontakt-map "', standalone)
+        self.assertIn('mappingExtension == L".nka" || mappingExtension == L".NKA"', vst3)
+        self.assertIn('L" --kontakt-map "', vst3)
+        self.assertIn('mappingExtension == L".sfz" || mappingExtension == L".SFZ"', vst3)
 
     def test_dedicated_progress_window_is_shared_by_standalone_and_vst3(self):
         progress_ui = PROGRESS_UI.read_text(encoding="utf-8")
