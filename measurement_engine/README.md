@@ -34,7 +34,14 @@ The writer emits format v4 for manifest-based libraries. It embeds note/velocity
 
 For a legacy single-note measurement without event/microphone metadata, the existing CLI remains available and continues to write v3. Runtime readers preserve v1–v3 compatibility, while older plug-in versions reject newer signatures instead of silently discarding unsupported fields.
 
-## Kontakt workflow
+## Optional Kontakt workflow
+
+This section applies only when you want to preserve Kontakt zone metadata such as
+root keys, velocity/key ranges, fades, tuning, groups, or loop descriptors. It is
+not a prerequisite for normal WAV/AIFF/FLAC folder measurement or manifest-based
+library measurement. Those paths use the audio files and their CSV/JSON mapping
+directly; the CLI imports the Kontakt module only when `--kontakt-map` is
+explicitly supplied.
 
 Kontakt's `.nki`, `.nkm`, `.nkb`, `.nkx`, and `.ncw` formats are not read
 directly by this module. In particular, `.ncw` is Kontakt's own lossless audio
