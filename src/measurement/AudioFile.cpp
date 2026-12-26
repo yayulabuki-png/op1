@@ -923,6 +923,108 @@ bool readFlacFrames(FlacDecoderState& state, double* destination,
     return true;
 }
 
+
+FLAC__StreamDecoderWriteStatus flacVerifyWriteCallback(
+    const FLAC__StreamDecoder*, const FLAC__Frame* frame,
+    const FLAC__int32* const channels[], void* clientData) {
+    auto* state = static_cast<FlacDecoderState*>(clientData);
+    if (state == nullptr || frame == nullptr || channels == nullptr) {
+        if (state != nullptr)
+            state->callbackError = "FLAC verification returned invalid frame data.";
+        return FLAC__STREAM_DECODER_WRITE_STATUS_ABORT;
+    }
+    const std::uint32_t frames = frame->header.blocksize;
+    if (frames == 0 || frames > 65536 ||
+        frame->header.channels != state->channels ||
+        frame->header.bits_per_sample != state->bitsPerSample) {
+        state->callbackError =
+            "FLAC verification encountered inconsistent frame dimensions.";
+        return FLAC__STREAM_DECODER_WRITE_STATUS_ABORT;
+    }
+    for (std::uint32_t channel = 0; channel < state->channels; ++channel) {
+        if (channels[channel] == nullptr) {
+            state->callbackError =
+                "FLAC verification returned a null channel buffer.";
+            return FLAC__STREAM_DECODER_WRITE_STATUS_ABORT;
+        }
+    }
+    const std::uint64_t frameStart =
+        frame->header.number_type == FLAC__FRAME_NUMBER_TYPE_SAMPLE_NUMBER
+            ? frame->header.number.sample_number
+            : static_cast<std::uint64_t>(frame->header.number.frame_number) *
+                state->maximumBlockSize;
+    if (frameStart != state->position ||
+        frameStart + frames > state->totalFrames) {
+        state->callbackError =
+            "FLAC verification detected a discontinuous or out-of-range frame sequence.";
+        return FLAC__STREAM_DECODER_WRITE_STATUS_ABORT;
+    }
+    state->position += frames;
+    return FLAC__STREAM_DECODER_WRITE_STATUS_CONTINUE;
+}
+
+bool verifyFlacIntegrity(const std::filesystem::path& path,
+                        AudioFileError& error) {
+    error = {};
+    FileHandle file = openBinaryFile(path);
+    if (file == nullptr) {
+        setError(error, "flac-integrity-open-failed",
+            "Could not reopen FLAC file for whole-stream integrity validation.");
+        return false;
+    }
+    FLAC__StreamDecoder* decoder = FLAC__stream_decoder_new();
+    if (decoder == nullptr) {
+        std::fclose(file);
+        setError(error, "flac-integrity-allocation-failed",
+            "Could not allocate a FLAC integrity-validation decoder.");
+        return false;
+    }
+    FlacDecoderState state;
+    if (!FLAC__stream_decoder_set_md5_checking(decoder, true)) {
+        std::fclose(file);
+        FLAC__stream_decoder_delete(decoder);
+        setError(error, "flac-integrity-config-failed",
+            "Could not enable FLAC STREAMINFO MD5 verification.");
+        return false;
+    }
+    const auto initStatus = FLAC__stream_decoder_init_FILE(
+        decoder, file, &flacVerifyWriteCallback,
+        &flacMetadataCallback, &flacErrorCallback, &state);
+    if (initStatus != FLAC__STREAM_DECODER_INIT_STATUS_OK) {
+        std::fclose(file);
+        FLAC__stream_decoder_delete(decoder);
+        setError(error, "flac-integrity-init-failed",
+            std::string("Could not initialize FLAC integrity validation: ") +
+                FLAC__StreamDecoderInitStatusString[
+                    static_cast<std::size_t>(initStatus)]);
+        return false;
+    }
+
+    const bool processed =
+        FLAC__stream_decoder_process_until_end_of_stream(decoder);
+    const bool md5Valid = FLAC__stream_decoder_finish(decoder);
+    FLAC__stream_decoder_delete(decoder);
+
+    if (!state.callbackError.empty()) {
+        setError(error, "flac-integrity-frame-invalid",
+            "FLAC whole-stream validation failed: " + state.callbackError);
+        return false;
+    }
+    if (!processed || !state.streamInfoReceived ||
+        state.position != state.totalFrames) {
+        setError(error, "flac-integrity-incomplete",
+            "FLAC stream did not decode to its advertised STREAMINFO sample count.");
+        return false;
+    }
+    if (!md5Valid) {
+        setError(error, "flac-md5-mismatch",
+            "FLAC decoded audio does not match the STREAMINFO MD5 checksum.");
+        return false;
+    }
+    return true;
+}
+
+
 } // namespace
 
 struct AudioFileReader::Impl {
