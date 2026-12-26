@@ -158,7 +158,7 @@ class NcwHeaderInspectionTests(unittest.TestCase):
     def test_rejects_offset_tables_above_the_configured_limit_before_reading(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "oversized-table.ncw"
-            block_count = (16 * 1024 * 1024 // 4) + 1
+            block_count = 17
             frame_count = block_count * 512
             header = bytearray(120)
             header[:8] = bytes.fromhex("01 A8 9E D6 31 01 00 00")
@@ -175,9 +175,9 @@ class NcwHeaderInspectionTests(unittest.TestCase):
                 data_offset,
                 0,
             )
-            path.write_bytes(header)
+            path.write_bytes(bytes(header) + bytes(data_offset - 120))
             with self.assertRaisesRegex(ValueError, "inspection limit"):
-                inspect_ncw_header(path)
+                inspect_ncw_header(path, max_table_bytes=64)
 
 
 
