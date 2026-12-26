@@ -67,14 +67,17 @@ bool writeTone(const std::filesystem::path& path, std::uint32_t frames) {
 bool writeMap(const std::filesystem::path& path,
               const std::string& sample,
               const std::string& additional = {},
-              std::uint32_t cycleClass = 7) {
+              std::uint32_t cycleClass = 7,
+              bool includeGroupRecords = true) {
     std::ofstream stream(path, std::ios::binary | std::ios::trunc);
     if (!stream)
         return false;
-    stream << "PURE_PIANO_KONTAKT_MAP|1\n"
-           << "GROUP|1|" << cycleClass << "\n"
-           << "GROUP|2|" << cycleClass << "\n"
-           << "ZONE|1|42|" << sample
+    stream << "PURE_PIANO_KONTAKT_MAP|1\n";
+    if (includeGroupRecords) {
+        stream << "GROUP|1|" << cycleClass << "\n"
+               << "GROUP|2|" << cycleClass << "\n";
+    }
+    stream << "ZONE|1|42|" << sample
            << "|.wav|60|60|60|1|127|0|0|0|0|25|-150|250|1|256|1792|0|48000\n"
            << "ZONE|2|43|" << sample
            << "|.wav|60|60|60|1|127|0|0|0|0|-10|0|-250|2|256|1792|0|48000\n"
@@ -194,7 +197,7 @@ int main() {
         return fail("Runtime Kontakt zone sample bounds are incorrect");
 
     const auto noCycleMap = parent / L"Kontakt Without Round Robin.nka";
-    if (!writeMap(noCycleMap, "Kontakt Test Tone.wav", "", 0))
+    if (!writeMap(noCycleMap, "Kontakt Test Tone.wav", "", 0, false))
         return fail("could not create no-round-robin KSP zone map");
     options.mapPath = noCycleMap;
     const auto noCycle = prepareKontaktProfiles(options);
