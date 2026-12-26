@@ -103,12 +103,15 @@ bool runWorker(const std::filesystem::path& executable,
                const std::filesystem::path& input,
                const std::filesystem::path& output,
                const std::filesystem::path& progress,
-               std::string& failure) {
+               std::string& failure,
+               const std::filesystem::path& sfzMap = {}) {
     std::wstring command = quoteArgument(executable.wstring());
     command += L" --input " + quoteArgument(input.wstring());
     command += L" --output " + quoteArgument(output.wstring());
     command += L" --name " + quoteArgument(L"Native CLI Integration");
     command += L" --progress " + quoteArgument(progress.wstring());
+    if (!sfzMap.empty())
+        command += L" --sfz-map " + quoteArgument(sfzMap.wstring());
     std::vector<wchar_t> mutableCommand(command.begin(), command.end());
     mutableCommand.push_back(L'\0');
 
@@ -208,7 +211,53 @@ int wmain(int argc, wchar_t** argv) {
             bytes.data(), bytes.size(), &loaderError))
         return fail("runtime loader rejected native CLI output: " + loaderError);
 
+    const auto sfzMap = input / L"Grand Piano.sfz";
+    {
+        std::ofstream map(sfzMap, std::ios::binary | std::ios::trunc);
+        map << "<control>\\n"
+            << "default_path=.\\n"
+            << "<region>\\n"
+            << "sample=A4_vel80.wav\\n"
+            << "pitch_keycenter=A4\\n"
+            << "key=A4\\n"
+            << "lovel=1\\n"
+            << "hivel=127\\n";
+        if (!map.good())
+            return fail("could not create the SFZ command-line fixture");
+    }
+    const auto sfzOutput = root / L"Output Preset" / L"Native SFZ.fmpreset";
+    const auto sfzProgress = root / L"Output Preset" / L"Native SFZ.progress.json";
+    workerError.clear();
+    if (!runWorker(worker, input, sfzOutput, sfzProgress, workerError, sfzMap))
+        return fail("native SFZ CLI invocation failed: " + workerError);
+    if (!std::filesystem::exists(sfzOutput) ||
+        std::filesystem::file_size(sfzOutput) < 1024)
+        return fail("native SFZ CLI did not create a measured preset");
+    std::ifstream sfzProgressStream(sfzProgress, std::ios::binary);
+    const std::string sfzSnapshot(
+        std::istreambuf_iterator<char>(sfzProgressStream),
+        std::istreambuf_iterator<char>());
+    for (const std::string& token : {
+            "\\"stage\\": \\"Measurement complete\\"",
+            "\\"completed\\": 1",
+            "\\"total\\": 1",
+            "\\"successes\\": 1",
+            "\\"failures\\": 0",
+            "\\"cancelled\\": false"}) {
+        if (sfzSnapshot.find(token) == std::string::npos)
+            return fail("native SFZ progress JSON is missing: " + token);
+    }
+    std::ifstream sfzPresetStream(sfzOutput, std::ios::binary);
+    std::vector<char> sfzBytes(
+        std::istreambuf_iterator<char>(sfzPresetStream),
+        std::istreambuf_iterator<char>());
+    std::string sfzLoaderError;
+    if (sfzBytes.empty() ||
+        !fmvst::detail::RuntimePresetStore::loadBytes(
+            sfzBytes.data(), sfzBytes.size(), &sfzLoaderError))
+        return fail("runtime loader rejected native SFZ preset: " + sfzLoaderError);
+
     std::filesystem::remove_all(root, ec);
-    std::cout << "Native measurement CLI end-to-end test passed.\n";
+    std::cout << "Native measurement CLI filename and SFZ end-to-end tests passed.\\n";
     return 0;
 }
