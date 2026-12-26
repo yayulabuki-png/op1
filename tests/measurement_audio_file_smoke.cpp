@@ -303,7 +303,14 @@ int main() {
     if (!check(!fallbackBodyBank.selectedFromMeasurements &&
                fallbackBodyBank.frequenciesHz.front() == 45.0 &&
                fallbackBodyBank.frequenciesHz.back() == 2200.0,
-               "empty body corpus did not return the validated fallback bank"))
+               "empty body corpus did not return the validated fallback bank") ||
+        !check(std::all_of(fallbackBodyBank.decaySeconds.begin(),
+                           fallbackBodyBank.decaySeconds.end(),
+                           [](double value) {
+                               return std::isfinite(value) &&
+                                   value >= 0.08 && value <= 0.65;
+                           }),
+               "fallback body mode bank contains invalid decay constants"))
         return 1;
 
     const auto presetPath = root / L"native-measured.fmpreset";
