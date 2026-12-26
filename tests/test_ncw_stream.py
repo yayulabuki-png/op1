@@ -215,7 +215,7 @@ class NcwStreamTests(unittest.TestCase):
     def test_header_gap_before_offset_table_is_rejected(self):
         values = np.zeros(BLOCK_FRAMES, dtype=np.int64)
         payload = bytearray(_make_ncw([([values], -16, 0)], 512, 1, 16))
-        struct.pack_into("<I", payload, 16, 124)
+        struct.pack_into("<I", payload, 20, 124)
         with tempfile.TemporaryDirectory() as directory:
             source = Path(directory) / "header-gap.ncw"
             output = Path(directory) / "decoded.bin"
