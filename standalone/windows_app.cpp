@@ -1490,7 +1490,6 @@ private:
     }
 
     void completeMeasurement() {
-        measurementProgressWindow.close();
         std::filesystem::path output;
         DWORD exitCode = 1;
         DWORD launchError = ERROR_SUCCESS;
@@ -1516,6 +1515,7 @@ private:
                     exitCode);
             }
             setStatus(L"Measurement failed; the previous tone remains active.");
+            measurementProgressWindow.setHostResult(message, true);
             MessageBoxW(hwnd, message, L"PURE PIANO Measurement",
                         MB_OK | MB_ICONWARNING);
             return;
@@ -1531,6 +1531,7 @@ private:
             const std::wstring detail(error.begin(), error.end());
             const std::wstring message =
                 L"The measurement completed, but the preset file could not be loaded.\n" + detail;
+            measurementProgressWindow.setHostResult(message, true);
             MessageBoxW(hwnd, message.c_str(), L"PURE PIANO Measurement",
                         MB_OK | MB_ICONERROR);
             return;
@@ -1538,6 +1539,7 @@ private:
 
         const std::wstring status = L"Measured tone active: " + output.filename().wstring();
         setStatus(status.c_str());
+        measurementProgressWindow.setHostResult(status, false);
         InvalidateRect(hwnd, nullptr, FALSE);
     }
 
