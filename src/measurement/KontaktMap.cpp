@@ -267,7 +267,7 @@ bool supportedKontaktSampleExtension(const std::filesystem::path& path) {
     // including the separately validated standalone NCW subset.
     static const char* allowed[] = {
         ".wav", ".wave", ".rf64", ".w64", ".aif", ".aiff",
-        ".aifc", ".caf", ".au", ".ncw"
+        ".aifc", ".caf", ".au", ".flac", ".ncw"
     };
     return std::any_of(std::begin(allowed), std::end(allowed),
         [&extension](const char* item) { return extension == item; });
