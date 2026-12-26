@@ -509,7 +509,7 @@ def _analysis_channel_view(audio: np.ndarray, channel: str, temp_root: Path):
         return audio[:, 1]
     if channel not in ("mid", "side"):
         raise ValueError(f"unsupported analysis channel: {channel}")
-    path = temp_root / "analysis-channel-float64.bin"
+    path = temp_root / f"analysis-channel-{channel}-float64.bin"
     view = np.memmap(path, dtype=np.float64, mode="w+", shape=(audio.shape[0],))
     for start in range(0, audio.shape[0], 262144):
         stop = min(audio.shape[0], start + 262144)
