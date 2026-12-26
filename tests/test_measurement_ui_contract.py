@@ -21,12 +21,12 @@ class MeasurementUiContractTests(unittest.TestCase):
                 self.assertIn('L"Measure lossless audio folder..."', source)
                 self.assertNotIn("Measure lossless audio or Kontakt-exported folder", source)
 
-    def test_csv_or_kontakt_map_picker_is_explicitly_optional(self):
+    def test_mapping_picker_explains_sfz_and_csv_are_optional(self):
         for path in UI_SOURCES:
             with self.subTest(source=path.name):
                 source = path.read_text(encoding="utf-8")
                 self.assertIn(
-                    'Optional map: select an SFZ file directly; CSV is only for filenames without note/velocity labels. Cancel to auto-select a single SFZ map.',
+                    'Optional map: select an SFZ file directly; CSV is only for filenames without note/velocity labels. Cancel to infer notes from filenames.',
                     source,
                 )
                 self.assertRegex(
@@ -42,7 +42,7 @@ class MeasurementUiContractTests(unittest.TestCase):
                 self.assertIn("findSingleSfzMap", source)
                 self.assertRegex(
                     source,
-                    re.compile(r"findSingleSfzMap\\(inputFolder, mapping\\)\\s*\\|\\|\\s*choose"),
+                    re.compile(r"findSingleSfzMap\(inputFolder, mapping\)\s*\|\|\s*choose"),
                 )
                 self.assertIn('SFZ sample map (*.sfz)', source)
                 self.assertIn('dialog.nFilterIndex = 1;', source)
