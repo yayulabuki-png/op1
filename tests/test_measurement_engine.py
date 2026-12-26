@@ -4,6 +4,7 @@ from __future__ import annotations
 import copy
 import hashlib
 import io
+import json
 import struct
 import tempfile
 import unittest
@@ -513,6 +514,66 @@ class ArchiveStreamingTests(unittest.TestCase):
                     analyser.assert_not_called()
 
             self.assertEqual(list(analysis_root.iterdir()), [])
+
+    def test_measurement_details_are_written_record_by_record(self):
+        item = {
+            "file": "INSPiano_Vel03_A4_01.wav",
+            "midi": 69,
+            "layer": 3,
+            "sha256": "a" * 64,
+            "sample_rate": 48000,
+            "subtype": "PCM_24",
+            "channels": 2,
+            "stable_fft_window_seconds": 0.24,
+            "partial_amplitude_window_seconds": 0.05,
+            "frequency_tracking_window_seconds": 0.1,
+            "onset_seconds": 0.01,
+            "onset_frame": 480,
+            "duration": 2.0,
+            "peak_dbfs": -4.0,
+            "sample_rms": 0.2,
+            "pitch_cents": 0.1,
+            "partial_detected_count": 1,
+            "partial_searchable_count": 128,
+            "partial_detection_ratio": 1.0 / 128.0,
+            "sustain_gain": 1.0,
+            "inharmonicity": 0.0001,
+            "attack": 0.02,
+            "decay_t20": 2.0,
+            "stereo_corr": 0.98,
+            "stereo_width_db": -18.0,
+            "envelope": [0.1, 0.2],
+            "partials": [
+                None,
+                {"decay_fit_points": 4, "decay_t20_fitted": True, "amplitude": [0.1]},
+            ],
+            "noise": [[0.01, 0.02]],
+            "noise_stereo": [[0.0, 0.1]],
+            "body_modes": [0.05],
+            "body_pan": [0.1],
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory) / "measurements.json"
+            with mock.patch.object(
+                json, "dumps", side_effect=AssertionError("whole JSON payload must not be built")
+            ):
+                analysis.write_measurement_details(
+                    [item], output, "samples.zip", "b" * 64, [100.0, 200.0]
+                )
+
+            payload = output.read_text(encoding="utf-8")
+            self.assertTrue(payload.endswith("\\n"))
+            details = json.loads(payload)
+            self.assertEqual(details["source_archive"], "samples.zip")
+            self.assertEqual(details["source_zip_sha256"], "b" * 64)
+            self.assertEqual(len(details["samples"]), 1)
+            sample = details["samples"][0]
+            self.assertEqual(sample["velocity_layer"], 3)
+            self.assertEqual(sample["sha256"], "a" * 64)
+            self.assertEqual(sample["partial_decay_fit_points"], [0, 4])
+            self.assertEqual(sample["partial_decay_t20_fitted"], [False, True])
+            self.assertEqual(details["measurement_schema"]["body_mode_frequencies_hz"],
+                             [100.0, 200.0])
 
     def test_zip_archive_hash_uses_chunked_file_reads(self):
         sample_bytes = bytes(range(251)) * 8192
