@@ -11,7 +11,7 @@ import numpy as np
 import soundfile as sf
 
 from tools import generate_meta_piano_data as analysis
-from measurement_engine.cli import discover_profiles
+from measurement_engine.cli import discover_profiles, measure_folder
 
 from tools.ncw_stream import (
     BLOCK_FRAMES, BLOCK_SIGNATURE, FILE_SIGNATURES, NcwDecodeError,
@@ -280,6 +280,18 @@ class NcwStreamTests(unittest.TestCase):
                 measured["envelope"], reference["envelope"], rtol=0.0, atol=1e-15
             )
             self.assertEqual(measured["partials"], reference["partials"])
+
+            preset_path = root / "Measured-NCW.fmpreset"
+            report = measure_folder(
+                input_root, preset_path, "Measured NCW", None, None, workers=1
+            )
+            self.assertTrue(preset_path.is_file())
+            self.assertTrue(preset_path.with_suffix(".fmpreset.json").is_file())
+            self.assertEqual(report["measurement_runtime"]["parallel_strategy"], "serial")
+            self.assertEqual(
+                report["source_sha256"][ncw_path.name], hashlib.sha256(payload).hexdigest()
+            )
+
 
     def test_rejects_extra_bytes_inside_a_block_group(self):
         values = np.zeros(512, dtype=np.int64)
