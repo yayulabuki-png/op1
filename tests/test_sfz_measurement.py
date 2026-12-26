@@ -98,6 +98,21 @@ volume=-1
             finally:
                 outside.unlink(missing_ok=True)
 
+    def test_relative_parent_sample_paths_are_allowed_only_inside_selected_root(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            self._write_sample(root / "Samples" / "A4.wav")
+            maps = root / "Maps"
+            maps.mkdir()
+            sfz = maps / "Grand Piano.sfz"
+            sfz.write_text(
+                "<region>\nsample=../Samples/A4.wav\n"
+                "pitch_keycenter=69\nkey=69\n",
+                encoding="utf-8",
+            )
+            regions, _ = parse_sfz(sfz, root)
+            self.assertEqual(regions[0].sample, (root / "Samples" / "A4.wav").resolve())
+
     def test_rejects_dynamic_round_robin_and_overlapping_zones(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
