@@ -27,6 +27,11 @@ SFZ_MAX_PROFILE_BYTES = 256 * 1024 * 1024
 SFZ_MAX_TEMPORARY_BYTES = 4 * 1024 ** 3
 SFZ_NOTE_MIN = 21
 SFZ_NOTE_MAX = 108
+SFZ_REGION_OPCODES = frozenset({
+    "sample", "trigger", "pitch_keycenter", "key", "lokey", "hikey",
+    "lovel", "hivel", "tune", "transpose", "volume", "offset",
+})
+SFZ_METADATA_OPCODES = frozenset({"label", "group_label", "region_label"})
 
 
 @dataclass(frozen=True)
@@ -222,6 +227,16 @@ def parse_sfz(sfz_path: Path, sample_root: Path) -> tuple[list[SfzRegion], dict[
                 f"SFZ region {sample_name!r} uses dynamic selection "
                 f"({', '.join(sorted(dynamic))}); round-robin/switch maps "
                 "must be flattened to static regions first."
+            )
+        unsupported = sorted(
+            set(op) - SFZ_REGION_OPCODES - SFZ_METADATA_OPCODES
+        )
+        if unsupported:
+            raise ValueError(
+                f"SFZ region {sample_name!r} uses unsupported audio/playback "
+                f"opcodes: {', '.join(unsupported)}. This measurement path "
+                "supports only static sample/key/velocity/tune/transpose/volume/offset "
+                "regions; remove or render those effects/modulations before measurement."
             )
         if "pitch_keycenter" in op:
             root_key = _midi_key(op["pitch_keycenter"], "pitch_keycenter")
@@ -501,14 +516,15 @@ def prepare_sfz_profiles(
         "sfz_sample_count": len(source_hashes),
         "sfz_source_sha256": source_hashes,
         "sfz_supported_opcodes": [
-            "sample", "default_path", "lokey", "hikey", "key",
+            "sample", "trigger", "default_path", "lokey", "hikey", "key",
             "pitch_keycenter", "lovel", "hivel", "tune", "transpose",
             "volume", "offset",
         ],
         "sfz_limitations": (
-            "Static key/velocity regions only. Round-robin, sequence, switch, "
-            "random-selection and dynamic modulation opcodes are not reproduced; "
-            "overlapping zones that map to the same key/velocity are rejected."
+            "Only static sample/key/velocity/tune/transpose/volume/offset regions "
+            "are reproduced. Round-robin, sequence, switch, random-selection, "
+            "effects, envelopes, filters, crossfades and other unsupported playback "
+            "opcodes are rejected; overlapping velocity ranges are rejected."
         ),
     }
     return profiles, metadata
