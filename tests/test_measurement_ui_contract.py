@@ -11,6 +11,7 @@ UI_SOURCES = (
     ROOT / "vst3" / "pure_piano.cpp",
 )
 PICKER = ROOT / "src" / "ui" / "MeasurementPicker.h"
+PROGRESS_UI = ROOT / "src" / "ui" / "MeasurementProgressWindow.h"
 
 
 class MeasurementUiContractTests(unittest.TestCase):
@@ -64,6 +65,41 @@ class MeasurementUiContractTests(unittest.TestCase):
         self.assertIn('L" --sfz-map "', vst3)
         self.assertIn("The source recordings stay in this folder", PICKER.read_text(encoding="utf-8"))
         self.assertIn("CSV is only needed", PICKER.read_text(encoding="utf-8"))
+
+    def test_dedicated_progress_window_is_shared_by_standalone_and_vst3(self):
+        progress_ui = PROGRESS_UI.read_text(encoding="utf-8")
+        for token in (
+            "class ProgressWindow",
+            "currentFile",
+            "completed",
+            "total",
+            "successes",
+            "failures",
+            "elapsedSeconds",
+            "remainingSeconds",
+            "PBM_SETPOS",
+            "PBM_SETMARQUEE",
+            "WM_TIMER",
+        ):
+            with self.subTest(token=token):
+                self.assertIn(token, progress_ui)
+
+        for path in UI_SOURCES:
+            with self.subTest(source=path.name):
+                source = path.read_text(encoding="utf-8")
+                self.assertIn('"src/ui/MeasurementProgressWindow.h"', source)
+                self.assertIn("measurement_ui::ProgressWindow", source)
+                self.assertIn(" --progress-file ", source)
+                self.assertIn(".progress.json", source)
+
+    def test_progress_reporter_publishes_real_profile_results(self):
+        cli = (ROOT / "measurement_engine" / "cli.py").read_text(encoding="utf-8")
+        self.assertIn('"--progress-file"', cli)
+        self.assertIn("progress.profile_completed(", cli)
+        self.assertIn("progress.begin_profiles(len(profiles))", cli)
+        self.assertIn("progress.complete(", cli)
+        self.assertIn("progress.fail(", cli)
+        self.assertIn('"remaining_seconds"', cli)
 
     def test_kontakt_mode_is_selected_only_for_an_explicit_nka_mapping(self):
         standalone = UI_SOURCES[0].read_text(encoding="utf-8")
