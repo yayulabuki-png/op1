@@ -180,6 +180,21 @@ class KontaktZoneMapTests(unittest.TestCase):
             }
             self.assertEqual(_resolve_sample(root, zone), audio.resolve())
 
+    def test_rejects_relative_sample_path_outside_selected_folder(self):
+        with tempfile.TemporaryDirectory() as directory:
+            parent = Path(directory)
+            root = parent / "SelectedSamples"
+            root.mkdir()
+            outside = parent / "Outside.wav"
+            outside.write_bytes(b"external-audio")
+            zone = {
+                "zone_id": 12,
+                "sample_path": "../Outside.wav",
+                "sample_extension": ".wav",
+            }
+            with self.assertRaisesRegex(ValueError, "sample path escapes the selected folder"):
+                _resolve_sample(root, zone)
+
     def test_contact_zone_map_rejects_direct_ncw_without_wav_export(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
