@@ -9,7 +9,6 @@ from __future__ import annotations
 from dataclasses import dataclass
 from fractions import Fraction
 import hashlib
-import json
 import math
 import re
 import tempfile
@@ -334,7 +333,7 @@ def parse_sfz(sfz_path: Path, sample_root: Path) -> tuple[list[SfzRegion], dict[
             elif scope == "group":
                 group_ops.update(values)
             elif scope == "region" and region_ops is not None:
-                region_ops.update(values)
+                region_ops = _merge_opcodes(region_ops, values)
     finish_region()
 
     if not regions:
@@ -433,7 +432,6 @@ def prepare_sfz_profiles(
     total_bytes = 0
     profiles: list[tuple[Path, int, int]] = []
     source_hashes: dict[str, str] = {}
-    sample_sizes: dict[str, int] = {}
     for index, (source, midi, velocity, region) in enumerate(expanded, start=1):
         relative_name = region.sample_name.replace("\\", "/")
         if relative_name not in source_hashes:
@@ -452,8 +450,13 @@ def prepare_sfz_profiles(
         profiles.append((output, midi, velocity))
         if index > 100_000:
             raise ValueError("SFZ map expands to more than 100,000 profiles")
+    sfz_digest = hashlib.sha256()
+    with sfz_path.open("rb") as sfz_stream:
+        for chunk in iter(lambda: sfz_stream.read(1024 * 1024), b""):
+            sfz_digest.update(chunk)
     metadata = {
         "sfz_map": sfz_path.name,
+        "sfz_map_sha256": sfz_digest.hexdigest(),
         "sfz_region_count": len(regions),
         "sfz_profile_count": len(profiles),
         "sfz_sample_count": len(source_hashes),
