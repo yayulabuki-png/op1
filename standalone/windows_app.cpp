@@ -1327,10 +1327,10 @@ private:
         OPENFILENAMEW dialog {};
         dialog.lStructSize = sizeof(dialog);
         dialog.hwndOwner = owner;
-        dialog.lpstrFilter = L"CSV mapping or Kontakt zone map (*.csv;*.nka)\0*.csv;*.nka\0All files (*.*)\0*.*\0\0";
+        dialog.lpstrFilter = L"CSV mapping, SFZ map, or Kontakt zone map (*.csv;*.sfz;*.nka)\0*.csv;*.sfz;*.nka\0All files (*.*)\0*.*\0\0";
         dialog.lpstrFile = fileName;
         dialog.nMaxFile = static_cast<DWORD>(std::size(fileName));
-        dialog.lpstrTitle = L"Optional: select a CSV mapping or Kontakt KSP zone map (.nka)";
+        dialog.lpstrTitle = L"Optional: select a CSV mapping, SFZ map (.sfz), or Kontakt KSP zone map (.nka)";
         dialog.Flags = OFN_EXPLORER | OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST |
                        OFN_NOCHANGEDIR | OFN_HIDEREADONLY;
         if (!GetOpenFileNameW(&dialog))
@@ -1424,9 +1424,11 @@ private:
         const bool useMapping = hasMapping;
         const bool useKontaktMap = useMapping &&
             (mapping.extension() == L".nka" || mapping.extension() == L".NKA");
+        const bool useSfzMap = useMapping &&
+            (mapping.extension() == L".sfz" || mapping.extension() == L".SFZ");
 
         measurementWorker = std::thread([this, folderCopy, mappingCopy,
-                                         outputCopy, useMapping, useKontaktMap] {
+                                         outputCopy, useMapping, useKontaktMap, useSfzMap] {
             DWORD exitCode = 1;
             DWORD launchError = ERROR_SUCCESS;
             const std::filesystem::path executablePath = [] {
@@ -1474,7 +1476,8 @@ private:
                 command += L" --output " + quoteProcessArgument(outputCopy.wstring());
                 command += L" --name " + quoteProcessArgument(outputCopy.stem().wstring());
                 if (useMapping)
-                    command += (useKontaktMap ? L" --kontakt-map " : L" --mapping ") +
+                    command += (useKontaktMap ? L" --kontakt-map " :
+                                (useSfzMap ? L" --sfz-map " : L" --mapping ")) +
                                quoteProcessArgument(mappingCopy.wstring());
 
                 std::vector<wchar_t> mutableCommand(command.begin(), command.end());
