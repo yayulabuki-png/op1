@@ -5,6 +5,8 @@
 #include "src/measurement/PresetWriter.h"
 #include "src/engine/PresetFile.h"
 
+#include <FLAC/stream_encoder.h>
+
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -46,6 +48,52 @@ std::uint32_t readLe32(std::istream& stream) {
         (static_cast<std::uint32_t>(bytes[1]) << 8) |
         (static_cast<std::uint32_t>(bytes[2]) << 16) |
         (static_cast<std::uint32_t>(bytes[3]) << 24);
+}
+
+bool writeFlacFixture(const std::filesystem::path& path,
+                      const std::vector<std::int16_t>& source) {
+    if (source.empty() || source.size() > 1000000)
+        return false;
+#if defined(_WIN32)
+    std::FILE* file = _wfopen(path.c_str(), L"w+b");
+#else
+    std::FILE* file = std::fopen(path.c_str(), "w+b");
+#endif
+    if (file == nullptr)
+        return false;
+
+    FLAC__StreamEncoder* encoder = FLAC__stream_encoder_new();
+    if (encoder == nullptr) {
+        std::fclose(file);
+        return false;
+    }
+    const bool configured =
+        FLAC__stream_encoder_set_channels(encoder, 1) &&
+        FLAC__stream_encoder_set_bits_per_sample(encoder, 16) &&
+        FLAC__stream_encoder_set_sample_rate(encoder, 48000) &&
+        FLAC__stream_encoder_set_compression_level(encoder, 5) &&
+        FLAC__stream_encoder_set_total_samples_estimate(
+            encoder, static_cast<FLAC__uint64>(source.size()));
+    if (!configured) {
+        FLAC__stream_encoder_delete(encoder);
+        std::fclose(file);
+        return false;
+    }
+
+    const auto initStatus =
+        FLAC__stream_encoder_init_FILE(encoder, file, nullptr, nullptr);
+    if (initStatus != FLAC__STREAM_ENCODER_INIT_STATUS_OK) {
+        FLAC__stream_encoder_delete(encoder);
+        std::fclose(file);
+        return false;
+    }
+
+    std::vector<FLAC__int32> pcm(source.begin(), source.end());
+    const bool encoded = FLAC__stream_encoder_process_interleaved(
+        encoder, pcm.data(), static_cast<std::uint32_t>(pcm.size()));
+    const bool finished = FLAC__stream_encoder_finish(encoder);
+    FLAC__stream_encoder_delete(encoder);
+    return encoded && finished;
 }
 
 bool writeWave(const std::filesystem::path& path, std::uint16_t formatTag,
@@ -200,6 +248,7 @@ int main() {
     const auto wavePath = root / L"피아노-440.wav";
     const auto compandedPath = root / L"companded-ulaw.wav";
     const auto fakeMp3Path = root / L"not-really-mp3.mp3";
+    const auto flacPath = root / L"lossless-native.flac";
     const auto ncwPath = root / L"native-raw.ncw";
     const auto deltaNcwPath = root / L"native-delta.ncw";
 
@@ -209,6 +258,14 @@ int main() {
         return fail("could not write μ-law WAV fixture");
     if (!writeWave(fakeMp3Path, 1, 16, 128))
         return fail("could not write extension-validation fixture");
+    std::vector<std::int16_t> flacSamples(1200);
+    for (std::size_t i = 0; i < flacSamples.size(); ++i)
+        flacSamples[i] = static_cast<std::int16_t>(
+            std::lround(18000.0 * std::sin(
+                2.0 * 3.14159265358979323846 * 440.0 *
+                static_cast<double>(i) / 48000.0)));
+    if (!writeFlacFixture(flacPath, flacSamples))
+        return fail("could not write native FLAC fixture");
     std::vector<std::int16_t> ncwSamples(600);
     for (std::size_t i = 0; i < ncwSamples.size(); ++i)
         ncwSamples[i] = static_cast<std::int16_t>(
@@ -558,6 +615,49 @@ int main() {
         !check(error.code == "unsupported-extension",
                "unsupported extension did not return a useful error"))
         return 1;
+
+    auto flac = AudioFileReader::open(flacPath, error);
+    if (!check(flac != nullptr,
+               "native FLAC decoder rejected its fixture: " + error.message))
+        return 1;
+    if (!check(flac->info().container == AudioContainer::Flac &&
+               flac->info().encoding == AudioEncoding::Pcm16 &&
+               flac->info().bitsPerSample == 16 &&
+               flac->info().sampleRate == 48000 &&
+               flac->info().channels == 1 &&
+               flac->info().frames == flacSamples.size(),
+               "native FLAC STREAMINFO was not reported correctly"))
+        return 1;
+    std::vector<double> flacDecoded(flacSamples.size());
+    if (!flac->readFrames(
+            flacDecoded.data(), flacDecoded.size(), framesRead, error))
+        return fail("could not decode native FLAC stream: " + error.message);
+    if (!check(framesRead == flacSamples.size() &&
+               flac->tellFrame() == flacSamples.size(),
+               "native FLAC decoder returned an incorrect frame count"))
+        return 1;
+    for (std::size_t i : {0u, 1u, 127u, 511u, 1023u, 1199u}) {
+        const double expected = static_cast<double>(flacSamples[i]) / 32768.0;
+        if (!check(std::abs(flacDecoded[i] - expected) < 1e-12,
+                   "native FLAC PCM normalization is incorrect at frame " +
+                       std::to_string(i)))
+            return 1;
+    }
+    if (!flac->seekFrame(513, error))
+        return fail("could not seek within native FLAC stream: " + error.message);
+    double flacSeek[3] {};
+    if (!flac->readFrames(flacSeek, 3, framesRead, error))
+        return fail("could not read after native FLAC seek: " + error.message);
+    if (!check(framesRead == 3 &&
+               std::abs(flacSeek[0] -
+                   static_cast<double>(flacSamples[513]) / 32768.0) < 1e-12 &&
+               std::abs(flacSeek[1] -
+                   static_cast<double>(flacSamples[514]) / 32768.0) < 1e-12 &&
+               std::abs(flacSeek[2] -
+                   static_cast<double>(flacSamples[515]) / 32768.0) < 1e-12,
+               "native FLAC sample-accurate seek returned incorrect samples"))
+        return 1;
+    flac.reset();
 
     auto ncw = AudioFileReader::open(ncwPath, error);
     if (!check(ncw != nullptr,
