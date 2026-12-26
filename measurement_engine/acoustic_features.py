@@ -9,6 +9,7 @@ from __future__ import annotations
 import io
 import math
 import os
+import tempfile
 from pathlib import Path
 from typing import Any
 
@@ -35,7 +36,12 @@ EVENT_TYPES = frozenset({
 })
 
 
-def _read(payload: bytes | Path) -> tuple[np.ndarray, int]:
+def _read(payload: bytes | Path) -> tuple[np.memmap, int, tempfile.TemporaryDirectory]:
+    """Decode an event recording to a temporary float64 map in bounded chunks.
+
+    The caller owns the returned mapping and temporary-directory handle and
+    must call _close_audio() before leaving its scope.
+    """
     if isinstance(payload, (str, os.PathLike)):
         source_path = Path(os.fspath(payload))
         if not source_path.is_file() or source_path.stat().st_size <= 0:
@@ -45,30 +51,154 @@ def _read(payload: bytes | Path) -> tuple[np.ndarray, int]:
         if not payload:
             raise ValueError("empty event recording")
         source = io.BytesIO(payload)
+
     info = sf.info(source)
     if info.subtype not in LOSSLESS_AUDIO_SUBTYPES:
         raise ValueError(
             f"precision event analysis requires linear PCM or IEEE float; got {info.subtype}"
         )
-    if isinstance(source, io.BytesIO):
-        source.seek(0)
-    audio, sample_rate = sf.read(source, dtype="float64", always_2d=True)
-    audio = np.asarray(audio, dtype=np.float64)
+    sample_rate = int(info.samplerate)
+    frames = int(info.frames)
+    channels = int(info.channels)
     if sample_rate < 22050 or sample_rate > 192000:
         raise ValueError(f"unsupported sample rate: {sample_rate}")
-    if audio.shape[1] not in (1, 2) or len(audio) < 64:
+    if channels not in (1, 2) or frames < 64:
         raise ValueError("event recordings must be mono or stereo and non-empty")
-    if not np.all(np.isfinite(audio)):
-        raise ValueError("event recording contains non-finite samples")
-    return audio, int(sample_rate)
+
+    temporary_directory = tempfile.TemporaryDirectory(prefix="pure-piano-event-")
+    audio = None
+    path = Path(temporary_directory.name) / "event-audio-float64.bin"
+    try:
+        audio = np.memmap(
+            path, dtype=np.float64, mode="w+", shape=(frames, channels)
+        )
+        if isinstance(source, io.BytesIO):
+            source.seek(0)
+        with sf.SoundFile(source, mode="r") as reader:
+            if (
+                int(reader.frames) != frames
+                or int(reader.channels) != channels
+                or int(reader.samplerate) != sample_rate
+            ):
+                raise ValueError("event source metadata changed between inspection and decode")
+            offset = 0
+            chunk_frames = 262144
+            while offset < frames:
+                requested = min(chunk_frames, frames - offset)
+                chunk = reader.read(
+                    frames=requested, dtype="float64", always_2d=True
+                )
+                if len(chunk) != requested:
+                    raise ValueError(
+                        f"event source ended early: expected {frames} frames, "
+                        f"read {offset + len(chunk)}"
+                    )
+                if not np.isfinite(chunk).all():
+                    raise ValueError("event recording contains non-finite samples")
+                audio[offset:offset + requested] = chunk
+                offset += requested
+        audio.flush()
+        return audio, sample_rate, temporary_directory
+    except Exception:
+        if audio is not None:
+            try:
+                audio._mmap.close()
+            except Exception:
+                pass
+        temporary_directory.cleanup()
+        raise
+
+
+def _close_audio(
+    audio: np.memmap, temporary_directory: tempfile.TemporaryDirectory
+) -> None:
+    """Close a mapped source before removing its temporary directory on Windows."""
+    try:
+        audio.flush()
+    finally:
+        try:
+            audio._mmap.close()
+        finally:
+            temporary_directory.cleanup()
+
+
+def _mono_window(signal: np.ndarray, start: int, length: int) -> np.ndarray:
+    """Materialize only a bounded mono window from mono/stereo mapped audio."""
+    block = signal[start:start + length]
+    if block.ndim == 1:
+        return np.asarray(block, dtype=np.float64)
+    if block.shape[1] == 1:
+        return np.asarray(block[:, 0], dtype=np.float64)
+    return 0.5 * (
+        np.asarray(block[:, 0], dtype=np.float64)
+        + np.asarray(block[:, 1], dtype=np.float64)
+    )
+
+
+def _stereo_statistics(audio: np.ndarray, chunk_frames: int = 262144):
+    """Accumulate full-recording level and correlation without full-size copies."""
+    if chunk_frames <= 0:
+        raise ValueError("chunk_frames must be positive")
+    count = 0
+    sum_left = sum_right = 0.0
+    square_left = square_right = cross = 0.0
+    stereo = audio.ndim == 2 and audio.shape[1] > 1
+    for start in range(0, len(audio), chunk_frames):
+        block = audio[start:start + chunk_frames]
+        left = np.asarray(block[:, 0], dtype=np.float64) if block.ndim == 2 else np.asarray(block, dtype=np.float64)
+        right = (
+            np.asarray(block[:, 1], dtype=np.float64)
+            if stereo else left
+        )
+        count += len(left)
+        sum_left += float(np.sum(left, dtype=np.float64))
+        sum_right += float(np.sum(right, dtype=np.float64))
+        square_left += float(np.dot(left, left))
+        square_right += float(np.dot(right, right))
+        cross += float(np.dot(left, right))
+    if count <= 0:
+        raise ValueError("event recording contains no samples")
+    mean_left, mean_right = sum_left / count, sum_right / count
+    variance_left = max(0.0, square_left / count - mean_left * mean_left)
+    variance_right = max(0.0, square_right / count - mean_right * mean_right)
+    covariance = cross / count - mean_left * mean_right
+    denominator = math.sqrt(variance_left * variance_right)
+    correlation = covariance / denominator if denominator > 1e-20 else 0.0
+    rms_left = math.sqrt(max(0.0, square_left / count))
+    rms_right = math.sqrt(max(0.0, square_right / count))
+    return rms_left, rms_right, float(np.clip(correlation, -1.0, 1.0)) if stereo else 1.0
 
 
 def _onset_index(signal: np.ndarray, sample_rate: int) -> int:
+    """Find a transient onset using short frame-RMS vectors, not padded PCM."""
+    if signal.ndim not in (1, 2) or (signal.ndim == 2 and signal.shape[1] not in (1, 2)):
+        raise ValueError("onset input must be mono or stereo audio")
     frame = max(16, int(round(sample_rate * 0.002)))
     count = int(math.ceil(len(signal) / frame))
-    padded = np.zeros(count * frame, dtype=np.float64)
-    padded[:len(signal)] = signal
-    rms = np.sqrt(np.mean(padded.reshape(count, frame) ** 2, axis=1) + 1e-30)
+    rms = np.empty(count, dtype=np.float64)
+    frames_per_chunk = 8192
+    for first_frame in range(0, count, frames_per_chunk):
+        frame_count = min(frames_per_chunk, count - first_frame)
+        start = first_frame * frame
+        stop = min(len(signal), start + frame_count * frame)
+        block = signal[start:stop]
+        if block.ndim == 2:
+            mono = (
+                np.asarray(block[:, 0], dtype=np.float64)
+                if block.shape[1] == 1 else
+                0.5 * (
+                    np.asarray(block[:, 0], dtype=np.float64)
+                    + np.asarray(block[:, 1], dtype=np.float64)
+                )
+            )
+        else:
+            mono = np.asarray(block, dtype=np.float64)
+        required = frame_count * frame - len(mono)
+        if required:
+            mono = np.pad(mono, (0, required))
+        rms[first_frame:first_frame + frame_count] = np.sqrt(
+            np.mean(mono.reshape(frame_count, frame) ** 2, axis=1) + 1e-30
+        )
     peak = float(np.max(rms))
     floor = float(np.percentile(rms, 20))
     threshold = max(floor * 3.5, peak * 0.025, 1e-7)
@@ -177,16 +307,23 @@ def analyze_event(payload: bytes | Path, event_type: str) -> dict[str, Any]:
     event = str(event_type).strip().lower()
     if event not in EVENT_TYPES:
         raise ValueError(f"unsupported event type: {event_type!r}")
-    audio, sample_rate = _read(payload)
+    audio, sample_rate, temporary_directory = _read(payload)
+    try:
+        return _analyze_event_audio(audio, sample_rate, event)
+    finally:
+        _close_audio(audio, temporary_directory)
+
+
+def _analyze_event_audio(
+    audio: np.ndarray, sample_rate: int, event: str
+) -> dict[str, Any]:
     left = audio[:, 0]
     right = audio[:, 1] if audio.shape[1] > 1 else left
-    mid = 0.5 * (left + right)
-    onset = _onset_index(mid, sample_rate)
+    onset = _onset_index(audio, sample_rate)
     aligned = audio[onset:]
-    mid_aligned = 0.5 * (aligned[:, 0] + (aligned[:, 1] if aligned.shape[1] > 1 else aligned[:, 0]))
-    duration = min(len(mid_aligned) / sample_rate, 2.8)
-    analysis_length = max(64, min(len(mid_aligned), int(round(duration * sample_rate))))
-    mid_aligned = mid_aligned[:analysis_length]
+    duration = min(len(aligned) / sample_rate, 2.8)
+    analysis_length = max(64, min(len(aligned), int(round(duration * sample_rate))))
+    mid_aligned = _mono_window(aligned, 0, analysis_length)
     env = _rms_curve(mid_aligned, sample_rate)
     frame = max(16, int(round(sample_rate * 0.002)))
     frame_count = int(math.ceil(len(mid_aligned) / frame))
@@ -252,10 +389,7 @@ def analyze_event(payload: bytes | Path, event_type: str) -> dict[str, Any]:
             (right_level - left_level) /
             max(right_level + left_level, 1e-15), -0.95, 0.95
         )))
-    l_rms = float(np.sqrt(np.mean(aligned[:, 0] ** 2) + 1e-30))
-    r_rms = float(np.sqrt(np.mean((aligned[:, 1] if aligned.shape[1] > 1 else aligned[:, 0]) ** 2) + 1e-30))
-    corr = float(np.corrcoef(aligned[:, 0], aligned[:, 1])[0, 1]) if aligned.shape[1] > 1 else 1.0
-    corr = float(np.clip(corr if math.isfinite(corr) else 0.0, -1.0, 1.0))
+    l_rms, r_rms, corr = _stereo_statistics(aligned)
     width_db = float(20.0 * math.log10(max((l_rms + r_rms) / max(abs(l_rms - r_rms), 1e-12), 1e-6)))
     return {
         "event_type": event,
@@ -293,8 +427,8 @@ def _estimate_relative_delay_samples(
     )
     if length < 256:
         raise ValueError("paired microphone captures are too short for delay estimation")
-    ref = np.asarray(reference[start:start + length], dtype=np.float64).copy()
-    dst = np.asarray(target[start:start + length], dtype=np.float64).copy()
+    ref = _mono_window(reference, start, length).copy()
+    dst = _mono_window(target, start, length).copy()
     ref -= np.mean(ref)
     dst -= np.mean(dst)
     if float(np.dot(ref, ref)) <= 1e-20 or float(np.dot(dst, dst)) <= 1e-20:
@@ -323,19 +457,34 @@ def _estimate_relative_delay_samples(
 def compare_microphone_captures(
     reference_payload: bytes | Path, target_payload: bytes | Path
 ) -> dict[str, Any]:
-    """Estimate a target microphone transfer relative to a simultaneous take."""
-    reference, ref_rate = _read(reference_payload)
-    target, target_rate = _read(target_payload)
+    """Estimate a target microphone transfer using file-backed source audio."""
+    reference, ref_rate, reference_temporary = _read(reference_payload)
+    try:
+        target, target_rate, target_temporary = _read(target_payload)
+        try:
+            return _compare_microphone_audio(
+                reference, ref_rate, target, target_rate
+            )
+        finally:
+            _close_audio(target, target_temporary)
+    finally:
+        _close_audio(reference, reference_temporary)
+
+
+def _compare_microphone_audio(
+    reference: np.ndarray,
+    ref_rate: int,
+    target: np.ndarray,
+    target_rate: int,
+) -> dict[str, Any]:
     if ref_rate != target_rate:
         raise ValueError("paired microphone captures must use the same sample rate")
-    ref_mid = np.mean(reference, axis=1)
-    target_mid = np.mean(target, axis=1)
     relative_delay_samples = _estimate_relative_delay_samples(
-        ref_mid, target_mid, ref_rate
+        reference, target, ref_rate
     )
     common_start = max(
         0,
-        min(_onset_index(ref_mid, ref_rate), _onset_index(target_mid, target_rate))
+        min(_onset_index(reference, ref_rate), _onset_index(target, target_rate))
         - int(round(ref_rate * 0.005)),
     )
     ref_segment = reference[common_start:]
@@ -343,8 +492,8 @@ def compare_microphone_captures(
     length = min(len(ref_segment), len(target_segment), int(ref_rate * 2.8))
     if length < 256:
         raise ValueError("paired microphone captures do not overlap for long enough")
-    ref_mono = np.mean(ref_segment[:length], axis=1)
-    target_mono = np.mean(target_segment[:length], axis=1)
+    ref_mono = _mono_window(ref_segment, 0, length)
+    target_mono = _mono_window(target_segment, 0, length)
     ref_rms = float(np.sqrt(np.mean(ref_mono * ref_mono) + 1e-30))
     target_rms = float(np.sqrt(np.mean(target_mono * target_mono) + 1e-30))
     relative_gain_db = float(20.0 * math.log10(max(target_rms, 1e-15) /
