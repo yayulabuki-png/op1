@@ -3,12 +3,14 @@ from __future__ import annotations
 
 import tempfile
 import unittest
+from unittest import mock
 
 import numpy as np
 import soundfile as sf
 from pathlib import Path
 
 from measurement_engine.kontakt import (
+    KONTAKT_MAX_SOURCE_DECODED_BYTES,
     expand_kontakt_zones, parse_kontakt_nka, _apply_zone_playback,
     _DecodedSampleCache, _resolve_sample, write_kontakt_playback_bank,
 )
@@ -168,6 +170,73 @@ class KontaktZoneMapTests(unittest.TestCase):
         self.assertEqual(cache.misses, 1)
         self.assertEqual(cache.hits, 1)
         self.assertGreater(cache.current_bytes, 0)
+
+    def test_cache_refuses_oversized_source_before_decoding(self):
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory) / "large.wav"
+            source.write_bytes(b"metadata fixture")
+            fake_info = type(
+                "AudioInfo", (),
+                {"subtype": "PCM_24", "samplerate": 48000,
+                 "frames": KONTAKT_MAX_SOURCE_DECODED_BYTES // 8 + 1,
+                 "channels": 1},
+            )()
+            cache = _DecodedSampleCache()
+            with (
+                mock.patch(
+                    "measurement_engine.kontakt.sf.info", return_value=fake_info
+                ),
+                mock.patch(
+                    "measurement_engine.kontakt.sf.read",
+                    side_effect=AssertionError("oversized sample must not be decoded"),
+                ) as read_audio,
+            ):
+                with self.assertRaisesRegex(ValueError, "in-memory zone-transform limit"):
+                    cache.get(source)
+                read_audio.assert_not_called()
+            self.assertEqual(cache.current_bytes, 0)
+            self.assertEqual(len(cache.entries), 0)
+
+    def test_cache_does_not_keep_single_entry_larger_than_its_budget(self):
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory) / "sample.wav"
+            sf.write(source, np.zeros(44100, dtype=np.float64), 44100, subtype="PCM_16")
+            cache = _DecodedSampleCache(max_bytes=1024)
+            audio, sample_rate, digest = cache.get(source)
+            self.assertEqual(sample_rate, 44100)
+            self.assertEqual(len(digest), 64)
+            self.assertGreater(audio.nbytes, cache.max_bytes)
+            self.assertEqual(cache.current_bytes, 0)
+            self.assertEqual(len(cache.entries), 0)
+
+    def test_zone_pitch_expansion_is_rejected_before_resampling_over_memory_limit(self):
+        source_audio = np.ones((8192, 2), dtype=np.float64) * 0.1
+        zone = {
+            "zone_id": 91,
+            "root_key": 108,
+            "tune_raw": 0,
+            "volume_raw": 0,
+            "pan_raw": 0,
+        }
+        with (
+            mock.patch(
+                "measurement_engine.kontakt.KONTAKT_MAX_TRANSFORMED_AUDIO_BYTES",
+                1024,
+            ),
+            mock.patch(
+                "scipy.signal.resample_poly",
+                side_effect=AssertionError("oversized resample must not be allocated"),
+            ) as resample,
+            tempfile.TemporaryDirectory() as directory,
+        ):
+            destination = Path(directory) / "shifted.wav"
+            with self.assertRaisesRegex(ValueError, "pitch-transformed audio would require"):
+                _apply_zone_playback(
+                    Path("unused.wav"), destination, zone, 21,
+                    (source_audio, 48000, "0" * 64),
+                )
+            resample.assert_not_called()
+            self.assertFalse(destination.exists())
 
     def test_ncW_map_can_resolve_to_unique_exported_wav_with_same_stem(self):
         with tempfile.TemporaryDirectory() as directory:
