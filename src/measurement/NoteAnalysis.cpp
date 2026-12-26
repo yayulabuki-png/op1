@@ -710,6 +710,9 @@ bool analyzeStablePianoNote(AudioFileReader& reader, int midi, int velocity,
             return false;
         }
     }
+    result.stableWindowSeconds =
+        stableSpectrum.stopSeconds - stableSpectrum.startSeconds;
+    result.frequencyBinSpacingHz = stableSpectrum.frequencyResolution;
 
     double magnitudeSum = 0.0;
     double weightedFrequency = 0.0;
