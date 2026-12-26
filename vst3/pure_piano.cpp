@@ -13,6 +13,7 @@
 
 #include "src/engine/Piano.h"
 #include "src/dsp/Effects.h"
+#include "src/ui/MeasurementPicker.h"
 
 #include <algorithm>
 #include <array>
@@ -1128,14 +1129,14 @@ private:
                                  CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
                                  DEFAULT_PITCH, L"Segoe UI");
 
-        presetsButton_ = makeControl(L"BUTTON", L"PRESETS  v",
+        presetsButton_ = makeControl(L"BUTTON", L"PRESETS  ▾",
                                      BS_PUSHBUTTON | WS_TABSTOP, kPresetsButton);
-        measurementButton_ = makeControl(L"BUTTON", L"MEASUREMENT  v",
+        measurementButton_ = makeControl(L"BUTTON", L"MEASURE LIBRARY  ▾",
                                           BS_PUSHBUTTON | WS_TABSTOP,
                                           kMeasurementButton);
         hostLabel_ = makeControl(L"STATIC", L"MIDI INPUT  |  FROM HOST",
                                  SS_LEFT | SS_CENTERIMAGE, 8110);
-        statusLabel_ = makeControl(L"STATIC", L"Factory measured piano active",
+        statusLabel_ = makeControl(L"STATIC", L"Factory piano ready  ·  Select Measure Library to import samples",
                                    SS_LEFT | SS_CENTERIMAGE, kStatusLabel);
         microphoneCombo_ = makeControl(
             L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP,
@@ -1291,7 +1292,7 @@ private:
                         L"Restore factory piano");
         } else {
             AppendMenuW(menu, MF_STRING, kMeasureFolderCommand,
-                        L"Measure lossless audio folder...");
+                        L"Measure sample library...");
         }
         HWND button = presets ? presetsButton_ : measurementButton_;
         RECT bounds {};
@@ -1308,78 +1309,6 @@ private:
             beginMeasurement();
     }
 
-    static bool chooseFolder(std::filesystem::path& folder, HWND owner) {
-        HRESULT ole = OleInitialize(nullptr);
-        if (FAILED(ole))
-            return false;
-        BROWSEINFOW browse {};
-        browse.hwndOwner = owner;
-        browse.lpszTitle = L"Choose a folder containing isolated piano-note lossless audio";
-        browse.ulFlags = BIF_RETURNONLYFSDIRS | BIF_NEWDIALOGSTYLE | BIF_EDITBOX;
-        PIDLIST_ABSOLUTE item = SHBrowseForFolderW(&browse);
-        bool success = false;
-        if (item != nullptr) {
-            wchar_t selected[32768] {};
-            success = SHGetPathFromIDListW(item, selected) != FALSE;
-            if (success)
-                folder = selected;
-            CoTaskMemFree(item);
-        }
-        OleUninitialize();
-        return success;
-    }
-
-
-    static bool findSingleSfzMap(const std::filesystem::path& folder,
-                                 std::filesystem::path& mapping) {
-        std::error_code error;
-        std::filesystem::directory_iterator iterator(
-            folder, std::filesystem::directory_options::skip_permission_denied,
-            error);
-        if (error)
-            return false;
-
-        const std::filesystem::directory_iterator end;
-        size_t matches = 0;
-        while (iterator != end) {
-            std::error_code fileError;
-            if (iterator->is_regular_file(fileError) && !fileError) {
-                const auto extension = iterator->path().extension();
-                if (extension == L".sfz" || extension == L".SFZ") {
-                    mapping = iterator->path();
-                    if (++matches > 1) {
-                        mapping.clear();
-                        return false;
-                    }
-                }
-            }
-            iterator.increment(error);
-            if (error) {
-                mapping.clear();
-                return false;
-            }
-        }
-        return matches == 1;
-    }
-
-    static bool chooseMapping(std::filesystem::path& mapping, HWND owner) {
-        wchar_t fileName[32768] {};
-        OPENFILENAMEW dialog {};
-        dialog.lStructSize = sizeof(dialog);
-        dialog.hwndOwner = owner;
-        dialog.lpstrFilter = L"SFZ sample map (*.sfz)\0*.sfz\0Kontakt zone map (*.nka)\0*.nka\0CSV note mapping (*.csv)\0*.csv\0All files (*.*)\0*.*\0\0";
-        dialog.lpstrFile = fileName;
-        dialog.nMaxFile = static_cast<DWORD>(std::size(fileName));
-        dialog.lpstrTitle = L"Optional map: select an SFZ file directly; CSV is only for filenames without note/velocity labels. Cancel to infer notes from filenames.";
-        dialog.nFilterIndex = 1;
-        dialog.Flags = OFN_EXPLORER | OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST |
-                       OFN_NOCHANGEDIR | OFN_HIDEREADONLY;
-        if (!GetOpenFileNameW(&dialog))
-            return false;
-        mapping = fileName;
-        return true;
-    }
-
     static bool choosePresetInput(std::filesystem::path& path, HWND owner) {
         wchar_t fileName[32768] {};
         OPENFILENAMEW dialog {};
@@ -1392,24 +1321,6 @@ private:
         dialog.Flags = OFN_EXPLORER | OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST |
                        OFN_NOCHANGEDIR | OFN_HIDEREADONLY;
         if (!GetOpenFileNameW(&dialog))
-            return false;
-        path = fileName;
-        return true;
-    }
-
-    static bool choosePresetOutput(std::filesystem::path& path, HWND owner) {
-        wchar_t fileName[32768] = L"Measured Tone.fmpreset";
-        OPENFILENAMEW dialog {};
-        dialog.lStructSize = sizeof(dialog);
-        dialog.hwndOwner = owner;
-        dialog.lpstrFilter = L"PURE PIANO measured tone preset (*.fmpreset)\0*.fmpreset\0\0";
-        dialog.lpstrFile = fileName;
-        dialog.nMaxFile = static_cast<DWORD>(std::size(fileName));
-        dialog.lpstrDefExt = L"fmpreset";
-        dialog.lpstrTitle = L"Save the measured tone as a separate preset";
-        dialog.Flags = OFN_EXPLORER | OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST |
-                       OFN_NOCHANGEDIR | OFN_HIDEREADONLY;
-        if (!GetSaveFileNameW(&dialog))
             return false;
         path = fileName;
         return true;
@@ -1478,14 +1389,41 @@ private:
             return;
         }
         std::filesystem::path inputFolder;
-        if (!chooseFolder(inputFolder, hwnd_))
+        if (!measurement_ui::chooseFolder(
+                inputFolder, hwnd_, lastMeasurementFolder_))
             return;
+        lastMeasurementFolder_ = inputFolder;
+
+        const auto folderSummary = measurement_ui::inspectFolder(inputFolder);
         std::filesystem::path mapping;
-        const bool hasMapping = findSingleSfzMap(inputFolder, mapping) ||
-                                chooseMapping(mapping, hwnd_);
+        if (folderSummary.rootSfzMaps.size() == 1) {
+            mapping = folderSummary.rootSfzMaps.front();
+        } else if (folderSummary.rootSfzMaps.size() > 1) {
+            // Several root-level SFZ maps need an explicit choice. SFZ remains
+            // the first filter, while the picker still permits CSV/NKA override.
+            if (!measurement_ui::chooseMapping(mapping, hwnd_, inputFolder))
+                return;
+        }
+
+        for (;;) {
+            const auto action = measurement_ui::showPreflight(
+                hwnd_, inputFolder, folderSummary, mapping);
+            if (action == measurement_ui::PreflightAction::Cancel)
+                return;
+            if (action == measurement_ui::PreflightAction::Start)
+                break;
+            std::filesystem::path selectedMapping;
+            if (measurement_ui::chooseMapping(
+                    selectedMapping, hwnd_, inputFolder))
+                mapping = std::move(selectedMapping);
+        }
+
         std::filesystem::path output;
-        if (!choosePresetOutput(output, hwnd_))
+        if (!measurement_ui::choosePresetOutput(
+                output, hwnd_, inputFolder,
+                measurement_ui::suggestedPresetName(inputFolder)))
             return;
+        const bool hasMapping = !mapping.empty();
 
         const auto resources = resourcesDirectory();
         const auto script = resources / L"measurement_engine" / L"cli.py";
@@ -1861,6 +1799,7 @@ private:
     DWORD measurementExitCode_ = STILL_ACTIVE;
     std::filesystem::path measurementOutputPath_;
     std::filesystem::path measurementLogPath_;
+    std::filesystem::path lastMeasurementFolder_;
 };
 
 // The combined VST3 controller and processor share this embedded editor view.
