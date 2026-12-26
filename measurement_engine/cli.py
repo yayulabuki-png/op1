@@ -364,6 +364,30 @@ def measure_folder(input_dir: Path, output: Path, preset_name: str,
         report_stream.write("\n")
     return report
 
+def discover_single_sfz_map(input_dir: Path) -> Optional[Path]:
+    """Return the sole root-level SFZ map, or fail when selection is ambiguous.
+
+    SFZ files carry their own sample/key/velocity mapping. A CSV is therefore
+    unnecessary when a library folder contains one main SFZ map. Only inspect
+    the selected folder's top level so included/subordinate SFZ files are not
+    mistaken for additional main instruments.
+    """
+    if not input_dir.is_dir():
+        return None
+    candidates = sorted(
+        path for path in input_dir.iterdir()
+        if path.is_file() and path.suffix.lower() == ".sfz"
+    )
+    if len(candidates) > 1:
+        names = ", ".join(path.name for path in candidates[:8])
+        suffix = " ..." if len(candidates) > 8 else ""
+        raise ValueError(
+            f"multiple SFZ maps found in {input_dir}: {names}{suffix}; "
+            "select the intended map with --sfz-map"
+        )
+    return candidates[0] if candidates else None
+
+
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description="Measure authorized lossless audio files (including supported NCW variants) into a PURE PIANO tone preset; ordinary folder and manifest modes do not require Kontakt or KSP")
     parser.add_argument("--input-dir", type=Path, required=True)
@@ -383,6 +407,10 @@ def main(argv=None) -> int:
         body_modes = args.body_modes
         if args.workers < 0:
             raise ValueError("--workers must be zero (automatic) or a positive integer")
+        if all(value is None for value in (
+            args.mapping, args.sfz_map, args.kontakt_map, args.manifest
+        )):
+            args.sfz_map = discover_single_sfz_map(args.input_dir)
         map_count = sum(value is not None for value in (
             args.mapping, args.sfz_map, args.kontakt_map, args.manifest
         ))
