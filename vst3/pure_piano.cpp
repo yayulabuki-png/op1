@@ -1432,61 +1432,33 @@ private:
         DeleteFileW(progressPath.c_str());
         const auto resources = resourcesDirectory();
         const auto nativeWorker = resources / L"pure_piano_measurement_cli.exe";
-        const auto script = resources / L"measurement_engine" / L"cli.py";
         const auto mappingExtension = mapping.extension();
         const bool useSfzMap = mappingExtension == L".sfz" ||
             mappingExtension == L".SFZ";
+        const bool useKontaktMap = mappingExtension == L".nka" ||
+            mappingExtension == L".NKA";
         const bool nativeMappingSupported = !hasMapping ||
             mappingExtension == L".csv" || mappingExtension == L".CSV" ||
-            useSfzMap;
+            useSfzMap || useKontaktMap;
         const bool useNativeWorker = !resources.empty() &&
             std::filesystem::exists(nativeWorker) && nativeMappingSupported;
+        if (!useNativeWorker) {
+            MessageBoxW(hwnd_,
+                L"The bundled native measurement worker is missing or the selected mapping format is unsupported. Reinstall the complete VST3 package or select filename, CSV, SFZ, or the shipped KSP Kontakt zone map.",
+                L"PURE PIANO Measurement", MB_OK | MB_ICONERROR);
+            return;
+        }
 
-        std::wstring workerProgram;
-        std::wstring command;
-        if (useNativeWorker) {
-            workerProgram = nativeWorker.wstring();
-            command = quoteArgument(workerProgram);
-            command += L" --input " + quoteArgument(inputFolder.wstring());
-            command += L" --output " + quoteArgument(output.wstring());
-            command += L" --name " + quoteArgument(output.stem().wstring());
-            command += L" --progress " + quoteArgument(progressPath.wstring());
-            if (hasMapping) {
-                command += useSfzMap ? L" --sfz-map " : L" --mapping-csv ";
-                command += quoteArgument(mapping.wstring());
-            }
-        } else {
-            if (resources.empty() || !std::filesystem::exists(script)) {
-                MessageBoxW(hwnd_,
-                    L"The native measurement worker or legacy Python fallback is missing from the VST3 bundle. Reinstall the complete VST3 package.",
-                    L"PURE PIANO Measurement", MB_OK | MB_ICONERROR);
-                return;
-            }
-            std::wstring python = findExecutable(L"python.exe");
-            const bool useLauncher = python.empty();
-            if (useLauncher)
-                python = findExecutable(L"py.exe");
-            if (python.empty()) {
-                MessageBoxW(hwnd_,
-                    L"Python 3 is only required for SFZ/NKA mapping in this transition build. Use filename mapping or a CSV mapping, or install Python 3.8+ for the legacy map parser.",
-                    L"PURE PIANO Measurement", MB_OK | MB_ICONWARNING);
-                return;
-            }
-            workerProgram = python;
-            command = quoteArgument(python);
-            command += useLauncher ? L" -3 " : L" ";
-            command += quoteArgument(script.wstring());
-            command += L" --input-dir " + quoteArgument(inputFolder.wstring());
-            command += L" --output " + quoteArgument(output.wstring());
-            command += L" --name " + quoteArgument(output.stem().wstring());
-            command += L" --progress-file " + quoteArgument(progressPath.wstring());
-            if (hasMapping) {
-                command += ((mappingExtension == L".nka" || mappingExtension == L".NKA")
-                    ? L" --kontakt-map "
-                    : ((mappingExtension == L".sfz" || mappingExtension == L".SFZ")
-                        ? L" --sfz-map " : L" --mapping "));
-                command += quoteArgument(mapping.wstring());
-            }
+        std::wstring workerProgram = nativeWorker.wstring();
+        std::wstring command = quoteArgument(workerProgram);
+        command += L" --input " + quoteArgument(inputFolder.wstring());
+        command += L" --output " + quoteArgument(output.wstring());
+        command += L" --name " + quoteArgument(output.stem().wstring());
+        command += L" --progress " + quoteArgument(progressPath.wstring());
+        if (hasMapping) {
+            command += useKontaktMap ? L" --kontakt-map " :
+                (useSfzMap ? L" --sfz-map " : L" --mapping-csv ");
+            command += quoteArgument(mapping.wstring());
         }
 
         measurementOutputPath_ = output;
