@@ -90,7 +90,7 @@ sf_count_t virtualFileTell(void* userData) {
 }
 
 SF_VIRTUAL_IO& virtualIo() {
-    static const SF_VIRTUAL_IO value {
+    static SF_VIRTUAL_IO value {
         &virtualFileLength,
         &virtualFileSeek,
         &virtualFileRead,
