@@ -708,8 +708,24 @@ int main() {
                    static_cast<double>(flacSamples[515]) / 32768.0) < 1e-12,
                "native FLAC sample-accurate seek returned incorrect samples"))
         return 1;
-    if (!flac->verifyIntegrity(error))
+    std::atomic<bool> cancelFlacIntegrity{true};
+    if (flac->verifyIntegrity(error, &cancelFlacIntegrity) ||
+        error.code != "cancelled")
+        return fail("FLAC whole-stream integrity verification ignored cancellation");
+
+    std::uint64_t integrityProgressFrames = 0;
+    std::uint64_t integrityProgressTotal = 0;
+    if (!flac->verifyIntegrity(
+            error, nullptr,
+            [&integrityProgressFrames, &integrityProgressTotal](
+                std::uint64_t processed, std::uint64_t total) {
+                integrityProgressFrames = processed;
+                integrityProgressTotal = total;
+            }))
         return fail("valid FLAC failed whole-stream MD5 verification: " + error.message);
+    if (integrityProgressFrames != flacSamples.size() ||
+        integrityProgressTotal != flacSamples.size())
+        return fail("FLAC integrity progress did not reach the advertised sample count");
     flac.reset();
 
     auto badMd5Flac = AudioFileReader::open(badMd5FlacPath, error);
