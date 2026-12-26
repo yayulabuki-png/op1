@@ -918,6 +918,15 @@ bool analyzeStablePianoNote(AudioFileReader& reader, int midi, int velocity,
     if (!analyzePartialTrajectories(
             reader, result, fundamentalHz, cancel, progress, error))
         return false;
+    if (info.container == AudioContainer::Flac) {
+        AudioFileError integrityError;
+        if (!reader.verifyIntegrity(integrityError)) {
+            setError(error, integrityError.code.c_str(),
+                "FLAC whole-stream integrity validation failed: " +
+                    integrityError.message);
+            return false;
+        }
+    }
     return true;
 }
 
