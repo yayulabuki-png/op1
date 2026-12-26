@@ -11,40 +11,42 @@ if(WIN32)
   include(FetchContent)
   find_package(Git REQUIRED)
 
-  # libsndfile is built as a static C library. Keeping it static avoids a
-  # runtime DLL dependency and (unlike its shared-library configuration) does
-  # not invoke its optional Python symbol-generation helper.
-  set(_FMVST_SAVED_BUILD_TESTING "${BUILD_TESTING}")
-  set(BUILD_TESTING OFF)
-  set(BUILD_SHARED_LIBS OFF)
-  set(BUILD_PROGRAMS OFF)
-  set(BUILD_EXAMPLES OFF)
-  set(BUILD_REGTEST OFF)
-  set(ENABLE_CPACK OFF)
-  set(INSTALL_PKGCONFIG_MODULE OFF)
-  set(ENABLE_EXTERNAL_LIBS OFF)
-  set(ENABLE_MPEG OFF)
+  # Keep dependency-specific CMake options local to this function so they do
+  # not leak into PortAudio, the VST3 SDK, or the application targets.
+  function(fmvst_configure_native_measurement_audio)
+    set(BUILD_TESTING OFF)
+    set(BUILD_SHARED_LIBS OFF)
+    set(BUILD_PROGRAMS OFF)
+    set(BUILD_EXAMPLES OFF)
+    set(BUILD_REGTEST OFF)
+    set(ENABLE_CPACK OFF)
+    set(INSTALL_PKGCONFIG_MODULE OFF)
+    set(ENABLE_EXTERNAL_LIBS OFF)
+    set(ENABLE_MPEG OFF)
 
-  FetchContent_Declare(libsndfile
-    GIT_REPOSITORY https://github.com/libsndfile/libsndfile.git
-    GIT_TAG 1.2.2
-    GIT_SHALLOW TRUE
-  )
-  FetchContent_MakeAvailable(libsndfile)
-  set(BUILD_TESTING "${_FMVST_SAVED_BUILD_TESTING}")
+    FetchContent_Declare(libsndfile
+      GIT_REPOSITORY https://github.com/libsndfile/libsndfile.git
+      GIT_TAG 1.2.2
+      GIT_SHALLOW TRUE
+    )
+    FetchContent_MakeAvailable(libsndfile)
 
-  add_library(fmvst_measurement_audio STATIC
-    "${CMAKE_CURRENT_SOURCE_DIR}/src/measurement/AudioFile.cpp"
-    "${CMAKE_CURRENT_SOURCE_DIR}/src/measurement/Profiles.cpp"
-    "${CMAKE_CURRENT_SOURCE_DIR}/src/measurement/SignalAnalysis.cpp"
-    "${CMAKE_CURRENT_SOURCE_DIR}/src/measurement/SpectralAnalysis.cpp"
-  )
-  target_compile_features(fmvst_measurement_audio PUBLIC cxx_std_17)
-  target_include_directories(fmvst_measurement_audio PUBLIC
-    "${CMAKE_CURRENT_SOURCE_DIR}"
-  )
-  target_link_libraries(fmvst_measurement_audio PUBLIC SndFile::sndfile)
+    add_library(fmvst_measurement_audio STATIC
+      "${CMAKE_CURRENT_SOURCE_DIR}/src/measurement/AudioFile.cpp"
+      "${CMAKE_CURRENT_SOURCE_DIR}/src/measurement/Profiles.cpp"
+      "${CMAKE_CURRENT_SOURCE_DIR}/src/measurement/SignalAnalysis.cpp"
+      "${CMAKE_CURRENT_SOURCE_DIR}/src/measurement/SpectralAnalysis.cpp"
+    )
+    target_compile_features(fmvst_measurement_audio PUBLIC cxx_std_17)
+    target_include_directories(fmvst_measurement_audio PUBLIC
+      "${CMAKE_CURRENT_SOURCE_DIR}"
+    )
+    target_link_libraries(fmvst_measurement_audio PUBLIC SndFile::sndfile)
+  endfunction()
+
+  fmvst_configure_native_measurement_audio()
 endif()
+
 
 option(FMVST_BUILD_STANDALONE "Build the native Windows standalone piano app" ON)
 option(FMVST_ENABLE_ASIO "Build standalone with the Steinberg ASIO host API (requires ASIO SDK licensing)" OFF)
