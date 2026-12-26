@@ -11,6 +11,8 @@
 namespace fmvst::measurement {
 namespace {
 
+constexpr double kPi = 3.1415926535897932384626433832795;
+
 constexpr std::array<double, kNativeEnvelopePointCount> kEnvelopeTimes {{
     0.000, 0.005, 0.010, 0.015, 0.020, 0.030, 0.040, 0.055, 0.075,
     0.100, 0.140, 0.200, 0.280, 0.400, 0.560, 0.800, 1.200, 1.800,
