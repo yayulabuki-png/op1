@@ -229,7 +229,9 @@ public:
         const bool keepWorkerDiagnostic =
             failed && hostOverride_.terminal && hostOverride_.failed &&
             !hostOverride_.message.empty();
-        if (!keepWorkerDiagnostic) {
+        const bool keepWorkerCancellation =
+            !failed && hostOverride_.terminal && hostOverride_.cancelled;
+        if (!keepWorkerDiagnostic && !keepWorkerCancellation) {
             hostOverride_.stage = failed ? L"Measurement failed" : L"Measurement complete";
             hostOverride_.message = message;
             hostOverride_.terminal = true;
