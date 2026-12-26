@@ -21,6 +21,7 @@ import os
 import re
 import statistics
 import sys
+import tempfile
 import urllib.request
 import zipfile
 from collections import Counter
@@ -105,13 +106,33 @@ def db(value: float, floor: float = 1e-15) -> float:
     return 20.0 * math.log10(max(float(value), floor))
 
 
-def frame_rms(signal: np.ndarray, sr: int, frame_ms: float = 2.5):
+def frame_rms(
+    signal: np.ndarray,
+    sr: int,
+    frame_ms: float = 2.5,
+    max_frames_per_chunk: int = 4096,
+):
+    """Compute frame RMS with a bounded working set, including zero-padded tail."""
+    if max_frames_per_chunk <= 0:
+        raise ValueError("max_frames_per_chunk must be positive")
     frame = max(1, int(round(sr * frame_ms / 1000.0)))
     count = int(math.ceil(len(signal) / frame))
-    padded = np.zeros(count * frame, dtype=np.float64)
-    padded[:len(signal)] = signal
-    blocks = padded.reshape(count, frame)
-    return np.sqrt(np.mean(blocks * blocks, axis=1) + 1e-30), frame / sr
+    envelope = np.empty(count, dtype=np.float64)
+    for first_frame in range(0, count, max_frames_per_chunk):
+        frame_count = min(max_frames_per_chunk, count - first_frame)
+        sample_start = first_frame * frame
+        sample_stop = min(len(signal), (first_frame + frame_count) * frame)
+        chunk = np.asarray(signal[sample_start:sample_stop], dtype=np.float64)
+        required = frame_count * frame
+        if len(chunk) < required:
+            padded = np.zeros(required, dtype=np.float64)
+            padded[:len(chunk)] = chunk
+            chunk = padded
+        blocks = chunk.reshape(frame_count, frame)
+        envelope[first_frame:first_frame + frame_count] = np.sqrt(
+            np.mean(blocks * blocks, axis=1) + 1e-30
+        )
+    return envelope, frame / sr
 
 
 def sample_curve(env: np.ndarray, step: float, onset_s: float, times):
@@ -336,16 +357,181 @@ def sha256_audio_source(payload: bytes | str | os.PathLike, chunk_bytes: int = 1
     return digest.hexdigest()
 
 
-def analyze_wav(name: str, payload: bytes | Path, strict_format: bool = True, include_source_hash: bool = True):
-    """Measure one isolated note. Strict Meta Piano validation stays enabled by default.
+def _audio_source(payload: bytes | str | os.PathLike):
+    return os.fspath(payload) if isinstance(payload, (str, os.PathLike)) else io.BytesIO(payload)
 
-    User-imported WAV/AIFF files may be mono/stereo and use common PCM/float
-    formats and rates. The analysis math uses the file's native sample rate;
-    source audio is never resampled or embedded in the resulting preset.
+
+def _read_audio_to_memmap(
+    payload: bytes | str | os.PathLike,
+    info,
+    temp_root: Path,
+    chunk_frames: int = 262144,
+) -> np.memmap:
+    """Decode a supported source incrementally into a temporary float64 memmap."""
+    if chunk_frames <= 0:
+        raise ValueError("chunk_frames must be positive")
+    frames = int(info.frames)
+    channels = int(info.channels)
+    if frames <= 0:
+        raise ValueError("audio source contains no frames")
+    if channels < 1 or channels > 2:
+        raise ValueError(f"only mono or stereo audio is supported, got {channels} channels")
+
+    temp_root.mkdir(parents=True, exist_ok=True)
+    path = temp_root / "source-audio-float64.bin"
+    audio = np.memmap(path, dtype=np.float64, mode="w+", shape=(frames, channels))
+    try:
+        with sf.SoundFile(_audio_source(payload), mode="r") as reader:
+            if (
+                int(reader.frames) != frames
+                or int(reader.channels) != channels
+                or int(reader.samplerate) != int(info.samplerate)
+            ):
+                raise ValueError("audio source metadata changed between inspection and decode")
+            offset = 0
+            while offset < frames:
+                request = min(chunk_frames, frames - offset)
+                chunk = reader.read(
+                    frames=request, dtype="float64", always_2d=True
+                )
+                if len(chunk) != request:
+                    raise ValueError(
+                        f"audio source ended early: expected {frames} frames, read {offset + len(chunk)}"
+                    )
+                if not np.isfinite(chunk).all():
+                    raise ValueError("audio source contains non-finite sample values")
+                audio[offset:offset + request] = chunk
+                offset += request
+        audio.flush()
+        return audio
+    except Exception:
+        del audio
+        try:
+            path.unlink()
+        except OSError:
+            pass
+        raise
+
+
+def _summarize_audio(audio: np.ndarray, channels: int, chunk_frames: int = 262144):
+    """Calculate source/channel statistics without materializing full-length mixes."""
+    if chunk_frames <= 0:
+        raise ValueError("chunk_frames must be positive")
+    if audio.ndim != 2 or audio.shape[1] != channels or channels not in (1, 2):
+        raise ValueError("audio buffer shape does not match its channel metadata")
+
+    names = ("mono",) if channels == 1 else ("mid", "left", "right", "side")
+    sums = {name: 0.0 for name in names}
+    sumsquares = {name: 0.0 for name in names}
+    peaks = {name: 0.0 for name in names}
+    cross_sum = 0.0
+    left_sum = right_sum = left_squares = right_squares = 0.0
+    clipped_samples = 0
+    audio_peak = 0.0
+    frames = int(audio.shape[0])
+    clipping_threshold = 1.0 - 2.0 ** -20
+
+    for start in range(0, frames, chunk_frames):
+        stop = min(frames, start + chunk_frames)
+        block = np.asarray(audio[start:stop], dtype=np.float64)
+        left = block[:, 0]
+        if channels == 1:
+            candidates = {"mono": left}
+            right = left
+        else:
+            right = block[:, 1]
+            candidates = {
+                "mid": 0.5 * (left + right),
+                "left": left,
+                "right": right,
+                "side": 0.5 * (left - right),
+            }
+        for name, values in candidates.items():
+            sums[name] += float(np.sum(values, dtype=np.float64))
+            sumsquares[name] += float(np.dot(values, values))
+            peaks[name] = max(peaks[name], float(np.max(np.abs(values))))
+        left_sum += float(np.sum(left, dtype=np.float64))
+        right_sum += float(np.sum(right, dtype=np.float64))
+        left_squares += float(np.dot(left, left))
+        right_squares += float(np.dot(right, right))
+        cross_sum += float(np.dot(left, right))
+        clipped_samples += int(np.count_nonzero(np.abs(block) >= clipping_threshold))
+        audio_peak = max(audio_peak, float(np.max(np.abs(block)))
+
+    means = {name: value / frames for name, value in sums.items()}
+    rms = {
+        name: math.sqrt(max(sumsquares[name] / frames, 0.0) + 1e-30)
+        for name in names
+    }
+    if channels == 1:
+        mid_rms = rms["mono"]
+        side_rms = 0.0
+        stereo_correlation = 1.0 if rms["mono"] > 1e-12 else 0.0
+        channel_rms = {"mono": rms["mono"]}
+        channel_mean = {"mono": means["mono"]}
+        channel_peak = {"mono": peaks["mono"]}
+    else:
+        mid_rms = rms["mid"]
+        side_rms = rms["side"]
+        left_mean = left_sum / frames
+        right_mean = right_sum / frames
+        left_variance = max(left_squares / frames - left_mean * left_mean, 0.0)
+        right_variance = max(right_squares / frames - right_mean * right_mean, 0.0)
+        covariance = cross_sum / frames - left_mean * right_mean
+        left_std = math.sqrt(left_variance)
+        right_std = math.sqrt(right_variance)
+        stereo_correlation = (
+            float(np.clip(covariance / (left_std * right_std), -1.0, 1.0))
+            if left_std > 1e-12 and right_std > 1e-12 else 0.0
+        )
+        channel_rms = {name: rms[name] for name in ("mid", "left", "right", "side")}
+        channel_mean = means
+        channel_peak = peaks
+
+    return {
+        "channel_rms": channel_rms,
+        "channel_mean": channel_mean,
+        "channel_peak": channel_peak,
+        "mid_rms": mid_rms,
+        "side_rms": side_rms,
+        "stereo_correlation": stereo_correlation,
+        "clipping_fraction": clipped_samples / max(frames * channels, 1),
+        "audio_peak": audio_peak,
+    }
+
+
+def _analysis_channel_view(audio: np.ndarray, channel: str, temp_root: Path):
+    if audio.shape[1] == 1:
+        return audio[:, 0]
+    if channel == "left":
+        return audio[:, 0]
+    if channel == "right":
+        return audio[:, 1]
+    if channel not in ("mid", "side"):
+        raise ValueError(f"unsupported analysis channel: {channel}")
+    path = temp_root / "analysis-channel-float64.bin"
+    view = np.memmap(path, dtype=np.float64, mode="w+", shape=(audio.shape[0],))
+    for start in range(0, audio.shape[0], 262144):
+        stop = min(audio.shape[0], start + 262144)
+        left = audio[start:stop, 0]
+        right = audio[start:stop, 1]
+        view[start:stop] = (
+            0.5 * (left + right) if channel == "mid"
+            else 0.5 * (left - right)
+        )
+    view.flush()
+    return view
+
+
+def analyze_wav(name: str, payload: bytes | Path, strict_format: bool = True, include_source_hash: bool = True):
+    """Measure one isolated note using bounded-memory, file-backed audio input.
+
+    Paths are decoded in chunks into a temporary float64 memory map. FFT and
+    time-domain analysis read only the windows they need; source audio is never
+    embedded in the resulting preset.
     """
     midi, layer = parse_filename(name)
-    source = os.fspath(payload) if isinstance(payload, (str, os.PathLike)) else io.BytesIO(payload)
-    info = sf.info(source)
+    info = sf.info(_audio_source(payload))
     if info.subtype not in LOSSLESS_AUDIO_SUBTYPES:
         raise ValueError(
             f"{name}: precision analysis requires linear PCM or IEEE float; "
@@ -367,33 +553,31 @@ def analyze_wav(name: str, payload: bytes | Path, strict_format: bool = True, in
         raise ValueError(
             f"{name}: only mono or stereo audio is supported, got {info.channels} channels"
         )
-    # Read at float64 precision. A float32 read silently discards useful mantissa
-    # bits from 32-bit floating-point and double-precision source recordings.
-    audio_source = os.fspath(payload) if isinstance(payload, (str, os.PathLike)) else io.BytesIO(payload)
-    audio, sr = sf.read(audio_source, dtype="float64", always_2d=True)
-    audio = np.asarray(audio, dtype=np.float64)
+    with tempfile.TemporaryDirectory(prefix="pure-piano-measure-") as temp:
+        temp_root = Path(temp)
+        audio = _read_audio_to_memmap(payload, info, temp_root)
+        return _analyze_wav_audio(
+            name, payload, info, audio, midi, layer, include_source_hash, temp_root
+        )
+
+
+def _analyze_wav_audio(
+    name: str, payload: bytes | Path, info, audio: np.ndarray,
+    midi: int, layer: int, include_source_hash: bool, temp_root: Path,
+):
+    sr = int(info.samplerate)
     left = audio[:, 0]
-    right = audio[:, 1] if audio.shape[1] >= 2 else left
-    mid = 0.5 * (left + right)
-    side = 0.5 * (left - right)
-    channel_candidates = {
-        "mid": mid,
-        "left": left,
-        "right": right,
-        "side": side,
-    } if info.channels == 2 else {"mono": left}
-    channel_rms = {
-        key: float(np.sqrt(np.mean(value * value) + 1e-30))
-        for key, value in channel_candidates.items()
-    }
+    right = audio[:, 1] if info.channels >= 2 else left
+    summary = _summarize_audio(audio, int(info.channels))
+    channel_rms = summary["channel_rms"]
     analysis_channel = max(channel_rms, key=channel_rms.get)
     # Mid-only analysis can erase a perfectly valid anti-phase stereo sample.
-    # Use the strongest non-clipped representation for pitch/envelope analysis,
-    # while retaining L/R independently for stereo and residual measurements.
-    mono = channel_candidates[analysis_channel]
+    # Use the strongest representation for pitch/envelope analysis while
+    # keeping both original channels file-backed for stereo measurements.
     sample_rms = channel_rms[analysis_channel]
     if sample_rms <= 1e-7:
         raise ValueError(f"{name}: silent or near-silent source")
+    mono = _analysis_channel_view(audio, analysis_channel, temp_root)
 
     env, env_step = frame_rms(mono, sr)
     onset_s = onset_from_envelope(env, env_step)
@@ -791,15 +975,11 @@ def analyze_wav(name: str, payload: bytes | Path, strict_format: bool = True, in
         residual_stable_left = np.zeros_like(residual_stable)
         residual_stable_right = np.zeros_like(residual_stable)
         residual_freqs = np.fft.rfftfreq(FFT_SIZE, 1.0 / sr).astype(np.float32)
-    stereo_corr = 0.0
-    if np.std(left) > 1e-12 and np.std(right) > 1e-12:
-        stereo_corr = float(np.corrcoef(left, right)[0, 1])
-    mid_rms = float(np.sqrt(np.mean(mid * mid) + 1e-30))
-    side_rms = float(np.sqrt(np.mean(side * side) + 1e-30))
+    stereo_corr = summary["stereo_correlation"]
+    mid_rms = summary["mid_rms"]
+    side_rms = summary["side_rms"]
     stereo_width_db = db(side_rms / max(mid_rms, 1e-15))
-    clipping_fraction = float(np.count_nonzero(
-        np.abs(audio) >= (1.0 - 2.0 ** -20)
-    ) / max(audio.size, 1))
+    clipping_fraction = summary["clipping_fraction"]
     spectral_power = np.maximum(amp, 1e-30)
     spectral_centroid = float(np.sum(freqs * spectral_power) /
                               max(float(np.sum(spectral_power)), 1e-30))
@@ -815,7 +995,7 @@ def analyze_wav(name: str, payload: bytes | Path, strict_format: bool = True, in
         "analysis_channel": analysis_channel,
         "channel_rms": channel_rms,
         "mid_side_cancellation_db": db(mid_rms / max(sample_rms, 1e-15)),
-        "dc_offset": float(np.mean(mono)),
+        "dc_offset": summary["channel_mean"][analysis_channel],
         "clipping_fraction": clipping_fraction,
         "spectral_centroid_hz": spectral_centroid,
         "spectral_flatness": spectral_flatness,
@@ -826,8 +1006,8 @@ def analyze_wav(name: str, payload: bytes | Path, strict_format: bool = True, in
         "onset_seconds": onset_s,
         "onset_frame": int(round(onset_s * sr)),
         "duration": len(mono) / float(sr), "sample_rms": sample_rms,
-        "analysis_signal_peak": float(np.max(np.abs(mono))),
-        "peak_dbfs": db(float(np.max(np.abs(audio)))),
+        "analysis_signal_peak": summary["channel_peak"][analysis_channel],
+        "peak_dbfs": db(summary["audio_peak"]),
         "pitch_cents": 1200.0 * math.log2(f0 / f0_expected),
         "partial_detected_count": detected_partial_count,
         "partial_searchable_count": searchable_partial_count,
