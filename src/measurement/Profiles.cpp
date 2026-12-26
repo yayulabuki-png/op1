@@ -245,7 +245,7 @@ bool readMappingCsv(const std::filesystem::path& root,
         if (sourceName.empty())
             continue;
 
-        std::filesystem::path source(sourceName);
+        const auto source = std::filesystem::u8path(sourceName.begin(), sourceName.end());
         const auto candidate = source.is_absolute()
             ? source : rootAbsolute / source;
         std::error_code pathError;
