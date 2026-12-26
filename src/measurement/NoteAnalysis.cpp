@@ -11,7 +11,6 @@
 namespace fmvst::measurement {
 namespace {
 
-constexpr double kPi = 3.1415926535897932384626433832795;
 constexpr std::array<double, kNativeEnvelopePointCount> kEnvelopeTimes {{
     0.000, 0.005, 0.010, 0.015, 0.020, 0.030, 0.040, 0.055, 0.075,
     0.100, 0.140, 0.200, 0.280, 0.400, 0.560, 0.800, 1.200, 1.800,
@@ -73,19 +72,6 @@ bool findPeak(const SpectralProfile& spectrum, double expectedHz,
               SpectralPeak& peak) noexcept {
     return peakInBand(spectrum, expectedHz, toleranceHz, peak) &&
            peak.amplitude >= minimumAmplitude;
-}
-
-double partialSearchTolerance(int harmonic, double predictedHz,
-                              double inharmonicity) noexcept {
-    const double previousHz = harmonic > 1
-        ? predictedPianoPartialFrequency(harmonic - 1, 1.0, inharmonicity)
-        : 0.0;
-    const double nextHz = harmonic < static_cast<int>(kNativePartialCount)
-        ? predictedPianoPartialFrequency(harmonic + 1, 1.0, inharmonicity)
-        : predictedHz + std::max(predictedHz - previousHz, 1.0);
-    const double spacing = std::min(
-        predictedHz - previousHz, nextHz - predictedHz);
-    return std::max(4.0, std::min(predictedHz * 0.035, spacing * 0.42));
 }
 
 bool analyzeStereoBalance(const SpectralProfile& left,
