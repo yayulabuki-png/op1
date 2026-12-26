@@ -922,6 +922,8 @@ bool analyzeStablePianoNote(AudioFileReader& reader, int midi, int velocity,
             reader, result, fundamentalHz, cancel, progress, error))
         return false;
     if (info.container == AudioContainer::Flac) {
+        relayProgress(progress, "Verifying FLAC checksum",
+                      midi, velocity, 0, info.frames);
         AudioFileError integrityError;
         if (!reader.verifyIntegrity(
                 integrityError, cancel,
