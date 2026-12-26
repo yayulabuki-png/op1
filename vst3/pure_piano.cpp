@@ -1434,8 +1434,11 @@ private:
         const auto nativeWorker = resources / L"pure_piano_measurement_cli.exe";
         const auto script = resources / L"measurement_engine" / L"cli.py";
         const auto mappingExtension = mapping.extension();
+        const bool useSfzMap = mappingExtension == L".sfz" ||
+            mappingExtension == L".SFZ";
         const bool nativeMappingSupported = !hasMapping ||
-            mappingExtension == L".csv" || mappingExtension == L".CSV";
+            mappingExtension == L".csv" || mappingExtension == L".CSV" ||
+            useSfzMap;
         const bool useNativeWorker = !resources.empty() &&
             std::filesystem::exists(nativeWorker) && nativeMappingSupported;
 
@@ -1448,8 +1451,10 @@ private:
             command += L" --output " + quoteArgument(output.wstring());
             command += L" --name " + quoteArgument(output.stem().wstring());
             command += L" --progress " + quoteArgument(progressPath.wstring());
-            if (hasMapping)
-                command += L" --mapping-csv " + quoteArgument(mapping.wstring());
+            if (hasMapping) {
+                command += useSfzMap ? L" --sfz-map " : L" --mapping-csv ";
+                command += quoteArgument(mapping.wstring());
+            }
         } else {
             if (resources.empty() || !std::filesystem::exists(script)) {
                 MessageBoxW(hwnd_,
