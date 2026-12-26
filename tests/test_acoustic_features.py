@@ -14,6 +14,7 @@ from measurement_engine.acoustic_features import (
     EVENT_BAND_COUNT,
     _close_audio,
     _read,
+    _stereo_statistics,
     analyze_event,
     compare_microphone_captures,
 )
@@ -57,6 +58,28 @@ class AcousticFeatureTests(unittest.TestCase):
             finally:
                 _close_audio(mapped, owner)
             self.assertFalse(temporary_path.exists())
+
+    def test_chunked_stereo_correlation_is_stable_with_large_dc_offsets(self):
+        sr = 48000
+        time = np.arange(250_000, dtype=np.float64) / sr
+        shared = np.sin(2.0 * np.pi * 440.0 * time)
+        noise = 0.02 * np.random.default_rng(502).normal(size=len(time))
+        left = 100_000_000.0 + 0.25 * shared
+        right = -200_000_000.0 + 0.50 * shared + noise
+        audio = np.column_stack((left, right))
+
+        expected_left_rms = float(np.sqrt(np.mean(left * left)))
+        expected_right_rms = float(np.sqrt(np.mean(right * right)))
+        expected_correlation = float(np.corrcoef(left, right)[0, 1])
+        actual_left_rms, actual_right_rms, actual_correlation = (
+            _stereo_statistics(audio, chunk_frames=997)
+        )
+
+        self.assertAlmostEqual(actual_left_rms / expected_left_rms, 1.0, places=14)
+        self.assertAlmostEqual(actual_right_rms / expected_right_rms, 1.0, places=14)
+        self.assertAlmostEqual(
+            actual_correlation, expected_correlation, places=9
+        )
 
     def test_event_path_and_bytes_measurements_are_equivalent(self):
         sr = 48000
