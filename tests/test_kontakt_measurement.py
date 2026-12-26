@@ -212,6 +212,22 @@ class KontaktZoneMapTests(unittest.TestCase):
             self.assertEqual(len(owners), 1)
             self.assertFalse(Path(owners[0].name).exists())
 
+    def test_playback_bank_refuses_to_overwrite_existing_output(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / "C4.wav"
+            sf.write(source, np.zeros(512, dtype=np.float64), 44100, subtype="PCM_24")
+            output = root / "Measured.fmpreset"
+            bank_path = output.with_suffix(".kontaktbank")
+            original = b"existing user playback bank"
+            bank_path.write_bytes(original)
+
+            with self.assertRaises(FileExistsError):
+                write_kontakt_playback_bank(
+                    root, [{"zone_id": 7}], {7: source}, output
+                )
+            self.assertEqual(bank_path.read_bytes(), original)
+
     def test_playback_bank_rejects_samples_outside_selected_root(self):
         with tempfile.TemporaryDirectory() as directory:
             parent = Path(directory)
