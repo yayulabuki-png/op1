@@ -249,8 +249,6 @@ inline FolderSummary inspectFolder(const std::filesystem::path& folder) {
             }
         }
         iterator.increment(error);
-        if (error)
-            error.clear(); // Continue past inaccessible entries.
     }
     return summary;
 }
@@ -309,8 +307,20 @@ inline PreflightAction showPreflight(HWND owner,
     config.pszFooterIcon = TD_INFORMATION_ICON;
 
     int selected = IDCANCEL;
-    if (FAILED(TaskDialogIndirect(&config, &selected, nullptr, nullptr)))
+    if (FAILED(TaskDialogIndirect(&config, &selected, nullptr, nullptr))) {
+        // Older hosts without the Common Controls v6 task dialog still get a
+        // clear, usable confirmation rather than an empty or dead wizard.
+        const std::wstring fallback = content +
+            L"\n\nYes: start measurement.  No: choose a mapping file.  Cancel: go back.";
+        const int choice = MessageBoxW(
+            owner, fallback.c_str(), L"PURE PIANO  ·  Library measurement",
+            MB_YESNOCANCEL | MB_ICONINFORMATION);
+        if (choice == IDYES)
+            return PreflightAction::Start;
+        if (choice == IDNO)
+            return PreflightAction::ChooseMapping;
         return PreflightAction::Cancel;
+    }
     if (selected == kStartMeasurement)
         return PreflightAction::Start;
     if (selected == kChooseMapping)
