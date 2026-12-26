@@ -252,9 +252,10 @@ def parse_sfz(sfz_path: Path, sample_root: Path) -> tuple[list[SfzRegion], dict[
         default_path = control.get("default_path", "")
         sample_token = sample_name.replace("\\", "/")
         sample_path = Path(sample_token)
-        if sample_path.is_absolute() or ".." in sample_path.parts:
-            raise ValueError(f"SFZ sample path escapes the selected folder: {sample_name}")
-        resolved_sample = (sfz_path.parent / default_path / sample_path).resolve()
+        if sample_path.is_absolute():
+            resolved_sample = sample_path.resolve()
+        else:
+            resolved_sample = (sfz_path.parent / default_path / sample_path).resolve()
         try:
             resolved_sample.relative_to(root)
         except ValueError as exc:
