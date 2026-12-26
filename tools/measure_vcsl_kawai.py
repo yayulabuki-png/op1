@@ -209,6 +209,26 @@ def _make_shifted_profile(
     sf.write(str(output_path), audio, sample_rate, subtype="FLOAT")
 
 
+def measure_prepared_profiles(
+    processed_dir: Path,
+    output: Path,
+    prepared_profiles: list[tuple[Path, int, int]],
+):
+    """Measure SFZ-derived WAVs directly without an intermediate mapping CSV."""
+    sys.path.insert(0, str(ROOT))
+    from measurement_engine.cli import measure_folder
+
+    return measure_folder(
+        input_dir=processed_dir,
+        output=output,
+        preset_name="Preset 3 - VCSL Grand Piano Kawai",
+        mapping_file=None,
+        body_modes_file=None,
+        profile_list=prepared_profiles,
+        input_folder_name="VCSL Kawai Grand SFZ",
+    )
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
@@ -287,17 +307,8 @@ def main() -> int:
 
     # Reuse the shared analyzer and normal v3 preset writer with explicit
     # SFZ-derived profiles. The SFZ itself is the mapping; no CSV is generated.
-    sys.path.insert(0, str(ROOT))
-    from measurement_engine.cli import measure_folder
-
-    report = measure_folder(
-        input_dir=processed_dir,
-        output=args.output.resolve(),
-        preset_name="Preset 3 - VCSL Grand Piano Kawai",
-        mapping_file=None,
-        body_modes_file=None,
-        profile_list=prepared_profiles,
-        input_folder_name="VCSL Kawai Grand SFZ",
+    report = measure_prepared_profiles(
+        processed_dir, args.output.resolve(), prepared_profiles
     )
     report["source_library"] = {
         "collection": "Versilian Community Sample Library (VCSL)",
