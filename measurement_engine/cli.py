@@ -17,6 +17,7 @@ from concurrent.futures import ProcessPoolExecutor, wait, FIRST_COMPLETED
 import json
 import re
 import sys
+import tempfile
 from pathlib import Path
 from typing import Optional, Iterable, Iterator, Callable, Any
 
@@ -294,7 +295,10 @@ def discover_profiles(root: Path, mapping_file: Optional[Path]):
 
 def measure_folder(input_dir: Path, output: Path, preset_name: str,
                    mapping_file: Optional[Path], body_modes_file: Optional[Path],
-                   manifest_file: Optional[Path] = None, workers: int = 0):
+                   manifest_file: Optional[Path] = None, workers: int = 0,
+                   profile_list: Optional[list[tuple[Path, int, int]]] = None,
+                   source_metadata: Optional[dict[str, Any]] = None,
+                   input_folder_name: Optional[str] = None):
     root = input_dir.resolve()
     if manifest_file is not None:
         if mapping_file is not None:
@@ -305,7 +309,17 @@ def measure_folder(input_dir: Path, output: Path, preset_name: str,
             workers=workers,
         )
 
-    profiles = discover_profiles(root, mapping_file)
+    if profile_list is not None:
+        if mapping_file is not None:
+            raise ValueError("explicit profiles cannot be combined with a mapping CSV")
+        profiles = list(profile_list)
+        if not profiles:
+            raise ValueError("SFZ map did not produce any measurable profiles")
+        keys = [(midi, velocity) for _, midi, velocity in profiles]
+        if len(keys) != len(set(keys)):
+            raise ValueError("explicit profile list contains duplicate MIDI/velocity pairs")
+    else:
+        profiles = discover_profiles(root, mapping_file)
     worker_count = automatic_worker_count((item[0] for item in profiles), workers)
     started = time.perf_counter()
     tasks = (
@@ -331,9 +345,11 @@ def measure_folder(input_dir: Path, output: Path, preset_name: str,
         body_metadata = json.loads(body_modes_file.read_text(encoding="utf-8"))
     report = write_preset(measurements, output, preset_name, body_metadata)
     elapsed = max(time.perf_counter() - started, 1e-9)
-    report["input_folder_name"] = root.name
+    report["input_folder_name"] = input_folder_name or root.name
     report["mapping_csv"] = mapping_file.name if mapping_file else None
     report["source_sha256"] = source_hashes
+    if source_metadata:
+        report.update(source_metadata)
     report["measurement_runtime"] = {
         "elapsed_seconds": round(elapsed, 4),
         "profiles_per_second": round(len(measurements) / elapsed, 3),
@@ -352,6 +368,7 @@ def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description="Measure authorized lossless audio files (including supported NCW variants) into a PURE PIANO tone preset")
     parser.add_argument("--input-dir", type=Path, required=True)
     parser.add_argument("--mapping", type=Path)
+    parser.add_argument("--sfz-map", type=Path, help="SFZ key/velocity mapping file; no CSV mapping is needed")
     parser.add_argument("--kontakt-map", type=Path, help="KSP-exported PURE PIANO Kontakt zone map (.nka)")
     parser.add_argument(
         "--manifest", type=Path,
@@ -366,14 +383,33 @@ def main(argv=None) -> int:
         body_modes = args.body_modes
         if args.workers < 0:
             raise ValueError("--workers must be zero (automatic) or a positive integer")
+        map_count = sum(value is not None for value in (
+            args.mapping, args.sfz_map, args.kontakt_map, args.manifest
+        ))
+        if map_count > 1:
+            raise ValueError("choose only one of --mapping, --sfz-map, --kontakt-map or --manifest")
         if args.kontakt_map is not None:
-            if args.mapping is not None or args.manifest is not None:
-                raise ValueError("use --kontakt-map by itself; do not combine it with --mapping or --manifest")
             from measurement_engine.kontakt import measure_kontakt_zone_map
             report = measure_kontakt_zone_map(
                 args.input_dir, args.kontakt_map, args.output, args.name, body_modes,
                 workers=args.workers,
             )
+        elif args.sfz_map is not None:
+            from measurement_engine.sfz import prepare_sfz_profiles
+            with tempfile.TemporaryDirectory(prefix="pure-piano-sfz-measure-") as temp:
+                prepared_root = Path(temp)
+                profile_list, metadata = prepare_sfz_profiles(
+                    args.sfz_map, args.input_dir, prepared_root
+                )
+                report = measure_folder(
+                    prepared_root, args.output, args.name, None, body_modes,
+                    workers=args.workers, profile_list=[
+                        (path, midi, velocity)
+                        for path, midi, velocity in profile_list
+                    ],
+                    source_metadata=metadata,
+                    input_folder_name=args.input_dir.name,
+                )
         else:
             report = measure_folder(args.input_dir, args.output, args.name,
                                     args.mapping, body_modes, args.manifest,
