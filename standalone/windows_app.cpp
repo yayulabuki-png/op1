@@ -1323,16 +1323,6 @@ private:
         return quoted;
     }
 
-    static std::wstring findExecutableOnPath(const wchar_t* name) {
-        std::vector<wchar_t> buffer(32768, L'\0');
-        const DWORD length = SearchPathW(
-            nullptr, name, nullptr, static_cast<DWORD>(buffer.size()),
-            buffer.data(), nullptr);
-        if (length == 0 || length >= buffer.size())
-            return {};
-        return std::wstring(buffer.data(), length);
-    }
-
     void beginMeasurementWorkflow() {
         if (measurementRunning.load(std::memory_order_acquire)) {
             MessageBoxW(hwnd, L"The measurement engine is already running.",
