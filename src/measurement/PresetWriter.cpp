@@ -1,6 +1,5 @@
 #include "src/measurement/PresetWriter.h"
 #include "src/measurement/Sha256.h"
-#include "src/measurement/Sha256.h"
 
 
 #include <algorithm>
@@ -403,8 +402,8 @@ bool writeAuditSidecar(const std::vector<StableNoteAnalysis>& measurements,
         recommendations.emplace_back(
             "Capture longer note tails so more partial decay curves can be measured.");
 
-    const std::filesystem::path sidecarPath(
-        options.outputPath.u8string() + ".json");
+    std::filesystem::path sidecarPath = options.outputPath;
+    sidecarPath += ".json";
     std::filesystem::path temporary = sidecarPath;
     temporary += ".tmp";
     std::ofstream stream(temporary, std::ios::binary | std::ios::trunc);
