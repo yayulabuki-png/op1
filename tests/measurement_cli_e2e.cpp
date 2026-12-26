@@ -182,6 +182,28 @@ int wmain(int argc, wchar_t** argv) {
     if (!std::filesystem::exists(output) ||
         std::filesystem::file_size(output) < 1024)
         return fail("native CLI did not create a non-empty measured preset");
+    auto auditPath = output;
+    auditPath += ".json";
+    if (!std::filesystem::exists(auditPath) ||
+        std::filesystem::file_size(auditPath) < 256)
+        return fail("native CLI did not create a JSON audit sidecar");
+    std::ifstream auditStream(auditPath, std::ios::binary);
+    std::string auditJson;
+    auditJson.assign(std::istreambuf_iterator<char>{auditStream},
+                     std::istreambuf_iterator<char>{});
+    for (const std::string& token : {
+            "\"format\": \"PURE PIANO measured tone preset\"",
+            "\"preset_file\": \"Native CLI.fmpreset\"",
+            "\"preset_bytes\":",
+            "\"sha256\":",
+            "\"source_sha256\":",
+            "\"source_files\":",
+            "\"A4_vel80.wav\"",
+            "\"key_coverage_count\": 1",
+            "\"contains_pcm_audio\": false"}) {
+        if (auditJson.find(token) == std::string::npos)
+            return fail("native CLI audit sidecar is missing: " + token);
+    }
     if (!std::filesystem::exists(progress))
         return fail("native CLI did not publish the progress JSON");
     std::ifstream progressStream(progress, std::ios::binary);
@@ -231,6 +253,19 @@ int wmain(int argc, wchar_t** argv) {
     if (!std::filesystem::exists(sfzOutput) ||
         std::filesystem::file_size(sfzOutput) < 1024)
         return fail("native SFZ CLI did not create a measured preset");
+    auto sfzAuditPath = sfzOutput;
+    sfzAuditPath += ".json";
+    if (!std::filesystem::exists(sfzAuditPath))
+        return fail("native SFZ CLI did not create an audit sidecar");
+    std::ifstream sfzAuditStream(sfzAuditPath, std::ios::binary);
+    std::string sfzAuditJson;
+    sfzAuditJson.assign(std::istreambuf_iterator<char>{sfzAuditStream},
+                        std::istreambuf_iterator<char>{});
+    if (sfzAuditJson.find("\"mapping_file\": \"Grand Piano.sfz\"") ==
+            std::string::npos ||
+        sfzAuditJson.find("\"source_files\": [\"A4_vel80.wav\"") ==
+            std::string::npos)
+        return fail("native SFZ audit sidecar did not retain mapping/source provenance");
     std::ifstream sfzProgressStream(sfzProgress, std::ios::binary);
     std::string sfzSnapshot;
     sfzSnapshot.assign(std::istreambuf_iterator<char>{sfzProgressStream},
