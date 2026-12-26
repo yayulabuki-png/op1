@@ -22,6 +22,9 @@ struct StablePartial {
     double frequencyCorrection = 1.0;
     double amplitude = 0.0;
     double stereo = 0.0;
+    double beatCents = 0.0;
+    double unisonLevel = 0.0;
+    double secondaryPhaseRadians = 0.0;
     double refinedFrequencyHz = 0.0;
 };
 
