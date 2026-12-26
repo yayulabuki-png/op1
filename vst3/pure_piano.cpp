@@ -14,6 +14,7 @@
 #include "src/engine/Piano.h"
 #include "src/dsp/Effects.h"
 #include "src/ui/MeasurementPicker.h"
+#include "src/ui/MeasurementProgressWindow.h"
 
 #include <algorithm>
 #include <array>
@@ -1447,6 +1448,8 @@ private:
 
         measurementOutputPath_ = output;
         measurementLogPath_ = output.parent_path() / L"measurement-engine-vst3.log";
+        std::filesystem::path progressPath = output;
+        progressPath += L".progress.json";
         SECURITY_ATTRIBUTES security {};
         security.nLength = sizeof(security);
         security.bInheritHandle = TRUE;
@@ -1468,6 +1471,7 @@ private:
         command += L" --input-dir " + quoteArgument(inputFolder.wstring());
         command += L" --output " + quoteArgument(output.wstring());
         command += L" --name " + quoteArgument(output.stem().wstring());
+        command += L" --progress-file " + quoteArgument(progressPath.wstring());
         if (hasMapping) {
             const auto extension = mapping.extension();
             command += ((extension == L".nka" || extension == L".NKA")
@@ -1487,6 +1491,7 @@ private:
         if (log != INVALID_HANDLE_VALUE)
             CloseHandle(log);
         if (!created) {
+            measurementProgressWindow_.close();
             setStatus(L"Could not launch the offline measurement engine.");
             return;
         }
@@ -1496,6 +1501,7 @@ private:
         const std::wstring progress =
             L"Measuring library: " + inputFolder.filename().wstring();
         setStatus(progress.c_str());
+        measurementProgressWindow_.show(hwnd_, progressPath);
     }
 
     void pollMeasurement() {
@@ -1505,6 +1511,7 @@ private:
         GetExitCodeProcess(measurementProcess_, &measurementExitCode_);
         CloseHandle(measurementProcess_);
         measurementProcess_ = nullptr;
+        measurementProgressWindow_.close();
         if (measurementExitCode_ != 0) {
             setStatus(L"Measurement failed. Review measurement-engine-vst3.log.");
             MessageBoxW(hwnd_,
@@ -1870,6 +1877,7 @@ private:
     DWORD measurementExitCode_ = STILL_ACTIVE;
     std::filesystem::path measurementOutputPath_;
     std::filesystem::path measurementLogPath_;
+    measurement_ui::ProgressWindow measurementProgressWindow_;
     std::filesystem::path lastMeasurementFolder_;
 };
 
