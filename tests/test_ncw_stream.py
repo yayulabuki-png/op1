@@ -121,9 +121,12 @@ class NcwStreamTests(unittest.TestCase):
     def test_decodes_float32_raw_blocks(self):
         samples = np.linspace(-0.8, 0.8, 512, dtype=np.float32)
         bits = samples.view(np.int32).astype(np.int64)
-        mapped, info = self._decode(
+        payload = bytearray(
             _make_ncw([([bits], -32, 2)], 512, 1, 32, is_float=True)
         )
+        # The header's 0x20 word is not the authority for sample decoding.
+        struct.pack_into("<I", payload, 32, 0)
+        mapped, info = self._decode(bytes(payload))
         np.testing.assert_array_equal(mapped[:, 0], samples.astype(np.float64))
         self.assertEqual(info.sample_format, "float32")
 
