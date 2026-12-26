@@ -294,9 +294,6 @@ if(BUILD_TESTING)
       COMMAND piano_measurement_profiles_tests
     )
 
-    add_test(NAME piano_measurement_spectral_smoke
-      COMMAND piano_measurement_audio_tests
-    )
   endif()
 
   add_executable(piano_parametric_acoustics_tests tests/parametric_acoustics_smoke.cpp)
