@@ -18,6 +18,10 @@ if(WIN32)
     # CMake 4 removed that legacy compatibility mode, so select its 3.5
     # policy baseline locally while configuring this third-party subproject.
     set(CMAKE_POLICY_VERSION_MINIMUM 3.13)
+    # libsndfile invokes option(BUILD_TESTING); CMP0077 NEW prevents its
+    # subproject from writing the function-local OFF value into the parent
+    # cache, where it would silently disable this project's CTest targets.
+    cmake_policy(SET CMP0077 NEW)
     set(BUILD_TESTING OFF)
     set(BUILD_SHARED_LIBS OFF)
     set(BUILD_PROGRAMS OFF)
