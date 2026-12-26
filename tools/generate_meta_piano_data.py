@@ -575,6 +575,9 @@ def _analyze_ncw(
     name: str,
     payload: Path,
     strict_format: bool,
+    midi: int,
+    layer: int,
+    strict_format: bool,
     include_source_hash: bool,
 ):
     """Decode the verified NCW subset to a float64 memmap and reuse audio analysis."""
@@ -596,13 +599,20 @@ def _analyze_ncw(
         try:
             if info.subtype not in LOSSLESS_AUDIO_SUBTYPES:
                 raise ValueError(f"{name}: NCW decoder returned unsupported sample format {subtype}")
+            if strict_format and (
+                info.samplerate != 48000 or info.subtype != "PCM_24" or info.channels != 2
+            ):
+                raise ValueError(
+                    f"{name}: expected 48kHz PCM_24 stereo, got "
+                    f"{info.samplerate}Hz {info.subtype} {info.channels}ch"
+                )
             if info.samplerate < 22050 or info.samplerate > 192000:
                 raise ValueError(
                     f"{name}: supported analysis sample rates are 22050–192000 Hz, "
                     f"got {info.samplerate} Hz"
                 )
             return _analyze_wav_audio(
-                name, payload, info, audio, *parse_filename(name),
+                name, payload, info, audio, midi, layer,
                 include_source_hash, temp_root
             )
         finally:
@@ -622,7 +632,7 @@ def analyze_wav(name: str, payload: bytes | Path, strict_format: bool = True, in
     midi, layer = parse_filename(name)
     if isinstance(payload, (str, os.PathLike)) and Path(payload).suffix.lower() == ".ncw":
         return _analyze_ncw(
-            name, Path(payload), strict_format, include_source_hash
+            name, Path(payload), midi, layer, strict_format, include_source_hash
         )
     info = sf.info(_audio_source(payload))
     if info.subtype not in LOSSLESS_AUDIO_SUBTYPES:
