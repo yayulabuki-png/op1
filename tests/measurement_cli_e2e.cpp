@@ -192,7 +192,8 @@ int wmain(int argc, wchar_t** argv) {
             "\"successes\": 1",
             "\"failures\": 0",
             "\"terminal\": true",
-            "\"failed\": false"}) {
+            "\"failed\": false",
+            "\"cancelled\": false"}) {
         if (snapshot.find(token) == std::string::npos)
             return fail("final progress JSON is missing: " + token);
     }
