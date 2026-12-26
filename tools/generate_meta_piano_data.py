@@ -357,21 +357,6 @@ def sha256_audio_source(payload: bytes | str | os.PathLike, chunk_bytes: int = 1
     return digest.hexdigest()
 
 
-def sha256_zip_member(
-    archive: zipfile.ZipFile,
-    name: str,
-    chunk_bytes: int = 1024 * 1024,
-) -> str:
-    """Hash one ZIP member incrementally without loading its decompressed bytes."""
-    if chunk_bytes <= 0:
-        raise ValueError("chunk_bytes must be positive")
-    digest = hashlib.sha256()
-    with archive.open(name, "r") as stream:
-        for chunk in iter(lambda: stream.read(chunk_bytes), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
-
-
 def analyze_zip_member(
     archive: zipfile.ZipFile,
     name: str,
