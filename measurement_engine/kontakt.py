@@ -24,6 +24,15 @@ import soundfile as sf
 from . import LOSSLESS_AUDIO_SUBTYPES
 from .cli import SUPPORTED, sha256_file
 
+# The standard folder analyser can decode a conservative NCW subset. The
+# Kontakt zone-map transformer still needs libsndfile-readable audio because
+# it pitch-rate converts source PCM and writes a playback bank.
+KONTAKT_AUDIO_SUPPORTED = SUPPORTED - {".ncw"}
+KONTAKT_CACHE_BYTES = 256 * 1024 * 1024
+KONTAKT_MAX_SOURCE_DECODED_BYTES = 128 * 1024 * 1024
+KONTAKT_MAX_TRANSFORMED_AUDIO_BYTES = 256 * 1024 * 1024
+KONTAKT_MAX_TEMPORARY_AUDIO_BYTES = 4 * 1024 ** 3
+
 MAP_MAGIC = ("PURE_PIANO_KONTAKT_MAP", "1")
 ZONE_FIELDS = 22
 
@@ -179,7 +188,7 @@ def _resolve_sample(root: Path, zone: dict[str, Any]) -> Path:
     candidate = Path(raw)
     suffix = candidate.suffix.lower()
 
-    if candidate.is_absolute() and candidate.is_file() and suffix in SUPPORTED:
+    if candidate.is_absolute() and candidate.is_file() and suffix in KONTAKT_AUDIO_SUPPORTED:
         resolved = candidate.resolve()
         try:
             resolved.relative_to(root.resolve())
@@ -191,17 +200,33 @@ def _resolve_sample(root: Path, zone: dict[str, Any]) -> Path:
         return resolved
 
     relative_candidate = (root / candidate).resolve()
-    if relative_candidate.is_file() and relative_candidate.suffix.lower() in SUPPORTED:
+    try:
+        relative_candidate.relative_to(root.resolve())
+    except ValueError as exc:
+        raise ValueError(
+            f"Zone {zone['zone_id']}: sample path escapes the selected folder. "
+            "Choose a folder containing the authorized exported audio files."
+        ) from exc
+    if relative_candidate.is_file() and relative_candidate.suffix.lower() in KONTAKT_AUDIO_SUPPORTED:
         return relative_candidate
 
     # Kontakt batch conversion can replace an NCW asset with WAV/AIF while
     # retaining its basename. Accept a unique exported audio file with that stem.
     stem = candidate.stem.casefold()
-    matches = [
-        item.resolve() for item in root.rglob("*")
-        if item.is_file() and item.suffix.lower() in SUPPORTED
-        and item.stem.casefold() == stem
-    ]
+    root_resolved = root.resolve()
+    matches = []
+    for item in root.rglob("*"):
+        if not item.is_file() or item.suffix.lower() not in KONTAKT_AUDIO_SUPPORTED:
+            continue
+        if item.stem.casefold() != stem:
+            continue
+        resolved = item.resolve()
+        try:
+            resolved.relative_to(root_resolved)
+        except ValueError:
+            # Do not follow a sample-file symlink outside the selected folder.
+            continue
+        matches.append(resolved)
     if len(matches) == 1:
         return matches[0]
     if len(matches) > 1:
@@ -212,10 +237,12 @@ def _resolve_sample(root: Path, zone: dict[str, Any]) -> Path:
 
     if suffix == ".ncw" or zone["sample_extension"] == ".ncw":
         raise ValueError(
-            f"Zone {zone['zone_id']} references Kontakt NCW audio ({candidate.name}), "
-            "which PURE PIANO does not decode. In Kontakt, use the supported "
-            "Collect Samples / Batch Compress export to WAV/AIF when permitted, "
-            "or render the note through Kontakt to WAV/AIFF. Do not bypass protection."
+            f"Zone {zone['zone_id']} references NCW audio ({candidate.name}). "
+            "The standalone folder analyser supports only a conservative NCW subset, "
+            "but Kontakt zone mapping requires a WAV/AIFF/FLAC/CAF/AU source for "
+            "pitch-rate conversion and playback-bank generation. Place an authorized "
+            "same-basename WAV/AIF export in the selected folder, or use the ordinary "
+            "NCW folder-measurement mode without a Kontakt map. Do not bypass protection."
         )
     raise ValueError(
         f"Zone {zone['zone_id']}: exported audio not found for {candidate}. "
@@ -225,8 +252,10 @@ def _resolve_sample(root: Path, zone: dict[str, Any]) -> Path:
 
 
 class _DecodedSampleCache:
-    """Small LRU of decoded source samples; never caches per-note resampled copies."""
-    def __init__(self, max_bytes: int = 256 * 1024 * 1024):
+    """LRU of decoded samples with hard per-source and total RAM limits."""
+    def __init__(self, max_bytes: int = KONTAKT_CACHE_BYTES):
+        if max_bytes < 0:
+            raise ValueError("Kontakt sample cache size cannot be negative")
         self.max_bytes = max_bytes
         self.current_bytes = 0
         self.entries: OrderedDict[Path, tuple[np.ndarray, int, str]] = OrderedDict()
@@ -249,29 +278,49 @@ class _DecodedSampleCache:
                 f"Kontakt sample {key.name} uses {info.subtype}; "
                 "linear PCM or IEEE float is required for precision analysis."
             )
+        if info.channels not in (1, 2) or info.frames <= 0:
+            raise ValueError(
+                f"Kontakt sample {key.name} must be non-empty mono/stereo audio."
+            )
+        if not 22050 <= info.samplerate <= 192000:
+            raise ValueError(
+                f"Kontakt sample rate {info.samplerate} is outside 22050–192000 Hz: {key.name}"
+            )
+        decoded_bytes = int(info.frames) * int(info.channels) * np.dtype(np.float64).itemsize
+        if decoded_bytes > KONTAKT_MAX_SOURCE_DECODED_BYTES:
+            raise ValueError(
+                f"Kontakt sample {key.name} decodes to {decoded_bytes} bytes, "
+                f"exceeding the {KONTAKT_MAX_SOURCE_DECODED_BYTES}-byte in-memory "
+                "zone-transform limit. Use a shorter authorized export or the ordinary "
+                "file-backed folder analyser."
+            )
         audio, sample_rate = sf.read(
             str(key), dtype="float64", always_2d=True
         )
-        if audio.size == 0 or not np.isfinite(audio).all():
-            raise ValueError(f"Kontakt sample is empty or contains non-finite audio: {key.name}")
-        if sample_rate < 22050 or sample_rate > 192000:
+        if (
+            audio.size == 0
+            or not np.isfinite(audio).all()
+            or audio.shape != (int(info.frames), int(info.channels))
+            or int(sample_rate) != int(info.samplerate)
+        ):
             raise ValueError(
-                f"Kontakt sample rate {sample_rate} is outside 22050–192000 Hz: {key.name}"
+                f"Kontakt sample is empty, changed during inspection, or contains "
+                f"non-finite audio: {key.name}"
             )
         audio = np.asarray(audio, dtype=np.float64)
         digest = sha256_file(key)
         entry = (audio, int(sample_rate), digest)
 
-        # A single oversized sample is retained alone so a multi-key zone still
-        # decodes/hashes its source only once. Otherwise enforce the byte budget.
-        while self.entries and self.current_bytes + audio.nbytes > self.max_bytes:
-            _, removed = self.entries.popitem(last=False)
-            self.current_bytes -= removed[0].nbytes
-            self.evictions += 1
-        self.entries[key] = entry
-        self.current_bytes += audio.nbytes
+        # Never retain an entry larger than the configured cache budget. It is
+        # returned to the caller for this zone and released after transformation.
+        if audio.nbytes <= self.max_bytes:
+            while self.entries and self.current_bytes + audio.nbytes > self.max_bytes:
+                _, removed = self.entries.popitem(last=False)
+                self.current_bytes -= removed[0].nbytes
+                self.evictions += 1
+            self.entries[key] = entry
+            self.current_bytes += audio.nbytes
         return entry
-
 
 
 def _apply_zone_playback(
@@ -281,7 +330,7 @@ def _apply_zone_playback(
     target_key: int,
     decoded_sample: tuple[np.ndarray, int, str] | None = None,
 ) -> dict[str, Any]:
-    """Apply static zone pitch, gain, and pan to a temporary analysis copy."""
+    """Apply static zone pitch, gain, and pan to a size-bounded analysis copy."""
     try:
         from scipy.signal import resample_poly
     except ImportError as exc:
@@ -291,14 +340,44 @@ def _apply_zone_playback(
         ) from exc
 
     if decoded_sample is None:
+        info = sf.info(str(source))
+        if info.subtype not in LOSSLESS_AUDIO_SUBTYPES:
+            raise ValueError(
+                f"Kontakt sample {source.name} uses {info.subtype}; "
+                "linear PCM or IEEE float is required."
+            )
+        if info.channels not in (1, 2) or info.frames <= 0:
+            raise ValueError(f"Kontakt sample {source.name} must be non-empty mono/stereo audio.")
+        if not 22050 <= info.samplerate <= 192000:
+            raise ValueError(f"Kontakt sample rate {info.samplerate} is outside 22050–192000 Hz.")
+        source_decoded_bytes = int(info.frames) * int(info.channels) * 8
+        if source_decoded_bytes > KONTAKT_MAX_SOURCE_DECODED_BYTES:
+            raise ValueError(
+                f"Kontakt sample {source.name} exceeds the "
+                f"{KONTAKT_MAX_SOURCE_DECODED_BYTES}-byte in-memory zone-transform limit."
+            )
         base_audio, sample_rate = sf.read(
             str(source), dtype="float64", always_2d=True
         )
+        if (
+            base_audio.shape != (int(info.frames), int(info.channels))
+            or int(sample_rate) != int(info.samplerate)
+        ):
+            raise ValueError(
+                f"Kontakt sample {source.name} changed between inspection and decode."
+            )
         source_digest = sha256_file(source)
     else:
         base_audio, sample_rate, source_digest = decoded_sample
-    audio = np.array(base_audio, dtype=np.float64, copy=True)
-    if audio.size == 0 or not np.isfinite(audio).all():
+
+    if base_audio.ndim != 2 or base_audio.shape[1] not in (1, 2):
+        raise ValueError(f"Zone {zone['zone_id']}: source audio must be mono or stereo.")
+    if base_audio.nbytes > KONTAKT_MAX_SOURCE_DECODED_BYTES:
+        raise ValueError(
+            f"Zone {zone['zone_id']}: decoded source exceeds the "
+            f"{KONTAKT_MAX_SOURCE_DECODED_BYTES}-byte in-memory transformation limit."
+        )
+    if base_audio.size == 0 or not np.isfinite(base_audio).all():
         raise ValueError(f"Zone {zone['zone_id']}: source audio is empty or non-finite.")
     if sample_rate < 22050 or sample_rate > 192000:
         raise ValueError(
@@ -311,16 +390,37 @@ def _apply_zone_playback(
     ratio = 2.0 ** (semitones / 12.0)
     if not math.isfinite(ratio) or ratio <= 0.0:
         raise ValueError(f"Zone {zone['zone_id']}: invalid pitch ratio.")
+    fraction = Fraction(ratio).limit_denominator(8192)
+    output_frames = int(base_audio.shape[0])
     if abs(semitones) > 1e-6:
-        fraction = Fraction(ratio).limit_denominator(8192)
+        output_frames = (
+            output_frames * fraction.denominator + fraction.numerator - 1
+        ) // fraction.numerator
+
+    pan = max(-100.0, min(100.0, float(zone["pan_raw"]) / 10.0)) / 100.0
+    output_channels = 2  # All transformed WAV analysis assets are stereo.
+    output_bytes = output_frames * output_channels * np.dtype(np.float64).itemsize
+    if output_bytes > KONTAKT_MAX_TRANSFORMED_AUDIO_BYTES:
+        raise ValueError(
+            f"Zone {zone['zone_id']}: pitch-transformed audio would require "
+            f"{output_bytes} bytes, exceeding the "
+            f"{KONTAKT_MAX_TRANSFORMED_AUDIO_BYTES}-byte in-memory transformation limit."
+        )
+
+    audio = np.array(base_audio, dtype=np.float64, copy=True)
+    if abs(semitones) > 1e-6:
         audio = resample_poly(
             audio, up=fraction.denominator, down=fraction.numerator, axis=0
+        )
+    if audio.nbytes > KONTAKT_MAX_TRANSFORMED_AUDIO_BYTES:
+        raise ValueError(
+            f"Zone {zone['zone_id']}: transformed audio exceeds the "
+            f"{KONTAKT_MAX_TRANSFORMED_AUDIO_BYTES}-byte in-memory transformation limit."
         )
 
     # KSP zone volume is stored in 0.01 dB units and pan in 0.1-percent units.
     volume_db = float(zone["volume_raw"]) / 100.0
     audio *= 10.0 ** (volume_db / 20.0)
-    pan = max(-100.0, min(100.0, float(zone["pan_raw"]) / 10.0)) / 100.0
     if audio.shape[1] == 1:
         angle = (pan + 1.0) * math.pi / 4.0
         audio = np.column_stack((audio[:, 0] * math.cos(angle),
@@ -330,6 +430,11 @@ def _apply_zone_playback(
     elif pan > 0.0:
         audio[:, 0] *= math.cos(pan * math.pi / 2.0)
 
+    if audio.nbytes > KONTAKT_MAX_TRANSFORMED_AUDIO_BYTES:
+        raise ValueError(
+            f"Zone {zone['zone_id']}: channel conversion exceeds the "
+            f"{KONTAKT_MAX_TRANSFORMED_AUDIO_BYTES}-byte in-memory transformation limit."
+        )
     destination.parent.mkdir(parents=True, exist_ok=True)
     sf.write(str(destination), audio, sample_rate, format="WAV", subtype="FLOAT")
     return {
@@ -363,6 +468,14 @@ def write_kontakt_playback_bank(
         if source is None:
             continue
         source = source.resolve()
+        try:
+            source.relative_to(root)
+        except ValueError as exc:
+            raise ValueError(
+                f"Kontakt playback sample {source} is outside the selected folder."
+            ) from exc
+        if not source.is_file():
+            raise ValueError(f"Kontakt playback sample is missing: {source}")
         if source not in sample_indices:
             sample_indices[source] = len(unique_samples)
             unique_samples.append(source)
@@ -425,8 +538,11 @@ def write_kontakt_playback_bank(
             raise ValueError("Kontakt playback metadata contains a non-finite float.")
         write_bytes(stream, struct.pack("<f", value))
 
+    bank_created = False
     try:
-        with bank_path.open("wb") as stream:
+        bank_stream = bank_path.open("xb")
+        bank_created = True
+        with bank_stream as stream:
             write_bytes(stream, b"PPKTBK1\0")
             write_u32(stream, 1)
             write_u32(stream, len(unique_samples))
@@ -488,10 +604,11 @@ def write_kontakt_playback_bank(
                         remaining -= int(block.shape[0])
             stream.flush()
     except Exception:
-        try:
-            bank_path.unlink(missing_ok=True)
-        except OSError:
-            pass
+        if bank_created:
+            try:
+                bank_path.unlink(missing_ok=True)
+            except OSError:
+                pass
         raise
 
     return {
@@ -545,6 +662,7 @@ def measure_kontakt_zone_map(
         expanded_metadata = []
         source_hashes: dict[str, str] = {}
         sample_cache = _DecodedSampleCache()
+        temporary_audio_bytes = 0
         for zone, midi, velocity in expanded:
             source = sample_paths[zone["zone_id"]]
             decoded_sample = sample_cache.get(source)
@@ -556,6 +674,12 @@ def measure_kontakt_zone_map(
             transformed = _apply_zone_playback(
                 source, destination, zone, midi, decoded_sample
             )
+            temporary_audio_bytes += destination.stat().st_size
+            if temporary_audio_bytes > KONTAKT_MAX_TEMPORARY_AUDIO_BYTES:
+                raise ValueError(
+                    "Kontakt zone analysis temporary WAV assets exceed the "
+                    f"{KONTAKT_MAX_TEMPORARY_AUDIO_BYTES}-byte total disk limit."
+                )
             source_hashes[str(source.relative_to(root)).replace("\\", "/")] = (
                 transformed["source_sha256"]
             )
@@ -589,17 +713,19 @@ def measure_kontakt_zone_map(
             })
 
         manifest_path = work / "kontakt-library.json"
-        manifest_path.write_text(json.dumps({
-            "schema_version": 1,
-            "reference_microphone": "kontakt-reference",
-            "microphones": [{
-                "id": "kontakt-reference",
-                "type": "Kontakt zone render",
-                "model": "KSP-exported zone map",
-                "directivity": "unknown",
-            }],
-            "recordings": recordings,
-        }, ensure_ascii=False, indent=2), encoding="utf-8")
+        with manifest_path.open("w", encoding="utf-8") as manifest_stream:
+            json.dump({
+                "schema_version": 1,
+                "reference_microphone": "kontakt-reference",
+                "microphones": [{
+                    "id": "kontakt-reference",
+                    "type": "Kontakt zone render",
+                    "model": "KSP-exported zone map",
+                    "directivity": "unknown",
+                }],
+                "recordings": recordings,
+            }, manifest_stream, ensure_ascii=False, indent=2)
+            manifest_stream.write("\n")
 
         report = measure_library_manifest(
             audio_dir, manifest_path, output, preset_name, body_modes_file,
@@ -626,7 +752,8 @@ def measure_kontakt_zone_map(
         "envelopes/effects, or one-shot mode."
     )
     sidecar_path = output.with_suffix(output.suffix + ".acoustics.json")
-    sidecar = json.loads(sidecar_path.read_text(encoding="utf-8"))
+    with sidecar_path.open("r", encoding="utf-8") as sidecar_stream:
+        sidecar = json.load(sidecar_stream)
     kontakt_metadata = {
         "format": "PURE PIANO Kontakt zone measurement",
         "map_file": map_file.name,
@@ -661,8 +788,9 @@ def measure_kontakt_zone_map(
         "pcm_asset_sha256": playback_bank_report["sha256"],
     }
     sidecar["kontakt_zone_measurement"] = kontakt_metadata
-    sidecar_path.write_text(json.dumps(sidecar, ensure_ascii=False, indent=2),
-                            encoding="utf-8")
+    with sidecar_path.open("w", encoding="utf-8") as sidecar_stream:
+        json.dump(sidecar, sidecar_stream, ensure_ascii=False, indent=2)
+        sidecar_stream.write("\n")
     report["kontakt_zone_measurement"] = {
         key: value for key, value in kontakt_metadata.items()
         if key != "zone_metadata"
@@ -678,10 +806,12 @@ def measure_kontakt_zone_map(
         "source_decode_cache_misses": sample_cache.misses,
         "source_decode_cache_evictions": sample_cache.evictions,
         "source_decode_cache_bytes": sample_cache.current_bytes,
+        "temporary_analysis_audio_bytes": temporary_audio_bytes,
         "source_audio_decode_reused": True,
     }
-    report["acoustic_sidecar_sha256"] = hashlib.sha256(sidecar_path.read_bytes()).hexdigest()
+    report["acoustic_sidecar_sha256"] = sha256_file(sidecar_path)
     report_path = output.with_suffix(output.suffix + ".json")
-    report_path.write_text(json.dumps(report, ensure_ascii=False, indent=2),
-                           encoding="utf-8")
+    with report_path.open("w", encoding="utf-8") as report_stream:
+        json.dump(report, report_stream, ensure_ascii=False, indent=2)
+        report_stream.write("\n")
     return report

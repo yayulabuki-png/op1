@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import tempfile
 import unittest
+from unittest import mock
 from pathlib import Path
 
 import numpy as np
@@ -136,9 +137,15 @@ class LibraryManifestTests(unittest.TestCase):
             root = Path(directory)
             manifest_path = self._library(root)
             output = root / "Measured.fmpreset"
-            report = measure_library_manifest(
-                root, manifest_path, output, "Manifest test",
-            )
+            # The generated sidecar hash must stream from disk instead of
+            # reading the complete JSON file into one bytes object.
+            with mock.patch.object(
+                Path, "read_bytes",
+                side_effect=AssertionError("whole-file sidecar read is forbidden"),
+            ):
+                report = measure_library_manifest(
+                    root, manifest_path, output, "Manifest test",
+                )
             sidecar_path = output.with_suffix(".fmpreset.acoustics.json")
             sidecar = json.loads(sidecar_path.read_text(encoding="utf-8"))
             self.assertTrue(output.is_file())

@@ -22,11 +22,13 @@ try {
     $measurementResources = Join-Path $installed 'Contents/Resources'
     foreach ($relative in @(
         'measurement_engine/cli.py',
+        'measurement_engine/sfz.py',
         'measurement_engine/preset.py',
         'measurement_engine/sample-map-template.csv',
         'requirements-measurement.txt',
         'requirements-kontakt.txt',
-        'tools/generate_meta_piano_data.py'
+        'tools/generate_meta_piano_data.py',
+        'tools/ncw_stream.py'
     )) {
         $required = Join-Path $measurementResources $relative
         if (-not (Test-Path -LiteralPath $required -PathType Leaf)) {

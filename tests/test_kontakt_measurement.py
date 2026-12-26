@@ -2,15 +2,19 @@
 from __future__ import annotations
 
 import tempfile
+import json
 import unittest
+from unittest import mock
 
 import numpy as np
 import soundfile as sf
 from pathlib import Path
 
 from measurement_engine.kontakt import (
+    KONTAKT_MAX_SOURCE_DECODED_BYTES,
     expand_kontakt_zones, parse_kontakt_nka, _apply_zone_playback,
     _DecodedSampleCache, _resolve_sample, write_kontakt_playback_bank,
+    measure_kontakt_zone_map,
 )
 from measurement_engine.library import aggregate_note_takes
 
@@ -97,6 +101,145 @@ class KontaktZoneMapTests(unittest.TestCase):
         self.assertEqual(len(report["sha256"]), 64)
         self.assertGreater(len(data), 512 * 4)
 
+    def test_kontakt_workflow_streams_manifest_sidecar_hash_and_report(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            sample_folder = root / "Samples"
+            sample_folder.mkdir()
+            sample = sample_folder / "C4.wav"
+            sf.write(
+                sample, np.sin(np.arange(4096) * 2.0 * np.pi * 440.0 / 44100.0),
+                44100, subtype="PCM_24",
+            )
+            map_file = root / "kontakt.nka"
+            map_file.write_text(
+                "zone_rows\nPURE_PIANO_KONTAKT_MAP|1\n"
+                + zone_row(sample="Samples/C4.wav", low_key=60, high_key=60),
+                encoding="utf-8",
+            )
+            output = root / "Measured.fmpreset"
+
+            def fake_measure_library(input_dir, manifest_path, preset_path,
+                                     preset_name, body_modes_file, workers=0):
+                preset_path.write_bytes(b"fake-parameter-preset")
+                sidecar_path = preset_path.with_suffix(
+                    preset_path.suffix + ".acoustics.json"
+                )
+                with sidecar_path.open("w", encoding="utf-8") as stream:
+                    json.dump({"event_models": [], "microphones": []}, stream)
+                    stream.write("\n")
+                return {
+                    "format_version": 4,
+                    "acoustic_sidecar_file": sidecar_path.name,
+                }
+
+            with (
+                mock.patch(
+                    "measurement_engine.library.measure_library_manifest",
+                    side_effect=fake_measure_library,
+                ),
+                mock.patch.object(
+                    Path, "read_bytes",
+                    side_effect=AssertionError("whole-file Kontakt reads are forbidden"),
+                ),
+                mock.patch.object(
+                    Path, "write_text",
+                    side_effect=AssertionError("whole-string Kontakt writes are forbidden"),
+                ),
+            ):
+                report = measure_kontakt_zone_map(
+                    root, map_file, output, "Kontakt test", workers=1
+                )
+
+            sidecar_path = output.with_suffix(".fmpreset.acoustics.json")
+            report_path = output.with_suffix(".fmpreset.json")
+            with sidecar_path.open("r", encoding="utf-8") as stream:
+                sidecar = json.load(stream)
+            with report_path.open("r", encoding="utf-8") as stream:
+                report_file = json.load(stream)
+
+            self.assertTrue(output.with_suffix(".kontaktbank").is_file())
+            self.assertEqual(len(report["acoustic_sidecar_sha256"]), 64)
+            self.assertEqual(
+                report["acoustic_sidecar_sha256"],
+                report_file["acoustic_sidecar_sha256"],
+            )
+            self.assertEqual(
+                sidecar["kontakt_zone_measurement"]["expanded_zone_key_velocity_take_count"],
+                1,
+            )
+
+    def test_kontakt_zone_workdir_is_cleaned_when_total_temp_audio_cap_is_exceeded(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            samples = root / "Samples"
+            samples.mkdir()
+            sf.write(
+                samples / "C4.wav",
+                np.sin(np.arange(4096) * 2.0 * np.pi * 440.0 / 44100.0),
+                44100, subtype="PCM_24",
+            )
+            map_file = root / "kontakt.nka"
+            map_file.write_text(
+                "zone_rows\nPURE_PIANO_KONTAKT_MAP|1\n"
+                + zone_row(sample="Samples/C4.wav", low_key=60, high_key=60),
+                encoding="utf-8",
+            )
+            original_temporary_directory = tempfile.TemporaryDirectory
+            owners = []
+
+            def capture_temporary_directory(*args, **kwargs):
+                owner = original_temporary_directory(*args, **kwargs)
+                owners.append(owner)
+                return owner
+
+            with (
+                mock.patch(
+                    "measurement_engine.kontakt.KONTAKT_MAX_TEMPORARY_AUDIO_BYTES",
+                    1,
+                ),
+                mock.patch(
+                    "measurement_engine.kontakt.tempfile.TemporaryDirectory",
+                    side_effect=capture_temporary_directory,
+                ),
+            ):
+                with self.assertRaisesRegex(ValueError, "total disk limit"):
+                    measure_kontakt_zone_map(
+                        root, map_file, root / "Measured.fmpreset",
+                        "Kontakt cap test", workers=1,
+                    )
+
+            self.assertEqual(len(owners), 1)
+            self.assertFalse(Path(owners[0].name).exists())
+
+    def test_playback_bank_refuses_to_overwrite_existing_output(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / "C4.wav"
+            sf.write(source, np.zeros(512, dtype=np.float64), 44100, subtype="PCM_24")
+            output = root / "Measured.fmpreset"
+            bank_path = output.with_suffix(".kontaktbank")
+            original = b"existing user playback bank"
+            bank_path.write_bytes(original)
+
+            with self.assertRaises(FileExistsError):
+                write_kontakt_playback_bank(
+                    root, [{"zone_id": 7}], {7: source}, output
+                )
+            self.assertEqual(bank_path.read_bytes(), original)
+
+    def test_playback_bank_rejects_samples_outside_selected_root(self):
+        with tempfile.TemporaryDirectory() as directory:
+            parent = Path(directory)
+            root = parent / "SelectedSamples"
+            root.mkdir()
+            outside = parent / "Outside.wav"
+            outside.write_bytes(b"not audio; path check must happen first")
+            with self.assertRaisesRegex(ValueError, "outside the selected folder"):
+                write_kontakt_playback_bank(
+                    root, [{"zone_id": 7}], {7: outside}, root / "Measured.fmpreset"
+                )
+
     def test_zone_key_range_expands_and_uses_velocity_midpoint(self):
         zones = [{
             "zone_id": 11, "low_key": 58, "high_key": 61,
@@ -169,6 +312,73 @@ class KontaktZoneMapTests(unittest.TestCase):
         self.assertEqual(cache.hits, 1)
         self.assertGreater(cache.current_bytes, 0)
 
+    def test_cache_refuses_oversized_source_before_decoding(self):
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory) / "large.wav"
+            source.write_bytes(b"metadata fixture")
+            fake_info = type(
+                "AudioInfo", (),
+                {"subtype": "PCM_24", "samplerate": 48000,
+                 "frames": KONTAKT_MAX_SOURCE_DECODED_BYTES // 8 + 1,
+                 "channels": 1},
+            )()
+            cache = _DecodedSampleCache()
+            with (
+                mock.patch(
+                    "measurement_engine.kontakt.sf.info", return_value=fake_info
+                ),
+                mock.patch(
+                    "measurement_engine.kontakt.sf.read",
+                    side_effect=AssertionError("oversized sample must not be decoded"),
+                ) as read_audio,
+            ):
+                with self.assertRaisesRegex(ValueError, "in-memory zone-transform limit"):
+                    cache.get(source)
+                read_audio.assert_not_called()
+            self.assertEqual(cache.current_bytes, 0)
+            self.assertEqual(len(cache.entries), 0)
+
+    def test_cache_does_not_keep_single_entry_larger_than_its_budget(self):
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory) / "sample.wav"
+            sf.write(source, np.zeros(44100, dtype=np.float64), 44100, subtype="PCM_16")
+            cache = _DecodedSampleCache(max_bytes=1024)
+            audio, sample_rate, digest = cache.get(source)
+            self.assertEqual(sample_rate, 44100)
+            self.assertEqual(len(digest), 64)
+            self.assertGreater(audio.nbytes, cache.max_bytes)
+            self.assertEqual(cache.current_bytes, 0)
+            self.assertEqual(len(cache.entries), 0)
+
+    def test_zone_pitch_expansion_is_rejected_before_resampling_over_memory_limit(self):
+        source_audio = np.ones((8192, 2), dtype=np.float64) * 0.1
+        zone = {
+            "zone_id": 91,
+            "root_key": 108,
+            "tune_raw": 0,
+            "volume_raw": 0,
+            "pan_raw": 0,
+        }
+        with (
+            mock.patch(
+                "measurement_engine.kontakt.KONTAKT_MAX_TRANSFORMED_AUDIO_BYTES",
+                1024,
+            ),
+            mock.patch(
+                "scipy.signal.resample_poly",
+                side_effect=AssertionError("oversized resample must not be allocated"),
+            ) as resample,
+            tempfile.TemporaryDirectory() as directory,
+        ):
+            destination = Path(directory) / "shifted.wav"
+            with self.assertRaisesRegex(ValueError, "pitch-transformed audio would require"):
+                _apply_zone_playback(
+                    Path("unused.wav"), destination, zone, 21,
+                    (source_audio, 48000, "0" * 64),
+                )
+            resample.assert_not_called()
+            self.assertFalse(destination.exists())
+
     def test_ncW_map_can_resolve_to_unique_exported_wav_with_same_stem(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -179,6 +389,53 @@ class KontaktZoneMapTests(unittest.TestCase):
                 "sample_extension": ".ncw",
             }
             self.assertEqual(_resolve_sample(root, zone), audio.resolve())
+
+    def test_rejects_relative_sample_path_outside_selected_folder(self):
+        with tempfile.TemporaryDirectory() as directory:
+            parent = Path(directory)
+            root = parent / "SelectedSamples"
+            root.mkdir()
+            outside = parent / "Outside.wav"
+            outside.write_bytes(b"external-audio")
+            zone = {
+                "zone_id": 12,
+                "sample_path": "../Outside.wav",
+                "sample_extension": ".wav",
+            }
+            with self.assertRaisesRegex(ValueError, "sample path escapes the selected folder"):
+                _resolve_sample(root, zone)
+
+    def test_contact_zone_map_rejects_direct_ncw_without_wav_export(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            ncw = root / "C4.ncw"
+            ncw.write_bytes(b"NCW fixture is not needed for resolution")
+            zone = {
+                "zone_id": 9, "sample_path": "C4.ncw",
+                "sample_extension": ".ncw",
+            }
+            with self.assertRaisesRegex(ValueError, "ordinary NCW folder-measurement mode"):
+                _resolve_sample(root, zone)
+
+    def test_same_stem_fallback_ignores_symlinks_outside_selected_folder(self):
+        with tempfile.TemporaryDirectory() as directory:
+            parent = Path(directory)
+            root = parent / "SelectedSamples"
+            root.mkdir()
+            outside = parent / "Outside.wav"
+            outside.write_bytes(b"external-audio")
+            link = root / "Outside.wav"
+            try:
+                link.symlink_to(outside)
+            except (OSError, NotImplementedError):
+                self.skipTest("symlink creation is not available on this platform")
+            zone = {
+                "zone_id": 13,
+                "sample_path": "Library/Outside.ncw",
+                "sample_extension": ".ncw",
+            }
+            with self.assertRaisesRegex(ValueError, "references NCW audio"):
+                _resolve_sample(root, zone)
 
     def test_rejects_non_pure_piano_nka(self):
         with tempfile.TemporaryDirectory() as directory:

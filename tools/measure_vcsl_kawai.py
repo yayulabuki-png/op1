@@ -8,7 +8,6 @@ sample-player pitch/time change. The generated preset contains parameters only.
 from __future__ import annotations
 
 import argparse
-import csv
 import hashlib
 import json
 import math
@@ -210,6 +209,26 @@ def _make_shifted_profile(
     sf.write(str(output_path), audio, sample_rate, subtype="FLOAT")
 
 
+def measure_prepared_profiles(
+    processed_dir: Path,
+    output: Path,
+    prepared_profiles: list[tuple[Path, int, int]],
+):
+    """Measure SFZ-derived WAVs directly without an intermediate mapping CSV."""
+    sys.path.insert(0, str(ROOT))
+    from measurement_engine.cli import measure_folder
+
+    return measure_folder(
+        input_dir=processed_dir,
+        output=output,
+        preset_name="Preset 3 - VCSL Grand Piano Kawai",
+        mapping_file=None,
+        body_modes_file=None,
+        profile_list=prepared_profiles,
+        input_folder_name="VCSL Kawai Grand SFZ",
+    )
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
@@ -263,35 +282,33 @@ def main() -> int:
         )
 
     print("Applying the SFZ key-zone playback transposition...", flush=True)
-    mapping_path = processed_dir / "mapping.csv"
-    with mapping_path.open("w", encoding="utf-8", newline="") as stream:
-        writer = csv.writer(stream)
-        writer.writerow([
-            "file", "midi", "velocity", "source_sample", "source_root_key",
-            "sfz_velocity_low", "sfz_velocity_high", "sfz_tune_cents",
-        ])
-        for index, (midi, velocity, region) in enumerate(profiles, start=1):
-            source_path = source_dir / Path(region.sample)
-            file_name = f"MIDI{midi:03d}_vel{velocity:03d}.wav"
-            output_path = processed_dir / file_name
-            _make_shifted_profile(source_path, output_path, midi, region)
-            writer.writerow([
-                file_name, midi, velocity, region.sample, region.root_key,
-                region.low_velocity, region.high_velocity, region.tune_cents,
-            ])
-            if index % 40 == 0 or index == len(profiles):
-                print(f"Prepared {index}/{len(profiles)} mapped profiles", flush=True)
+    prepared_profiles: list[tuple[Path, int, int]] = []
+    profile_map: list[dict[str, object]] = []
+    for index, (midi, velocity, region) in enumerate(profiles, start=1):
+        source_path = source_dir / Path(region.sample)
+        file_name = f"MIDI{midi:03d}_vel{velocity:03d}.wav"
+        output_path = processed_dir / file_name
+        _make_shifted_profile(source_path, output_path, midi, region)
+        prepared_profiles.append((output_path, midi, velocity))
+        profile_map.append({
+            "file": file_name,
+            "midi": midi,
+            "velocity": velocity,
+            "source_sample": region.sample,
+            "source_root_key": region.root_key,
+            "sfz_velocity_low": region.low_velocity,
+            "sfz_velocity_high": region.high_velocity,
+            "sfz_tune_cents": region.tune_cents,
+            "sfz_volume_db": region.volume_db,
+            "sfz_offset_frames": region.offset,
+        })
+        if index % 40 == 0 or index == len(profiles):
+            print(f"Prepared {index}/{len(profiles)} mapped profiles", flush=True)
 
-    # Reuse the shared analyzer and the normal v3 .fmpreset writer.
-    sys.path.insert(0, str(ROOT))
-    from measurement_engine.cli import measure_folder
-
-    report = measure_folder(
-        input_dir=processed_dir,
-        output=args.output.resolve(),
-        preset_name="Preset 3 - VCSL Grand Piano Kawai",
-        mapping_file=mapping_path,
-        body_modes_file=None,
+    # Reuse the shared analyzer and normal v3 preset writer with explicit
+    # SFZ-derived profiles. The SFZ itself is the mapping; no CSV is generated.
+    report = measure_prepared_profiles(
+        processed_dir, args.output.resolve(), prepared_profiles
     )
     report["source_library"] = {
         "collection": "Versilian Community Sample Library (VCSL)",
@@ -305,6 +322,7 @@ def main() -> int:
         "sustain_source_sample_count": len(source_samples),
         "sustain_root_key_count": len({r.root_key for r in regions}),
         "measured_profile_count": len(profiles),
+        "sfz_profile_map": profile_map,
         "key_coverage_count": report["key_coverage_count"],
         "velocity_zones": "Original SFZ low/high velocity ranges; each is represented by its midpoint anchor.",
         "transposition_method": (
