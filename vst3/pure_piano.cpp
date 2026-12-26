@@ -1536,6 +1536,13 @@ private:
         GetExitCodeProcess(measurementProcess_, &measurementExitCode_);
         CloseHandle(measurementProcess_);
         measurementProcess_ = nullptr;
+        if (measurementExitCode_ == 5) {
+            setStatus(L"Measurement cancelled; the previous tone remains active.");
+            measurementProgressWindow_.setHostResult(
+                L"Measurement cancelled. The existing preset was not changed.",
+                false);
+            return;
+        }
         if (measurementExitCode_ != 0) {
             setStatus(L"Measurement failed. Review measurement-engine-vst3.log.");
             measurementProgressWindow_.setHostResult(
