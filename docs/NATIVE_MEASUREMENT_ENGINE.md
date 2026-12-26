@@ -127,3 +127,15 @@ The first native input layer now exists under `src/measurement/`:
 - C++ smoke tests cover real PCM WAV decoding, seek/EOF behavior, invalid encodings, Unicode paths, filename inference, CSV mappings, duplicate assignments, path traversal, streaming acoustic metrics, FFT peak estimation, frequency refinement, phase/unison behavior, body modes, preset serialization, runtime parsing and native CLI execution.
 
 This remains a staged migration, not full Python independence or proven acoustic parity. The native decoder currently has FLAC codec support disabled; the validated NCW subset, native NKA/Kontakt map parsing and manifest-specific Kontakt microphone/event pipeline are still missing. The normal CMake configure still requires Python when its generated Meta Piano factory-data header is absent. The packaged applications still carry the legacy Python worker for the remaining NKA fallback. The static libsndfile build also has an outstanding LGPL-2.1 distribution/relinking review gate. Finally, the new C++ measurements must be compared against the authorized golden corpus across the full keyboard and velocity range before replacing the legacy backend by default.
+## Native migration implementation update (2026-12-27)
+
+The current implementation branch now contains additional native work, pending the next complete Windows CI run:
+
+- Added a bounded 512-frame NCW block reader for the validated PCM16/24/32 and float32 subset, including seek/read support and per-file diagnostics.
+- Added a native importer for the shipped KSP Kontakt zone-map export, with sample-root containment, MIDI/velocity expansion, pitch resampling, actual progress totals, and an atomic `.kontaktbank` writer compatible with the runtime parser.
+- Standalone and VST3 measurement paths now select the bundled native worker for filename, CSV, SFZ, and KSP Kontakt maps; the Python fallback was removed from those host paths.
+- The Windows build workflow separates optional factory-data generation from the Windows build/package job. The latter restores a generated artifact and removes Python launchers from PATH before CMake configuration.
+- Windows package steps no longer copy the Python measurement source or requirements files; release validation requires native worker binaries instead.
+
+These changes are not considered acceptance-complete until the Windows workflow compiles and all native smoke/E2E tests pass. FLAC codec support, the complete NKA/KSP semantic parity matrix, golden-corpus comparison, JSON audit sidecars, and the LGPL-2.1 static-link distribution review remain explicit gates.
+
