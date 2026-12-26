@@ -34,6 +34,7 @@ struct ProgressSnapshot {
     double remainingSeconds = -1.0;
     bool terminal = false;
     bool failed = false;
+    bool cancelled = false;
 };
 
 inline std::string readUtf8File(const std::filesystem::path& path) {
@@ -153,6 +154,7 @@ inline ProgressSnapshot readProgressSnapshot(const std::filesystem::path& path) 
     result.remainingSeconds = jsonNumber(json, "remaining_seconds", -1.0);
     result.terminal = jsonBool(json, "terminal");
     result.failed = jsonBool(json, "failed");
+    result.cancelled = jsonBool(json, "cancelled");
     return result;
 }
 
@@ -164,9 +166,12 @@ public:
     ProgressWindow& operator=(const ProgressWindow&) = delete;
 
     bool show(HWND owner, const std::filesystem::path& progressFile,
-              const wchar_t* title = L"PURE PIANO  ·  Measurement") {
+              const wchar_t* title = L"PURE PIANO  ·  Measurement",
+              bool allowCancel = false) {
         close();
         progressFile_ = progressFile;
+        allowCancel_ = allowCancel;
+        cancelRequested_ = false;
         INITCOMMONCONTROLSEX controls {};
         controls.dwSize = sizeof(controls);
         controls.dwICC = ICC_PROGRESS_CLASS;
@@ -177,7 +182,7 @@ public:
             WS_EX_DLGMODALFRAME,
             className(), title,
             WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_VISIBLE,
-            CW_USEDEFAULT, CW_USEDEFAULT, 620, 300,
+            CW_USEDEFAULT, CW_USEDEFAULT, 620, 340,
             owner, nullptr, GetModuleHandleW(nullptr), this);
         if (window_ == nullptr)
             return false;
@@ -208,6 +213,9 @@ public:
         timeLabel_ = nullptr;
         detailLabel_ = nullptr;
         progressBar_ = nullptr;
+        cancelButton_ = nullptr;
+        allowCancel_ = false;
+        cancelRequested_ = false;
         hasHostOverride_ = false;
         hostOverride_ = {};
     }
@@ -296,6 +304,14 @@ private:
             kPadding, 202, width, 20);
         detailLabel_ = makeLabel(L"Starting measurement…", kPadding, 230,
             width, 40, SS_LEFT);
+        if (allowCancel_) {
+            cancelButton_ = CreateWindowExW(
+                0, L"BUTTON", L"Cancel measurement",
+                WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON,
+                430, 278, 146, 28, window_,
+                reinterpret_cast<HMENU>(static_cast<INT_PTR>(1001)),
+                GetModuleHandleW(nullptr), nullptr);
+        }
     }
 
     void setText(HWND control, const std::wstring& value) {
@@ -365,10 +381,24 @@ private:
         setText(detailLabel_, state.message.empty()
             ? L"Analyzing isolated note recordings…" : state.message);
 
+        if (cancelButton_ != nullptr) {
+            if (state.cancelled) {
+                setText(stageLabel_, L"Measurement cancelled");
+                EnableWindow(cancelButton_, FALSE);
+            } else if (state.terminal) {
+                EnableWindow(cancelButton_, FALSE);
+                setText(cancelButton_, L"Finished");
+            } else if (cancelRequested_) {
+                EnableWindow(cancelButton_, FALSE);
+                setText(cancelButton_, L"Cancelling…");
+            }
+        }
         if (state.terminal) {
             KillTimer(window_, 1);
             SendMessageW(progressBar_, PBM_SETMARQUEE, FALSE, 0);
-            if (state.failed) {
+            if (state.cancelled) {
+                setText(stageLabel_, L"Measurement cancelled");
+            } else if (state.failed) {
                 setText(stageLabel_, L"Measurement failed");
             } else {
                 SendMessageW(progressBar_, PBM_SETPOS, 1000, 0);
@@ -385,6 +415,27 @@ private:
         case WM_TIMER:
             if (wParam == 1) {
                 refresh();
+                return 0;
+            }
+            break;
+        case WM_COMMAND:
+            if (LOWORD(wParam) == 1001 && HIWORD(wParam) == BN_CLICKED &&
+                allowCancel_ && !cancelRequested_) {
+                const std::filesystem::path cancelPath(
+                    progressFile_.wstring() + L".cancel");
+                std::ofstream marker(cancelPath, std::ios::binary | std::ios::trunc);
+                marker << "cancel";
+                marker.close();
+                if (marker.good()) {
+                    cancelRequested_ = true;
+                    EnableWindow(cancelButton_, FALSE);
+                    setText(cancelButton_, L"Cancelling…");
+                    setText(detailLabel_,
+                        L"Cancellation requested. Waiting for the current analysis block to stop safely…");
+                } else {
+                    setText(detailLabel_,
+                        L"Could not create the cancellation signal file.");
+                }
                 return 0;
             }
             break;
@@ -412,7 +463,10 @@ private:
     HWND timeLabel_ = nullptr;
     HWND detailLabel_ = nullptr;
     HWND progressBar_ = nullptr;
+    HWND cancelButton_ = nullptr;
     std::filesystem::path progressFile_;
+    bool allowCancel_ = false;
+    bool cancelRequested_ = false;
     ProgressSnapshot hostOverride_ {};
     bool hasHostOverride_ = false;
 };
