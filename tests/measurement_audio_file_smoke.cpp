@@ -218,6 +218,8 @@ int main() {
         !check(noteAnalysis.partials[0].stableRatio > 0.99 &&
                noteAnalysis.partials[0].stableRatio < 1.01,
                "stable fundamental ratio is outside tolerance") ||
+        !check(noteAnalysis.partials[0].unisonLevel == 0.0,
+               "pure sine fixture was reported as a stable unison pair") ||
         !check(!noteEvents.empty() &&
                noteEvents.back().stage == "Stable spectral analysis complete",
                "stable note analyzer did not publish completion progress"))
