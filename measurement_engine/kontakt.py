@@ -686,17 +686,19 @@ def measure_kontakt_zone_map(
             })
 
         manifest_path = work / "kontakt-library.json"
-        manifest_path.write_text(json.dumps({
-            "schema_version": 1,
-            "reference_microphone": "kontakt-reference",
-            "microphones": [{
-                "id": "kontakt-reference",
-                "type": "Kontakt zone render",
-                "model": "KSP-exported zone map",
-                "directivity": "unknown",
-            }],
-            "recordings": recordings,
-        }, ensure_ascii=False, indent=2), encoding="utf-8")
+        with manifest_path.open("w", encoding="utf-8") as manifest_stream:
+            json.dump({
+                "schema_version": 1,
+                "reference_microphone": "kontakt-reference",
+                "microphones": [{
+                    "id": "kontakt-reference",
+                    "type": "Kontakt zone render",
+                    "model": "KSP-exported zone map",
+                    "directivity": "unknown",
+                }],
+                "recordings": recordings,
+            }, manifest_stream, ensure_ascii=False, indent=2)
+            manifest_stream.write("\\n")
 
         report = measure_library_manifest(
             audio_dir, manifest_path, output, preset_name, body_modes_file,
@@ -723,7 +725,8 @@ def measure_kontakt_zone_map(
         "envelopes/effects, or one-shot mode."
     )
     sidecar_path = output.with_suffix(output.suffix + ".acoustics.json")
-    sidecar = json.loads(sidecar_path.read_text(encoding="utf-8"))
+    with sidecar_path.open("r", encoding="utf-8") as sidecar_stream:
+        sidecar = json.load(sidecar_stream)
     kontakt_metadata = {
         "format": "PURE PIANO Kontakt zone measurement",
         "map_file": map_file.name,
@@ -758,8 +761,9 @@ def measure_kontakt_zone_map(
         "pcm_asset_sha256": playback_bank_report["sha256"],
     }
     sidecar["kontakt_zone_measurement"] = kontakt_metadata
-    sidecar_path.write_text(json.dumps(sidecar, ensure_ascii=False, indent=2),
-                            encoding="utf-8")
+    with sidecar_path.open("w", encoding="utf-8") as sidecar_stream:
+        json.dump(sidecar, sidecar_stream, ensure_ascii=False, indent=2)
+        sidecar_stream.write("\\n")
     report["kontakt_zone_measurement"] = {
         key: value for key, value in kontakt_metadata.items()
         if key != "zone_metadata"
@@ -777,8 +781,9 @@ def measure_kontakt_zone_map(
         "source_decode_cache_bytes": sample_cache.current_bytes,
         "source_audio_decode_reused": True,
     }
-    report["acoustic_sidecar_sha256"] = hashlib.sha256(sidecar_path.read_bytes()).hexdigest()
+    report["acoustic_sidecar_sha256"] = sha256_file(sidecar_path)
     report_path = output.with_suffix(output.suffix + ".json")
-    report_path.write_text(json.dumps(report, ensure_ascii=False, indent=2),
-                           encoding="utf-8")
+    with report_path.open("w", encoding="utf-8") as report_stream:
+        json.dump(report, report_stream, ensure_ascii=False, indent=2)
+        report_stream.write("\\n")
     return report
