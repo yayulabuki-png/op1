@@ -9,6 +9,7 @@ contain measured synthesis parameters only (no PCM audio).
 
 - Supports lossless WAV/WAVE, RF64, Wave64, AIFF/AIFF-C, FLAC, CAF and AU through SoundFile/libsndfile. Only linear PCM and IEEE float subtypes are accepted; companded U-law/A-law, ADPCM and lossy MP3/AAC/OGG are rejected because their coding can alter phase, transients and decay.
 - Also reads a conservative experimental subset of standalone `.ncw` audio using the bounded-memory block decoder. It is not a general Kontakt library parser; unsupported signatures, block widths, flags or malformed tables are rejected rather than guessed. Real-world compatibility is limited to the exact validated layouts and should be checked against an authorized sample before batch use.
+- NCW support applies to the basic --input-dir folder workflow only. JSON-manifest/microphone-event analysis and the Kontakt zone-map transformation still require SoundFile-readable WAV/AIFF/FLAC/CAF/AU sources.
 - Prefer dry, isolated, unlooped single-note recordings with the full attack
   and decay. Stereo is recommended; mono is accepted.
 - Supports 22.05–192 kHz mono/stereo input and preserves the source sample rate. Linear PCM and floating-point sources are converted to float64 for analysis; companded/adaptive codecs are rejected. 44.1 or 48 kHz dry recordings are recommended.
