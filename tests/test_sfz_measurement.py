@@ -135,6 +135,47 @@ volume=-1
             with self.assertRaisesRegex(ValueError, "Overlapping SFZ layers"):
                 expand_sfz_profiles(regions)
 
+    def test_transformed_sfZ_audio_preserves_float64_source_precision(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / "A4-double.wav"
+            sample_rate = 48000
+            time = np.arange(4096, dtype=np.float64) / sample_rate
+            audio = 0.25 * np.sin(2.0 * np.pi * 440.0 * time)
+            audio += np.sin(2.0 * np.pi * 997.0 * time) * 1e-9
+            sf.write(source, audio, sample_rate, format="WAV", subtype="DOUBLE")
+            from measurement_engine.sfz import SfzRegion, _render_profile
+            region = SfzRegion(
+                sample=source, sample_name=source.name,
+                root_key=69, low_key=69, high_key=69,
+                low_velocity=1, high_velocity=127,
+                tune_cents=0.0, transpose=0.0, volume_db=0.0,
+                offset=0, region_index=0,
+            )
+            output = root / "mapped.wav"
+            _render_profile(region, 69, output)
+            mapped, _ = sf.read(output, dtype="float64", always_2d=True)
+            self.assertEqual(sf.info(output).subtype, "DOUBLE")
+            np.testing.assert_array_equal(mapped[:, 0], audio)
+
+    def test_transformed_audio_budget_is_checked_before_writing(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / "A4.wav"
+            self._write_sample(source)
+            from measurement_engine.sfz import SfzRegion, _render_profile
+            region = SfzRegion(
+                sample=source, sample_name=source.name,
+                root_key=69, low_key=69, high_key=69,
+                low_velocity=1, high_velocity=127,
+                tune_cents=0.0, transpose=0.0, volume_db=0.0,
+                offset=0, region_index=0,
+            )
+            output = root / "mapped.wav"
+            with self.assertRaisesRegex(ValueError, "remaining SFZ temporary-audio budget"):
+                _render_profile(region, 69, output, max_output_bytes=1024)
+            self.assertFalse(output.exists())
+
     def test_cli_measures_directly_from_sfz_without_mapping_csv(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
