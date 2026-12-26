@@ -79,15 +79,15 @@ int main() {
             reverb.process(input, reverbL, reverbR);
 
             if (!std::isfinite(chorusL) || !std::isfinite(chorusR)) {
-                std::fprintf(stderr, "Chorus retained a non-finite input in its delay state.\\n");
+                std::fprintf(stderr, "Chorus retained a non-finite input in its delay state.\n");
                 return 4;
             }
             if (!std::isfinite(echoL) || !std::isfinite(echoR)) {
-                std::fprintf(stderr, "Echo retained a non-finite input in its feedback state.\\n");
+                std::fprintf(stderr, "Echo retained a non-finite input in its feedback state.\n");
                 return 5;
             }
             if (!std::isfinite(reverbL) || !std::isfinite(reverbR)) {
-                std::fprintf(stderr, "Reverb retained a non-finite input in its feedback network.\\n");
+                std::fprintf(stderr, "Reverb retained a non-finite input in its feedback network.\n");
                 return 6;
             }
         }
