@@ -357,6 +357,57 @@ def sha256_audio_source(payload: bytes | str | os.PathLike, chunk_bytes: int = 1
     return digest.hexdigest()
 
 
+def sha256_zip_member(
+    archive: zipfile.ZipFile,
+    name: str,
+    chunk_bytes: int = 1024 * 1024,
+) -> str:
+    """Hash one ZIP member incrementally without loading its decompressed bytes."""
+    if chunk_bytes <= 0:
+        raise ValueError("chunk_bytes must be positive")
+    digest = hashlib.sha256()
+    with archive.open(name, "r") as stream:
+        for chunk in iter(lambda: stream.read(chunk_bytes), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def analyze_zip_member(
+    archive: zipfile.ZipFile,
+    name: str,
+    temp_root: Path,
+) -> dict:
+    """Spool one compressed WAV member to disk and pass its path to the analyser.
+
+    Only one decompressed source file exists at a time. The analyser then
+    decodes that path into its own chunk-filled float64 memory map.
+    """
+    temp_root.mkdir(parents=True, exist_ok=True)
+    suffix = Path(name).suffix or ".wav"
+    descriptor, temporary_name = tempfile.mkstemp(
+        prefix="meta-piano-member-", suffix=suffix, dir=temp_root
+    )
+    temporary_path = Path(temporary_name)
+    try:
+        copied = 0
+        with os.fdopen(descriptor, "wb") as destination:
+            with archive.open(name, "r") as source:
+                while True:
+                    chunk = source.read(1024 * 1024)
+                    if not chunk:
+                        break
+                    destination.write(chunk)
+                    copied += len(chunk)
+        expected_size = archive.getinfo(name).file_size
+        if copied != expected_size:
+            raise ValueError(
+                f"{name}: ZIP member size mismatch (expected {expected_size}, copied {copied})"
+            )
+        return analyze_wav(name, temporary_path)
+    finally:
+        temporary_path.unlink(missing_ok=True)
+
+
 def _audio_source(payload: bytes | str | os.PathLike):
     return os.fspath(payload) if isinstance(payload, (str, os.PathLike)) else io.BytesIO(payload)
 
@@ -1285,7 +1336,7 @@ def verify_checksums(zf: zipfile.ZipFile):
     for name in zf.namelist():
         base = Path(name).name
         if base in expected and base.lower().endswith(".wav"):
-            if hashlib.sha256(zf.read(name)).hexdigest().lower() != expected[base]:
+            if sha256_zip_member(zf, name).lower() != expected[base]:
                 raise ValueError(f"source SHA-256 mismatch: {base}")
 
 
@@ -1316,11 +1367,13 @@ def main():
     with zipfile.ZipFile(archive) as zf:
         verify_checksums(zf)
         wav_names = [name for name in zf.namelist() if name.lower().endswith(".wav")]
-        for name in wav_names:
-            try:
-                measurements.append(analyze_wav(name, zf.read(name)))
-            except Exception as exc:
-                failures.append({"file": name, "error": str(exc)})
+        with tempfile.TemporaryDirectory(prefix="meta-piano-zip-") as temporary_directory:
+            temp_root = Path(temporary_directory)
+            for name in wav_names:
+                try:
+                    measurements.append(analyze_zip_member(zf, name, temp_root))
+                except Exception as exc:
+                    failures.append({"file": name, "error": str(exc)})
     measurements.sort(key=lambda m: (m["midi"], m["layer"]))
     if failures:
         raise RuntimeError(json.dumps(failures[:20], indent=2))
@@ -1336,7 +1389,7 @@ def main():
         args.body_modes.parent.mkdir(parents=True, exist_ok=True)
         args.body_modes.write_text(
             json.dumps(body_metadata, indent=2), encoding="utf-8")
-    result["source_zip_sha256"] = hashlib.sha256(archive.read_bytes()).hexdigest()
+    result["source_zip_sha256"] = sha256_audio_source(archive)
     result["sample_sha256"] = {
         f"{m['midi']}-{m['layer']}": m["sha256"] for m in measurements
     }
