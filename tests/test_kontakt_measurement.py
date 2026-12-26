@@ -207,6 +207,26 @@ class KontaktZoneMapTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "ordinary NCW folder-measurement mode"):
                 _resolve_sample(root, zone)
 
+    def test_same_stem_fallback_ignores_symlinks_outside_selected_folder(self):
+        with tempfile.TemporaryDirectory() as directory:
+            parent = Path(directory)
+            root = parent / "SelectedSamples"
+            root.mkdir()
+            outside = parent / "Outside.wav"
+            outside.write_bytes(b"external-audio")
+            link = root / "Outside.wav"
+            try:
+                link.symlink_to(outside)
+            except (OSError, NotImplementedError):
+                self.skipTest("symlink creation is not available on this platform")
+            zone = {
+                "zone_id": 13,
+                "sample_path": "Library/Outside.ncw",
+                "sample_extension": ".ncw",
+            }
+            with self.assertRaisesRegex(ValueError, "references NCW audio"):
+                _resolve_sample(root, zone)
+
     def test_rejects_non_pure_piano_nka(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "other.nka"
