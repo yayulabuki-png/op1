@@ -54,7 +54,7 @@ if(WIN32)
       set(INSTALL_CMAKE_CONFIG_MODULE OFF)
       FetchContent_Declare(flac
         GIT_REPOSITORY https://github.com/xiph/flac.git
-        GIT_TAG 1.4.3
+        GIT_TAG 28e4f0528c76b296c561e922ba67d43751990599
         GIT_SHALLOW TRUE
       )
       FetchContent_MakeAvailable(flac)
