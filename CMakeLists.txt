@@ -37,6 +37,7 @@ if(WIN32)
     "${CMAKE_CURRENT_SOURCE_DIR}/src/measurement/AudioFile.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/measurement/Profiles.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/measurement/SignalAnalysis.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/measurement/SpectralAnalysis.cpp"
   )
   target_compile_features(fmvst_measurement_audio PUBLIC cxx_std_17)
   target_include_directories(fmvst_measurement_audio PUBLIC
@@ -291,6 +292,10 @@ if(BUILD_TESTING)
     )
     add_test(NAME piano_measurement_profiles_smoke
       COMMAND piano_measurement_profiles_tests
+    )
+
+    add_test(NAME piano_measurement_spectral_smoke
+      COMMAND piano_measurement_audio_tests
     )
   endif()
 
