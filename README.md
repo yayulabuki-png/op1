@@ -45,8 +45,8 @@ Use the included CSV mapping template when filenames do not identify a key and
 layer. Dry, unlooped recordings with the complete attack and natural decay are
 recommended.
 
-To enable measurement in the extracted standalone package, install its
-optional worker dependencies:
+To enable ordinary WAV/AIFF/FLAC measurement in the extracted standalone package,
+install the core worker dependencies (NumPy and SoundFile):
 
 ```powershell
 py -3 -m pip install -r .\\requirements-measurement.txt
@@ -65,7 +65,8 @@ parsed directly. For libraries that permit export, use Kontakt's **Collect
 Samples / Batch Compress** feature and choose **Uncompressed WAV / AIF** as
 the destination format. If extraction is restricted or unavailable, render
 isolated notes from Kontakt to WAV/AIFF in a DAW and provide their MIDI/layer
-mapping. Do not bypass library protection. See
+mapping. Do not bypass library protection. The separate Kontakt zone-map mode
+additionally uses the optional `requirements-kontakt.txt` dependency file. See
 [`measurement_engine/README.md`](measurement_engine/README.md) and
 [`docs/KONTAKT_SAMPLE_MEASUREMENT.md`](docs/KONTAKT_SAMPLE_MEASUREMENT.md).
 
