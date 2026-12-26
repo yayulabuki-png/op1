@@ -208,12 +208,13 @@ jobs:
           }
           $blockedExact = @()
           foreach ($name in @('python.exe', 'py.exe')) {
-            $command = Get-Command $name -ErrorAction SilentlyContinue
-            if ($command -and $command.Source) {
-              $directory = [System.IO.Path]::GetDirectoryName($command.Source)
-              if (!$env:pythonLocation -or
-                  !$directory.StartsWith($env:pythonLocation, [System.StringComparison]::OrdinalIgnoreCase)) {
-                $blockedExact += [System.IO.Path]::GetFullPath($directory).TrimEnd('\')
+            foreach ($command in @(Get-Command $name -All -ErrorAction SilentlyContinue)) {
+              if ($command -and $command.Source) {
+                $directory = [System.IO.Path]::GetDirectoryName($command.Source)
+                if (!$env:pythonLocation -or
+                    !$directory.StartsWith($env:pythonLocation, [System.StringComparison]::OrdinalIgnoreCase)) {
+                  $blockedExact += [System.IO.Path]::GetFullPath($directory).TrimEnd('\')
+                }
               }
             }
           }
