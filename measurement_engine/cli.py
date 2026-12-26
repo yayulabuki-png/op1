@@ -2,7 +2,10 @@
 
 Input names can use the Meta Piano convention (INSPiano_Vel01_C3_01.wav) or
 a user CSV with file,midi and either velocity (1-127) or legacy layer (1-4).
-For Kontakt, it also accepts a KSP-exported PURE PIANO .nka zone map. Only authorized WAV/AIFF audio is analyzed.
+Ordinary folder/manifest measurement uses only the supplied audio and mapping;
+it does not require Kontakt, KSP, or an NKA file. The separate optional
+--kontakt-map mode imports KSP-exported Kontakt zone metadata. Only authorized
+lossless audio is analyzed.
 """
 from __future__ import annotations
 
@@ -337,10 +340,17 @@ def measure_folder(input_dir: Path, output: Path, preset_name: str,
     return report
 
 def main(argv=None) -> int:
-    parser = argparse.ArgumentParser(description="Measure authorized WAV/AIFF audio into a PURE PIANO tone preset")
+    parser = argparse.ArgumentParser(
+        description="Measure authorized lossless audio into a PURE PIANO tone preset. "
+                    "Standard folder/manifest mode does not require Kontakt or KSP."
+    )
     parser.add_argument("--input-dir", type=Path, required=True)
     parser.add_argument("--mapping", type=Path)
-    parser.add_argument("--kontakt-map", type=Path, help="KSP-exported PURE PIANO Kontakt zone map (.nka)")
+    parser.add_argument(
+        "--kontakt-map", type=Path,
+        help="Optional Kontakt-only mode: import a KSP-exported PURE PIANO zone map (.nka). "
+             "Omit for ordinary WAV/AIFF/FLAC folder measurement."
+    )
     parser.add_argument(
         "--manifest", type=Path,
         help="JSON library manifest for note, event, and microphone captures",
