@@ -296,9 +296,9 @@ int wmain(int argc, wchar_t** argv) {
     cancelSnapshot.assign(std::istreambuf_iterator<char>{cancelProgressStream},
                           std::istreambuf_iterator<char>{});
     for (const std::string& token : {
-            "\\"stage\\": \\"Measurement cancelled\\"",
-            "\\"terminal\\": true",
-            "\\"cancelled\\": true"}) {
+            "\"stage\": \"Measurement cancelled\"",
+            "\"terminal\": true",
+            "\"cancelled\": true"}) {
         if (cancelSnapshot.find(token) == std::string::npos)
             return fail("pre-start cancellation progress JSON is missing: " + token);
     }
