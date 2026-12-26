@@ -408,6 +408,11 @@ if(BUILD_TESTING)
       "${FMVST_GENERATED_DATA_DIR}"
     )
     add_dependencies(piano_measurement_cli_e2e pure_piano_measurement_cli)
+    if(MSVC)
+      # The E2E verifier reads the large native preset and playback-bank
+      # structures on its own stack, independently of the CLI worker process.
+      target_link_options(piano_measurement_cli_e2e PRIVATE "/STACK:8388608")
+    endif()
     add_test(NAME piano_measurement_cli_e2e
       COMMAND piano_measurement_cli_e2e
         "$<TARGET_FILE:pure_piano_measurement_cli>"

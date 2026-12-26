@@ -98,6 +98,22 @@ int fail(const std::string& message) {
 
 int main() {
     using namespace fmvst::measurement;
+    // Exercise both down- and up-pitch ratios across the 88-key range. The
+    // reduced fraction must stay within the polyphase tap budget on both
+    // numerator and denominator while preserving pitch to < 0.01 cent.
+    for (const double semitones : {-38.75, 9.25, 48.25}) {
+        const double expectedRatio = std::pow(2.0, semitones / 12.0);
+        std::uint32_t up = 0;
+        std::uint32_t down = 0;
+        limitMeasurementResampleRatio(expectedRatio, 8192, up, down);
+        if (up == 0 || down == 0 || std::max(up, down) > 8192)
+            return fail("Kontakt resampling ratio exceeded the bounded polyphase tap budget");
+        const double actualRatio = static_cast<double>(up) / down;
+        const double errorCents = std::abs(
+            1200.0 * std::log2(actualRatio / expectedRatio));
+        if (!std::isfinite(errorCents) || errorCents > 0.01)
+            return fail("Kontakt resampling ratio approximation changed the requested pitch");
+    }
     const auto parent = std::filesystem::temp_directory_path() /
         L"pure-piano-native-kontakt-map-smoke";
     const auto samples = parent / L"Authorized Samples";

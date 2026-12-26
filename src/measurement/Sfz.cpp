@@ -665,17 +665,46 @@ std::uint32_t greatestCommonDivisor(std::uint32_t a, std::uint32_t b) {
     return a;
 }
 
-void limitFraction(double value, std::uint32_t maximumDenominator,
+void limitFraction(double value, std::uint32_t maximumRate,
                    std::uint32_t& numerator, std::uint32_t& denominator) {
-    // Continued-fraction approximation equivalent in intent to Python's
-    // Fraction(value).limit_denominator(8192).
+    // Bound both sides of the rational ratio. Fraction.limit_denominator()
+    // only limits the denominator, which can still produce a huge numerator
+    // for upward pitch shifts and exceed the polyphase filter's tap budget.
+    if (!std::isfinite(value) || value <= 0.0 || maximumRate == 0) {
+        numerator = 0;
+        denominator = 0;
+        return;
+    }
+    if (value > static_cast<double>(maximumRate)) {
+        // Preserve an explicitly unsupported value so the resampler's normal
+        // range check rejects it instead of silently clamping the pitch.
+        numerator = maximumRate == std::numeric_limits<std::uint32_t>::max()
+            ? maximumRate : maximumRate + 1u;
+        denominator = 1;
+        return;
+    }
+
+    std::uint32_t denominatorLimit = maximumRate;
+    if (value > 1.0) {
+        denominatorLimit = std::min(
+            maximumRate,
+            static_cast<std::uint32_t>(std::floor(
+                static_cast<double>(maximumRate) / value)));
+        if (denominatorLimit == 0) {
+            numerator = maximumRate == std::numeric_limits<std::uint32_t>::max()
+                ? maximumRate : maximumRate + 1u;
+            denominator = 1;
+            return;
+        }
+    }
+
     std::uint64_t p0 = 0, q0 = 1, p1 = 1, q1 = 0;
     double x = value;
     for (int iteration = 0; iteration < 64; ++iteration) {
         const auto a = static_cast<std::uint64_t>(std::floor(x));
         const std::uint64_t p2 = a * p1 + p0;
         const std::uint64_t q2 = a * q1 + q0;
-        if (q2 > maximumDenominator ||
+        if (q2 > denominatorLimit ||
             p2 > std::numeric_limits<std::uint32_t>::max())
             break;
         p0 = p1; q0 = q1;
@@ -687,12 +716,11 @@ void limitFraction(double value, std::uint32_t maximumDenominator,
     }
     if (q1 == 0) {
         numerator = static_cast<std::uint32_t>(
-            std::clamp(value, 1.0, static_cast<double>(
-                std::numeric_limits<std::uint32_t>::max())));
+            std::clamp(value, 1.0, static_cast<double>(maximumRate)));
         denominator = 1;
         return;
     }
-    const std::uint64_t k = (maximumDenominator - q0) / q1;
+    const std::uint64_t k = (denominatorLimit - q0) / q1;
     const std::uint64_t bound1P = p0 + k * p1;
     const std::uint64_t bound1Q = q0 + k * q1;
     const double bound1Error = std::abs(
