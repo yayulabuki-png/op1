@@ -1,0 +1,380 @@
+#include "src/measurement/NoteAnalysis.h"
+#include "src/measurement/PresetWriter.h"
+#include "src/measurement/Profiles.h"
+
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <filesystem>
+#include <fstream>
+#include <iomanip>
+#include <iostream>
+#include <sstream>
+#include <string>
+#include <utility>
+#include <vector>
+
+#if defined(_WIN32)
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
+
+namespace {
+
+using Clock = std::chrono::steady_clock;
+using namespace fmvst::measurement;
+
+std::string jsonEscape(const std::string& value) {
+    std::string result;
+    result.reserve(value.size() + 8);
+    for (unsigned char c : value) {
+        switch (c) {
+        case '"': result += "\\\""; break;
+        case '\\': result += "\\\\"; break;
+        case '\n': result += "\\n"; break;
+        case '\r': result += "\\r"; break;
+        case '\t': result += "\\t"; break;
+        default:
+            if (c < 0x20) {
+                constexpr char digits[] = "0123456789abcdef";
+                result += "\\u00";
+                result.push_back(digits[(c >> 4) & 0xf]);
+                result.push_back(digits[c & 0xf]);
+            } else {
+                result.push_back(static_cast<char>(c));
+            }
+        }
+    }
+    return result;
+}
+
+std::string pathToUtf8(const std::filesystem::path& path) {
+    const auto value = path.u8string();
+    return std::string(value.begin(), value.end());
+}
+
+std::string wideToUtf8(const std::wstring& value) {
+#if defined(_WIN32)
+    if (value.empty())
+        return {};
+    const int count = WideCharToMultiByte(
+        CP_UTF8, WC_ERR_INVALID_CHARS, value.data(),
+        static_cast<int>(value.size()), nullptr, 0, nullptr, nullptr);
+    if (count <= 0)
+        return {};
+    std::string result(static_cast<std::size_t>(count), '\0');
+    WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, value.data(),
+        static_cast<int>(value.size()), result.data(), count, nullptr, nullptr);
+    return result;
+#else
+    return std::string(value.begin(), value.end());
+#endif
+}
+
+bool replaceProgressFile(const std::filesystem::path& temporary,
+                         const std::filesystem::path& destination) {
+#if defined(_WIN32)
+    return MoveFileExW(temporary.c_str(), destination.c_str(),
+        MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) != 0;
+#else
+    std::error_code ec;
+    std::filesystem::rename(temporary, destination, ec);
+    return !ec;
+#endif
+}
+
+class ProgressWriter {
+public:
+    explicit ProgressWriter(std::filesystem::path path)
+        : path_(std::move(path)), started_(Clock::now()) {}
+
+    void update(const std::string& stage, const std::string& currentFile,
+                const std::string& message, int completed, int total,
+                int successes, int failures, int midi, int velocity,
+                bool terminal = false, bool failed = false) {
+        const double elapsed = std::chrono::duration<double>(
+            Clock::now() - started_).count();
+        double remaining = -1.0;
+        if (completed > 0 && total > completed) {
+            remaining = elapsed * static_cast<double>(total - completed) /
+                static_cast<double>(completed);
+        } else if (completed >= total && total > 0) {
+            remaining = 0.0;
+        }
+
+        std::ostringstream json;
+        json << std::setprecision(8)
+             << "{\n"
+             << "  \"stage\": \"" << jsonEscape(stage) << "\",\n"
+             << "  \"current_file\": \"" << jsonEscape(currentFile) << "\",\n"
+             << "  \"message\": \"" << jsonEscape(message) << "\",\n"
+             << "  \"completed\": " << std::max(0, completed) << ",\n"
+             << "  \"total\": " << std::max(0, total) << ",\n"
+             << "  \"successes\": " << std::max(0, successes) << ",\n"
+             << "  \"failures\": " << std::max(0, failures) << ",\n"
+             << "  \"midi\": " << midi << ",\n"
+             << "  \"velocity\": " << velocity << ",\n"
+             << "  \"elapsed_seconds\": " << elapsed << ",\n"
+             << "  \"remaining_seconds\": " << remaining << ",\n"
+             << "  \"terminal\": " << (terminal ? "true" : "false") << ",\n"
+             << "  \"failed\": " << (failed ? "true" : "false") << "\n"
+             << "}\n";
+
+        const auto temporary = std::filesystem::path(path_.wstring() + L".tmp");
+        {
+            std::ofstream stream(temporary, std::ios::binary | std::ios::trunc);
+            if (!stream)
+                return;
+            const std::string content = json.str();
+            stream.write(content.data(),
+                         static_cast<std::streamsize>(content.size()));
+            stream.flush();
+            if (!stream.good())
+                return;
+        }
+        replaceProgressFile(temporary, path_);
+    }
+
+private:
+    std::filesystem::path path_;
+    Clock::time_point started_;
+};
+
+struct Arguments {
+    std::filesystem::path input;
+    std::filesystem::path output;
+    std::filesystem::path mappingCsv;
+    std::filesystem::path progressFile;
+    std::string presetName = "Measured Tone";
+};
+
+void printUsage() {
+    std::cout
+        << "PURE PIANO native measurement worker\n"
+        << "Usage: pure_piano_measurement_cli --input <folder> --output <file.fmpreset> "
+           "[--name <preset name>] [--mapping-csv <file.csv>] [--progress <file.json>]\n"
+        << "Supported input at this stage: lossless PCM/IEEE-float WAV, RF64, Wave64, "
+           "AIFF, AU and CAF with MIDI/velocity filenames or CSV mapping.\n";
+}
+
+bool parseArguments(int argc, wchar_t** argv, Arguments& args) {
+    for (int i = 1; i < argc; ++i) {
+        const std::wstring option = argv[i];
+        if (option == L"--help" || option == L"-h") {
+            printUsage();
+            return false;
+        }
+        if (i + 1 >= argc)
+            return false;
+        const std::wstring value = argv[++i];
+        if (option == L"--input")
+            args.input = value;
+        else if (option == L"--output")
+            args.output = value;
+        else if (option == L"--mapping-csv")
+            args.mappingCsv = value;
+        else if (option == L"--progress")
+            args.progressFile = value;
+        else if (option == L"--name")
+            args.presetName = wideToUtf8(value);
+        else
+            return false;
+    }
+    if (args.input.empty() || args.output.empty())
+        return false;
+    if (args.progressFile.empty()) {
+        args.progressFile = args.output;
+        args.progressFile += L".progress.json";
+    }
+    return true;
+}
+
+bool parseArguments(int argc, char** argv, Arguments& args) {
+    for (int i = 1; i < argc; ++i) {
+        const std::string option = argv[i];
+        if (option == "--help" || option == "-h") {
+            printUsage();
+            return false;
+        }
+        if (i + 1 >= argc)
+            return false;
+        const std::string value = argv[++i];
+        if (option == "--input")
+            args.input = std::filesystem::u8path(value);
+        else if (option == "--output")
+            args.output = std::filesystem::u8path(value);
+        else if (option == "--mapping-csv")
+            args.mappingCsv = std::filesystem::u8path(value);
+        else if (option == "--progress")
+            args.progressFile = std::filesystem::u8path(value);
+        else if (option == "--name")
+            args.presetName = value;
+        else
+            return false;
+    }
+    if (args.input.empty() || args.output.empty())
+        return false;
+    if (args.progressFile.empty()) {
+        args.progressFile = args.output;
+        args.progressFile += ".progress.json";
+    }
+    return true;
+}
+
+int runMeasurement(const Arguments& args) {
+    ProgressWriter progress(args.progressFile);
+    progress.update("Preparing native measurement", "", "Scanning the selected audio library.",
+                    0, 0, 0, 0, -1, -1);
+
+    ProfileScanOptions scanOptions;
+    scanOptions.inputFolder = args.input;
+    if (!args.mappingCsv.empty())
+        scanOptions.mappingCsv = args.mappingCsv;
+
+    const auto scan = discoverAudioProfiles(
+        scanOptions,
+        [&progress](const ProfileScanProgress& update) {
+            progress.update(update.stage, update.currentFile, "",
+                static_cast<int>(update.completedFiles),
+                static_cast<int>(update.totalFiles),
+                static_cast<int>(update.mappedProfiles),
+                static_cast<int>(update.failedFiles), -1, -1);
+        });
+
+    if (!scan.success) {
+        std::string message = scan.cancelled
+            ? "Profile discovery was cancelled."
+            : "Profile discovery failed.";
+        if (!scan.errors.empty())
+            message += " " + scan.errors.front();
+        progress.update("Measurement failed", "", message,
+            0, static_cast<int>(scan.profiles.size()), 0,
+            static_cast<int>(scan.errors.size()), -1, -1, true, true);
+        std::cerr << message << '\n';
+        return 2;
+    }
+
+    const int total = static_cast<int>(scan.profiles.size());
+    int completed = 0;
+    int successes = 0;
+    int failures = 0;
+    std::vector<StableNoteAnalysis> measurements;
+    measurements.reserve(scan.profiles.size());
+    std::vector<std::string> errors;
+
+    for (const auto& profile : scan.profiles) {
+        ++completed;
+        const std::string currentFile = profile.relativePath;
+        progress.update("Opening audio recording", currentFile,
+            "Validating audio header and lossless sample encoding.",
+            completed - 1, total, successes, failures,
+            profile.midi, profile.velocity);
+
+        AudioFileError audioError;
+        auto reader = AudioFileReader::open(profile.sourcePath, audioError);
+        if (!reader) {
+            ++failures;
+            if (errors.size() < 20)
+                errors.push_back(currentFile + ": " + audioError.message);
+            progress.update("Audio input failed", currentFile, audioError.message,
+                completed, total, successes, failures,
+                profile.midi, profile.velocity);
+            continue;
+        }
+
+        StableNoteAnalysis measurement;
+        NoteAnalysisError noteError;
+        const bool measured = analyzeStablePianoNote(
+            *reader, profile.midi, profile.velocity,
+            measurement, noteError, nullptr,
+            [&progress, &currentFile, &profile, completed, total,
+             successes, failures](const NoteAnalysisProgress& update) {
+                progress.update(update.stage, currentFile,
+                    update.detail, completed - 1, total,
+                    successes, failures, profile.midi, profile.velocity);
+            });
+        if (!measured) {
+            ++failures;
+            if (errors.size() < 20)
+                errors.push_back(currentFile + ": " + noteError.message);
+            progress.update("Note analysis failed", currentFile, noteError.message,
+                completed, total, successes, failures,
+                profile.midi, profile.velocity);
+            continue;
+        }
+
+        measurements.push_back(std::move(measurement));
+        ++successes;
+        progress.update("Note analysis complete", currentFile,
+            "Stable pitch, partial trajectories and residual-noise bands measured.",
+            completed, total, successes, failures,
+            profile.midi, profile.velocity);
+    }
+
+    if (failures != 0 || successes != total) {
+        std::ostringstream message;
+        message << "Native measurement stopped: " << successes
+                << " of " << total << " profiles passed. ";
+        for (std::size_t i = 0; i < errors.size(); ++i) {
+            if (i != 0)
+                message << " | ";
+            message << errors[i];
+        }
+        progress.update("Measurement failed", "", message.str(),
+            completed, total, successes, failures,
+            -1, -1, true, true);
+        std::cerr << message.str() << '\n';
+        return 3;
+    }
+
+    PresetWriteOptions presetOptions;
+    presetOptions.outputPath = args.output;
+    presetOptions.presetName = args.presetName;
+    presetOptions.preserveFactoryBodyModes = false;
+    PresetWriteReport report;
+    PresetWriteError presetError;
+    progress.update("Saving measured preset", "",
+        "Aggregating body modes and writing the compatible FMVSTP3 preset.",
+        completed, total, successes, failures, -1, -1);
+    if (!writeMeasuredPreset(measurements, presetOptions,
+                             report, presetError)) {
+        progress.update("Preset save failed", "", presetError.message,
+            completed, total, successes, failures,
+            -1, -1, true, true);
+        std::cerr << presetError.message << '\n';
+        return 4;
+    }
+
+    std::ostringstream done;
+    done << "Saved " << report.profileCount << " measured profiles across "
+         << report.keyCount << " keys (" << report.bytesWritten
+         << " bytes). No source PCM audio was copied into the preset.";
+    progress.update("Measurement complete", pathToUtf8(args.output), done.str(),
+        total, total, successes, failures, -1, -1, true, false);
+    std::cout << done.str() << '\n';
+    return 0;
+}
+
+} // namespace
+
+#if defined(_WIN32)
+int wmain(int argc, wchar_t** argv) {
+    Arguments args;
+    if (!parseArguments(argc, argv, args)) {
+        printUsage();
+        return 64;
+    }
+    return runMeasurement(args);
+}
+#else
+int main(int argc, char** argv) {
+    Arguments args;
+    if (!parseArguments(argc, argv, args)) {
+        printUsage();
+        return 64;
+    }
+    return runMeasurement(args);
+}
+#endif
