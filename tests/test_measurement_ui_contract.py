@@ -50,7 +50,7 @@ class MeasurementUiContractTests(unittest.TestCase):
     def test_sfZ_path_uses_dedicated_cli_option_not_csv_mapping(self):
         standalone = (ROOT / "standalone" / "windows_app.cpp").read_text(encoding="utf-8")
         vst3 = (ROOT / "vst3" / "pure_piano.cpp").read_text(encoding="utf-8")
-        self.assertIn("useSfzMap ? L\\" --sfz-map \\"", standalone)
+        self.assertIn('useSfzMap ? L" --sfz-map "', standalone)
         self.assertIn('L" --sfz-map "', vst3)
 
     def test_kontakt_mode_is_selected_only_for_an_explicit_nka_mapping(self):
