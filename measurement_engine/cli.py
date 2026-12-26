@@ -405,10 +405,13 @@ def measure_folder(input_dir: Path, output: Path, preset_name: str,
         if progress is not None:
             progress.update("Measuring manifest library",
                             "Analyzing note, event, and microphone captures")
-        return measure_library_manifest(
+        report = measure_library_manifest(
             root, manifest_file, output, preset_name, body_modes_file,
             workers=workers,
         )
+        if progress is not None:
+            progress.complete(f"Preset saved: {output}")
+        return report
 
     if profile_list is not None:
         if mapping_file is not None:
