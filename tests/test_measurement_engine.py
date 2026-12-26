@@ -142,7 +142,8 @@ class StreamingAudioInputTests(unittest.TestCase):
         sample_rate = 48000
         time = np.arange(4097, dtype=np.float64) / sample_rate
         anti_phase = np.sin(2.0 * np.pi * 440.0 * time)
-        audio_values = np.column_stack((anti_phase, -anti_phase))
+        audio_values = np.column_stack((anti_phase, -0.9 * anti_phase))
+        expected_side = 0.95 * anti_phase
 
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -157,9 +158,14 @@ class StreamingAudioInputTests(unittest.TestCase):
                 channel = max(summary["channel_rms"], key=summary["channel_rms"].get)
                 mono = analysis._analysis_channel_view(audio, channel, root)
                 self.assertEqual(channel, "side")
-                np.testing.assert_allclose(mono, anti_phase, rtol=0.0, atol=1e-15)
+                np.testing.assert_allclose(mono, expected_side, rtol=0.0, atol=1e-15)
                 self.assertLess(summary["channel_rms"]["mid"], 1e-14)
-                self.assertAlmostEqual(summary["channel_rms"]["side"], summary["channel_rms"]["left"], places=14)
+                self.assertAlmostEqual(
+                    summary["channel_rms"]["side"],
+                    0.95 * summary["channel_rms"]["left"],
+                    places=14,
+                )
+                mono._mmap.close()
             finally:
                 audio._mmap.close()
 
