@@ -91,6 +91,416 @@ bool analyzeStereoBalance(const SpectralProfile& left,
     return hasLeft || hasRight;
 }
 
+constexpr std::array<double, kNativePartialTrackPointCount> kPartialTimes {{
+    0.025, 0.045, 0.070, 0.100, 0.140, 0.200, 0.280, 0.380,
+    0.520, 0.700, 0.920, 1.200, 1.550, 2.000, 2.600, 3.300,
+    4.200, 5.300, 6.700, 8.400, 10.500, 13.000
+}};
+
+constexpr std::array<double, kNativeNoiseBandCount + 1> kNoiseEdges {{
+    25.0, 60.0, 120.0, 240.0, 480.0, 960.0,
+    1920.0, 3840.0, 7680.0, 14000.0, 22000.0
+}};
+
+double interpolateEnvelope(
+    const std::array<double, kNativeEnvelopePointCount>& values,
+    double timeSeconds) noexcept {
+    if (!std::isfinite(timeSeconds) || timeSeconds < kEnvelopeTimes.front() ||
+        timeSeconds > kEnvelopeTimes.back())
+        return 0.0;
+    const auto upper = std::upper_bound(
+        kEnvelopeTimes.begin(), kEnvelopeTimes.end(), timeSeconds);
+    if (upper == kEnvelopeTimes.begin())
+        return values.front();
+    if (upper == kEnvelopeTimes.end())
+        return values.back();
+    const std::size_t right = static_cast<std::size_t>(
+        upper - kEnvelopeTimes.begin());
+    const std::size_t left = right - 1;
+    const double span = kEnvelopeTimes[right] - kEnvelopeTimes[left];
+    const double fraction = span > 0.0
+        ? (timeSeconds - kEnvelopeTimes[left]) / span : 0.0;
+    return values[left] * (1.0 - fraction) + values[right] * fraction;
+}
+
+void fitPartialDecay(PartialTrajectory& trajectory,
+                     double fallbackSeconds) noexcept {
+    double peak = 0.0;
+    std::array<double, kNativePartialTrackPointCount> absolute {};
+    for (std::size_t i = 0; i < kNativePartialTrackPointCount; ++i) {
+        const double noteEnvelope = interpolateEnvelope(
+            std::array<double, kNativeEnvelopePointCount>{}, kPartialTimes[i]);
+        (void)noteEnvelope;
+        peak = std::max(peak, trajectory.amplitude[i]);
+    }
+    trajectory.decayT20Seconds = fallbackSeconds;
+    trajectory.decayFitPoints = 0;
+    trajectory.decayT20Fitted = false;
+    (void)absolute;
+}
+
+bool analyzePartialTrajectories(
+    AudioFileReader& reader, StableNoteAnalysis& result,
+    double fundamentalHz, const std::atomic<bool>* cancel,
+    const NoteAnalysisProgressCallback& progress,
+    NoteAnalysisError& error) {
+    std::array<std::array<double, kNativePartialTrackPointCount>,
+               kNativePartialCount> amplitudes {};
+    std::array<std::array<double, kNativePartialTrackPointCount>,
+               kNativePartialCount> ratios {};
+    std::array<std::array<double, kNativePartialTrackPointCount>,
+               kNativePartialCount> stereo {};
+    std::array<double, kNativeEnvelopePointCount> envelope = result.envelope;
+    const bool hasStereo = result.channels == 2;
+
+    relayProgress(progress, "Tracking partial time trajectories",
+                  result.midi, result.velocity, 0,
+                  kNativePartialTrackPointCount);
+
+    for (std::size_t timeIndex = 0;
+         timeIndex < kNativePartialTrackPointCount; ++timeIndex) {
+        if (checkCancelled(cancel)) {
+            setError(error, "cancelled",
+                "Partial time-trajectory analysis was cancelled.");
+            return false;
+        }
+
+        const double relativeTime = kPartialTimes[timeIndex];
+        const double partialCentre = std::max(
+            relativeTime, 0.5 * result.partialWindowSeconds);
+        const double frequencyCentre = std::max(
+            relativeTime, 0.5 * result.frequencyWindowSeconds);
+
+        SpectralProfile partialSpectrum;
+        SignalAnalysisError spectralError;
+        const bool hasPartialSpectrum = computeSpectrum(
+            reader, result.analysisChannel,
+            result.onsetSeconds + partialCentre,
+            result.partialWindowSeconds,
+            partialSpectrum, spectralError, cancel);
+        if (!hasPartialSpectrum) {
+            if (spectralError.code == "cancelled") {
+                setError(error, spectralError.code.c_str(), spectralError.message);
+                return false;
+            }
+            if (spectralError.code != "spectral-window-too-short") {
+                setError(error, spectralError.code.c_str(),
+                    "Could not compute partial trajectory spectrum: " +
+                    spectralError.message);
+                return false;
+            }
+            for (std::size_t h = 0; h < kNativePartialCount; ++h) {
+                const auto& partial = result.partials[h];
+                amplitudes[h][timeIndex] = 0.0;
+                ratios[h][timeIndex] = partial.detected
+                    ? partial.stableRatio : 1.0;
+                stereo[h][timeIndex] = partial.detected
+                    ? partial.stereo : 0.0;
+            }
+            relayProgress(progress, "Tracking partial time trajectories",
+                          result.midi, result.velocity,
+                          timeIndex + 1, kNativePartialTrackPointCount,
+                          "Insufficient audio near end of recording");
+            continue;
+        }
+
+        SpectralProfile frequencySpectrum;
+        const bool hasFrequencySpectrum = computeSpectrum(
+            reader, result.analysisChannel,
+            result.onsetSeconds + frequencyCentre,
+            result.frequencyWindowSeconds,
+            frequencySpectrum, spectralError, cancel);
+        if (!hasFrequencySpectrum &&
+            spectralError.code == "cancelled") {
+            setError(error, spectralError.code.c_str(), spectralError.message);
+            return false;
+        }
+
+        SpectralProfile leftSpectrum;
+        SpectralProfile rightSpectrum;
+        bool hasLeftRight = false;
+        if (hasStereo) {
+            const bool leftOk = computeSpectrum(
+                reader, AnalysisChannel::Left,
+                result.onsetSeconds + partialCentre,
+                result.partialWindowSeconds,
+                leftSpectrum, spectralError, cancel);
+            if (!leftOk && spectralError.code == "cancelled") {
+                setError(error, spectralError.code.c_str(), spectralError.message);
+                return false;
+            }
+            const bool rightOk = computeSpectrum(
+                reader, AnalysisChannel::Right,
+                result.onsetSeconds + partialCentre,
+                result.partialWindowSeconds,
+                rightSpectrum, spectralError, cancel);
+            if (!rightOk && spectralError.code == "cancelled") {
+                setError(error, spectralError.code.c_str(), spectralError.message);
+                return false;
+            }
+            hasLeftRight = leftOk && rightOk;
+        }
+
+        std::vector<double> residual = partialSpectrum.amplitude;
+        std::vector<double> residualLeft;
+        std::vector<double> residualRight;
+        if (hasLeftRight) {
+            residualLeft = leftSpectrum.amplitude;
+            residualRight = rightSpectrum.amplitude;
+        }
+        const double envelopeAtTime = interpolateEnvelope(envelope, relativeTime);
+        std::array<double, kNativePartialCount> currentPeakHz {};
+        std::array<bool, kNativePartialCount> currentPeakFound {};
+
+        for (std::size_t h = 0; h < kNativePartialCount; ++h) {
+            const StablePartial& stable = result.partials[h];
+            if (!stable.detected) {
+                amplitudes[h][timeIndex] = 0.0;
+                ratios[h][timeIndex] = 1.0;
+                stereo[h][timeIndex] = 0.0;
+                continue;
+            }
+
+            const int harmonic = static_cast<int>(h + 1);
+            const double expectedHz = harmonic * fundamentalHz *
+                stable.stableRatio;
+            SpectralPeak picked;
+            if (!peakInBand(partialSpectrum, expectedHz,
+                            std::max(4.0, expectedHz * 0.025), picked) ||
+                picked.amplitude < result.sampleRms * 0.00004) {
+                amplitudes[h][timeIndex] = 0.0;
+                ratios[h][timeIndex] = stable.stableRatio;
+                stereo[h][timeIndex] = stable.stereo;
+                continue;
+            }
+
+            currentPeakHz[h] = picked.frequencyHz;
+            currentPeakFound[h] = true;
+            amplitudes[h][timeIndex] = picked.amplitude /
+                std::max(result.sampleRms * envelopeAtTime, 1e-12);
+
+            double measuredFrequency = picked.frequencyHz;
+            if (hasFrequencySpectrum) {
+                SpectralPeak highResolutionPeak;
+                if (peakInBand(frequencySpectrum, expectedHz,
+                               std::max(4.0, expectedHz * 0.025),
+                               highResolutionPeak))
+                    measuredFrequency = highResolutionPeak.frequencyHz;
+            }
+            ratios[h][timeIndex] = measuredFrequency /
+                (static_cast<double>(harmonic) * fundamentalHz) *
+                stable.frequencyCorrection;
+
+            if (hasLeftRight) {
+                analyzeStereoBalance(leftSpectrum, rightSpectrum,
+                                     picked.frequencyHz, stereo[h][timeIndex]);
+                SpectralPeak leftPeak;
+                SpectralPeak rightPeak;
+                const double tolerance = std::max(4.0, picked.frequencyHz * 0.025);
+                if (peakInBand(leftSpectrum, picked.frequencyHz,
+                               tolerance, leftPeak)) {
+                    const double radius = std::max(5.0, leftPeak.frequencyHz * 0.007);
+                    for (std::size_t bin = 0; bin < residualLeft.size(); ++bin) {
+                        const double frequency =
+                            static_cast<double>(bin) *
+                            leftSpectrum.frequencyResolution;
+                        if (std::abs(frequency - leftPeak.frequencyHz) <= radius)
+                            residualLeft[bin] = 0.0;
+                    }
+                }
+                if (peakInBand(rightSpectrum, picked.frequencyHz,
+                               tolerance, rightPeak)) {
+                    const double radius = std::max(5.0, rightPeak.frequencyHz * 0.007);
+                    for (std::size_t bin = 0; bin < residualRight.size(); ++bin) {
+                        const double frequency =
+                            static_cast<double>(bin) *
+                            rightSpectrum.frequencyResolution;
+                        if (std::abs(frequency - rightPeak.frequencyHz) <= radius)
+                            residualRight[bin] = 0.0;
+                    }
+                }
+            } else {
+                stereo[h][timeIndex] = stable.stereo;
+            }
+
+            const double radius = std::max(5.0, picked.frequencyHz * 0.007);
+            for (std::size_t bin = 0; bin < residual.size(); ++bin) {
+                const double frequency = static_cast<double>(bin) *
+                    partialSpectrum.frequencyResolution;
+                if (std::abs(frequency - picked.frequencyHz) <= radius)
+                    residual[bin] = 0.0;
+            }
+
+            if (timeIndex == 0) {
+                double measuredPhase = 0.0;
+                SignalAnalysisError phaseError;
+                if (phaseAtFrequency(
+                        reader, result.analysisChannel,
+                        partialSpectrum.startSeconds,
+                        partialSpectrum.stopSeconds,
+                        picked.frequencyHz, result.onsetSeconds,
+                        measuredPhase, phaseError, cancel)) {
+                    result.partials[h].phaseRadians = measuredPhase;
+                } else if (phaseError.code == "cancelled") {
+                    setError(error, phaseError.code.c_str(), phaseError.message);
+                    return false;
+                }
+            }
+        }
+
+        const double nyquist = static_cast<double>(result.sampleRate) * 0.5;
+        for (std::size_t band = 0; band < kNativeNoiseBandCount; ++band) {
+            const double low = kNoiseEdges[band];
+            const double high = std::min(kNoiseEdges[band + 1], nyquist);
+            if (high <= low)
+                continue;
+            double residualPower = 0.0;
+            std::size_t bins = 0;
+            double leftPower = 0.0;
+            double rightPower = 0.0;
+            std::size_t leftBins = 0;
+            std::size_t rightBins = 0;
+            for (std::size_t bin = 0; bin < residual.size(); ++bin) {
+                const double frequency = static_cast<double>(bin) *
+                    partialSpectrum.frequencyResolution;
+                if (frequency >= low && frequency < high) {
+                    residualPower += residual[bin] * residual[bin];
+                    ++bins;
+                }
+            }
+            const double bandRms = bins
+                ? std::sqrt(residualPower * 2.0 / static_cast<double>(bins))
+                : 0.0;
+            result.noise[band][timeIndex] = clamp(
+                bandRms / std::max(
+                    result.sampleRms * envelopeAtTime, 1e-12),
+                0.0, 8.0);
+
+            if (hasLeftRight) {
+                for (std::size_t bin = 0; bin < residualLeft.size(); ++bin) {
+                    const double frequency = static_cast<double>(bin) *
+                        leftSpectrum.frequencyResolution;
+                    if (frequency >= low && frequency < high) {
+                        leftPower += residualLeft[bin] * residualLeft[bin];
+                        ++leftBins;
+                        rightPower += residualRight[bin] * residualRight[bin];
+                        ++rightBins;
+                    }
+                }
+                const double leftRms = leftBins
+                    ? std::sqrt(leftPower * 2.0 / static_cast<double>(leftBins))
+                    : 0.0;
+                const double rightRms = rightBins
+                    ? std::sqrt(rightPower * 2.0 / static_cast<double>(rightBins))
+                    : 0.0;
+                result.noiseStereo[band][timeIndex] = clamp(
+                    (rightRms - leftRms) /
+                    std::max(rightRms + leftRms, 1e-15), -0.85, 0.85);
+            }
+        }
+
+        relayProgress(progress, "Tracking partial time trajectories",
+                      result.midi, result.velocity,
+                      timeIndex + 1, kNativePartialTrackPointCount);
+    }
+
+    for (std::size_t h = 0; h < kNativePartialCount; ++h) {
+        StablePartial& partial = result.partials[h];
+        if (!partial.detected)
+            continue;
+        auto& trajectory = partial.trajectory;
+        trajectory.amplitude = amplitudes[h];
+        trajectory.frequencyRatio = ratios[h];
+        trajectory.stereo = stereo[h];
+
+        std::vector<std::size_t> valid;
+        valid.reserve(kNativePartialTrackPointCount);
+        for (std::size_t i = 0; i < kNativePartialTrackPointCount; ++i) {
+            if (amplitudes[h][i] > 1e-6)
+                valid.push_back(i);
+        }
+        if (!valid.empty()) {
+            for (std::size_t i = 0; i < kNativePartialTrackPointCount; ++i) {
+                if (amplitudes[h][i] > 1e-6)
+                    continue;
+                const auto upper = std::lower_bound(valid.begin(), valid.end(), i);
+                if (upper == valid.begin()) {
+                    trajectory.frequencyRatio[i] = ratios[h][*upper];
+                } else if (upper == valid.end()) {
+                    trajectory.frequencyRatio[i] = ratios[h][valid.back()];
+                } else {
+                    const std::size_t right = *upper;
+                    const std::size_t left = *(upper - 1);
+                    const double fraction = static_cast<double>(i - left) /
+                        static_cast<double>(right - left);
+                    trajectory.frequencyRatio[i] =
+                        ratios[h][left] * (1.0 - fraction) +
+                        ratios[h][right] * fraction;
+                }
+            }
+        }
+        const double low = partial.stableRatio * 0.985;
+        const double high = partial.stableRatio * 1.015;
+        for (std::size_t i = 0; i < kNativePartialTrackPointCount; ++i) {
+            trajectory.amplitude[i] = clamp(trajectory.amplitude[i], 0.0, 8.0);
+            trajectory.frequencyRatio[i] = clamp(
+                trajectory.frequencyRatio[i], low, high);
+            trajectory.stereo[i] = clamp(trajectory.stereo[i], -0.85, 0.85);
+        }
+
+        double peakAbsolute = 0.0;
+        std::array<double, kNativePartialTrackPointCount> absolute {};
+        for (std::size_t i = 0; i < kNativePartialTrackPointCount; ++i) {
+            absolute[i] = trajectory.amplitude[i] *
+                interpolateEnvelope(envelope, kPartialTimes[i]);
+            peakAbsolute = std::max(peakAbsolute, absolute[i]);
+        }
+        double sumX = 0.0;
+        double sumY = 0.0;
+        double sumXX = 0.0;
+        double sumXY = 0.0;
+        std::size_t fitPoints = 0;
+        const double floor = std::max(peakAbsolute * 0.015, 1e-7);
+        for (std::size_t i = 0; i < kNativePartialTrackPointCount; ++i) {
+            if (kPartialTimes[i] < 0.20 || kPartialTimes[i] > 10.5 ||
+                absolute[i] < floor)
+                continue;
+            const double level = 20.0 * std::log10(
+                std::max(absolute[i], 1e-12));
+            const double time = kPartialTimes[i];
+            sumX += time;
+            sumY += level;
+            sumXX += time * time;
+            sumXY += time * level;
+            ++fitPoints;
+        }
+        trajectory.decayFitPoints = fitPoints;
+        trajectory.decayT20Seconds = result.decayT20Seconds;
+        trajectory.decayT20Fitted = false;
+        if (fitPoints >= 4) {
+            const double n = static_cast<double>(fitPoints);
+            const double denominator = n * sumXX - sumX * sumX;
+            if (std::abs(denominator) > 1e-18) {
+                const double slope = (n * sumXY - sumX * sumY) / denominator;
+                if (std::isfinite(slope) && slope < -0.05) {
+                    trajectory.decayT20Seconds = clamp(
+                        -20.0 / slope, 0.15, 18.0);
+                    trajectory.decayT20Fitted = true;
+                }
+            }
+        }
+    }
+
+    result.timeTrajectoryComplete = true;
+    result.noiseAnalysisComplete = true;
+    result.bodyAnalysisComplete = false;
+    relayProgress(progress, "Partial and noise trajectories complete",
+                  result.midi, result.velocity,
+                  kNativePartialTrackPointCount,
+                  kNativePartialTrackPointCount);
+    return true;
+}
+
 } // namespace
 
 double expectedPianoFrequency(int midi) noexcept {
