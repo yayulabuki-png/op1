@@ -35,6 +35,32 @@ if(WIN32)
     )
     FetchContent_MakeAvailable(libsndfile)
 
+    # Build the native FLAC decoder only. Ogg FLAC and the optional command
+    # line tools/C++ wrappers/docs are not needed by the measurement reader.
+    function(fmvst_configure_native_flac)
+      set(CMAKE_POLICY_VERSION_MINIMUM 3.5)
+      set(BUILD_CXXLIBS OFF)
+      set(BUILD_PROGRAMS OFF)
+      set(BUILD_EXAMPLES OFF)
+      set(BUILD_TESTING OFF)
+      set(BUILD_DOCS OFF)
+      set(BUILD_UTILS OFF)
+      set(WITH_OGG OFF)
+      set(BUILD_SHARED_LIBS OFF)
+      set(WITH_FORTIFY_SOURCE OFF)
+      set(WITH_STACK_PROTECTOR OFF)
+      set(INSTALL_MANPAGES OFF)
+      set(INSTALL_PKGCONFIG_MODULES OFF)
+      set(INSTALL_CMAKE_CONFIG_MODULE OFF)
+      FetchContent_Declare(flac
+        GIT_REPOSITORY https://github.com/xiph/flac.git
+        GIT_TAG 1.4.3
+        GIT_SHALLOW TRUE
+      )
+      FetchContent_MakeAvailable(flac)
+    endfunction()
+    fmvst_configure_native_flac()
+
     add_library(fmvst_measurement_audio STATIC
       "${CMAKE_CURRENT_SOURCE_DIR}/src/measurement/AudioFile.cpp"
       "${CMAKE_CURRENT_SOURCE_DIR}/src/measurement/Profiles.cpp"
@@ -49,7 +75,10 @@ if(WIN32)
     target_include_directories(fmvst_measurement_audio PUBLIC
       "${CMAKE_CURRENT_SOURCE_DIR}"
     )
-    target_link_libraries(fmvst_measurement_audio PUBLIC SndFile::sndfile)
+    target_link_libraries(fmvst_measurement_audio PUBLIC
+      SndFile::sndfile
+      FLAC::FLAC
+    )
   endfunction()
 
   fmvst_configure_native_measurement_audio()
