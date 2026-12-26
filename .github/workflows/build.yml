@@ -277,7 +277,7 @@ jobs:
               }
             }
           }
-          cmake -B build -DCMAKE_BUILD_TYPE=Release -DFMVST_BUILD_VST3=ON
+          cmake -B build -DCMAKE_BUILD_TYPE=Release -DFMVST_BUILD_VST3=ON -DBUILD_TESTING=ON
           if ($LASTEXITCODE -ne 0) {
             throw 'CMake configuration failed with Python removed from PATH.'
           }
