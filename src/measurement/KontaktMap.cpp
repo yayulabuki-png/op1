@@ -28,6 +28,7 @@
 namespace fmvst::measurement {
 namespace {
 
+constexpr double kKontaktPi = 3.141592653589793238462643383279502884;
 constexpr std::size_t kZoneFields = 22;
 constexpr std::size_t kMaximumLoopsPerZone = 8;
 constexpr std::uint32_t kMinimumMidi = 21;
@@ -261,11 +262,11 @@ bool parseLoop(const std::vector<std::string>& row, std::size_t rowNumber,
 
 bool supportedKontaktSampleExtension(const std::filesystem::path& path) {
     const std::string extension = lowerAscii(path.extension().string());
-    // NCW samples are deliberately excluded from Kontakt mapping. The map
-    // path is a metadata export, not permission to open encrypted containers.
+    // This list is aligned with AudioFileReader's native lossless allowlist,
+    // including the separately validated standalone NCW subset.
     static const char* allowed[] = {
         ".wav", ".wave", ".rf64", ".w64", ".aif", ".aiff",
-        ".aifc", ".caf", ".au"
+        ".aifc", ".caf", ".au", ".ncw"
     };
     return std::any_of(std::begin(allowed), std::end(allowed),
         [&extension](const char* item) { return extension == item; });
@@ -357,11 +358,6 @@ bool resolveSample(const std::filesystem::path& root,
         error = "Kontakt zone " + std::to_string(zone.zoneId) +
             ": multiple accessible WAV/AIFF exports match " + raw +
             ". Use unique sample basenames.";
-    } else if (lowerAscii(candidate.extension().string()) == ".ncw" ||
-               zone.sampleExtension == ".ncw") {
-        error = "Kontakt zone " + std::to_string(zone.zoneId) +
-            " references NCW audio. Kontakt mapping requires an authorized WAV/AIFF export; " +
-            "the native importer does not open protected Kontakt containers.";
     } else {
         error = "Kontakt zone " + std::to_string(zone.zoneId) +
             ": accessible lossless audio was not found for " + raw;
@@ -552,7 +548,7 @@ KontaktMapResult prepareKontaktProfiles(
     std::map<std::uint32_t, std::vector<std::uint32_t>> groupsByClass;
     for (const auto& item : zones) {
         const auto group = groupClasses.find(item.second.groupIndex);
-        if (group != groupClasses.end())
+        if (group != groupClasses.end() && group->second != 0)
             groupsByClass[group->second].push_back(item.second.groupIndex);
     }
     for (auto& item : groupsByClass) {
@@ -633,23 +629,35 @@ KontaktMapResult prepareKontaktProfiles(
         if (!readSourceAudio(zone, options.maximumSourceBytes,
                              sourceAudio, sourceInfo, sourceError, cancel))
             return fail(sourceError);
-        if (zone.sampleStart >= sourceInfo.frames ||
-            (zone.sampleEnd != 0 && zone.sampleEnd > sourceInfo.frames))
+        const std::uint64_t zoneStart = zone.sampleStart;
+        const std::uint64_t zoneEnd = zone.sampleEnd == 0
+            ? sourceInfo.frames : zone.sampleEnd;
+        if (zoneStart >= zoneEnd || zoneEnd > sourceInfo.frames)
             return fail("Kontakt zone " + std::to_string(zone.zoneId) +
                 " sample start/end is outside the source sample frame range.");
         for (const auto& loop : zone.loops) {
-            if (loop.start >= sourceInfo.frames ||
-                std::uint64_t(loop.start) + loop.length > sourceInfo.frames)
+            if (loop.start < zoneStart ||
+                loop.start >= zoneEnd ||
+                std::uint64_t(loop.start) + loop.length > zoneEnd)
                 return fail("Kontakt zone " + std::to_string(zone.zoneId) +
-                    " loop range is outside the source sample frame range.");
+                    " loop range is outside its sample start/end range.");
         }
+        const std::size_t firstSample =
+            static_cast<std::size_t>(zoneStart) * sourceInfo.channels;
+        const std::size_t endSample =
+            static_cast<std::size_t>(zoneEnd) * sourceInfo.channels;
+        std::vector<double> analysisSource(
+            sourceAudio.begin() + static_cast<std::ptrdiff_t>(firstSample),
+            sourceAudio.begin() + static_cast<std::ptrdiff_t>(endSample));
+        const std::uint64_t analysisSourceFrames = zoneEnd - zoneStart;
+        const double zonePan = std::clamp(
+            static_cast<double>(zone.panRaw) / 1000.0, -1.0, 1.0);
         for (std::uint32_t midi = firstKey; midi <= lastKey; ++midi) {
             if (cancel != nullptr && cancel->load(std::memory_order_relaxed))
                 return fail("Kontakt zone rendering was cancelled.");
             if (result.profiles.size() >= options.maximumProfiles)
                 return fail("Expanded Kontakt zone map exceeds the profile-count limit.");
 
-            std::vector<double> decoded = sourceAudio;
             const AudioFileInfo& info = sourceInfo;
             std::string transformError;
 
@@ -663,7 +671,7 @@ KontaktMapResult prepareKontaktProfiles(
             std::uint32_t up = 1, down = 1;
             limitMeasurementResampleRatio(ratio, 8192, up, down);
             std::vector<double> resampled;
-            const std::uint64_t sourceFrames = decoded.size() / info.channels;
+            const std::uint64_t sourceFrames = analysisSourceFrames;
             const std::uint64_t expectedFrames =
                 (sourceFrames * static_cast<std::uint64_t>(down) + up - 1) / up;
             const std::uint64_t maximumFrames =
@@ -672,12 +680,12 @@ KontaktMapResult prepareKontaktProfiles(
                 return fail("Kontakt zone " + std::to_string(zone.zoneId) +
                     " exceeds the transformed profile memory limit.");
             if (std::abs(semitones) > 1e-6) {
-                if (!resampleMeasurementAudio(decoded, info.channels, up, down,
+                if (!resampleMeasurementAudio(analysisSource, info.channels, up, down,
                         maximumFrames, resampled, transformError, cancel))
                     return fail("Kontakt zone " + std::to_string(zone.zoneId) +
                         ": " + transformError);
             } else {
-                resampled = std::move(decoded);
+                resampled = analysisSource;
             }
 
             // Kontakt playback applies pan and volume to the authorized source.
@@ -685,8 +693,7 @@ KontaktMapResult prepareKontaktProfiles(
             // mono pan and stereo balance rules as the legacy measurement engine.
             const double volumeGain = std::pow(
                 10.0, static_cast<double>(zone.volumeRaw) / 100.0 / 20.0);
-            const double pan = std::clamp(
-                static_cast<double>(zone.panRaw) / 1000.0, -1.0, 1.0);
+            const double pan = zonePan;
             if (!std::isfinite(volumeGain))
                 return fail("Kontakt zone " + std::to_string(zone.zoneId) +
                     " contains invalid gain.");
@@ -697,7 +704,7 @@ KontaktMapResult prepareKontaktProfiles(
             std::vector<double> stereo;
             stereo.resize(static_cast<std::size_t>(outputFrames) * 2);
             if (info.channels == 1) {
-                const double angle = (pan + 1.0) * kPi / 4.0;
+                const double angle = (pan + 1.0) * kKontaktPi / 4.0;
                 const double leftGain = volumeGain * std::cos(angle);
                 const double rightGain = volumeGain * std::sin(angle);
                 for (std::uint64_t frame = 0; frame < outputFrames; ++frame) {
@@ -707,9 +714,9 @@ KontaktMapResult prepareKontaktProfiles(
                 }
             } else {
                 const double leftGain = pan > 0.0
-                    ? volumeGain * std::cos(pan * kPi / 2.0) : volumeGain;
+                    ? volumeGain * std::cos(pan * kKontaktPi / 2.0) : volumeGain;
                 const double rightGain = pan < 0.0
-                    ? volumeGain * std::cos(std::abs(pan) * kPi / 2.0) : volumeGain;
+                    ? volumeGain * std::cos(std::abs(pan) * kKontaktPi / 2.0) : volumeGain;
                 for (std::uint64_t frame = 0; frame < outputFrames; ++frame) {
                     stereo[static_cast<std::size_t>(frame) * 2] =
                         resampled[static_cast<std::size_t>(frame) * 2] * leftGain;
@@ -811,11 +818,14 @@ bool writeKontaktPlaybackBank(
                     " has sample bounds outside the source PCM payload.";
                 return false;
             }
+            const std::uint64_t zoneEnd = zone.sampleEnd == 0
+                ? info.frames : zone.sampleEnd;
             for (const auto& loop : zone.loops) {
-                if (loop.start >= info.frames ||
-                    std::uint64_t(loop.start) + loop.length > info.frames) {
+                if (loop.start < zone.sampleStart ||
+                    loop.start >= zoneEnd ||
+                    std::uint64_t(loop.start) + loop.length > zoneEnd) {
                     error = "Kontakt zone " + std::to_string(zone.zoneId) +
-                        " has loop metadata outside the source PCM payload.";
+                        " has loop metadata outside its sample start/end range.";
                     return false;
                 }
             }
