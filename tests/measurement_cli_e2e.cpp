@@ -185,9 +185,9 @@ int wmain(int argc, wchar_t** argv) {
     if (!std::filesystem::exists(progress))
         return fail("native CLI did not publish the progress JSON");
     std::ifstream progressStream(progress, std::ios::binary);
-    const std::string snapshot(
-        std::istreambuf_iterator<char>(progressStream),
-        std::istreambuf_iterator<char>());
+    std::string snapshot;
+    snapshot.assign(std::istreambuf_iterator<char>{progressStream},
+                    std::istreambuf_iterator<char>{});
     for (const std::string& token : {
             "\"stage\": \"Measurement complete\"",
             "\"completed\": 1",
@@ -200,9 +200,9 @@ int wmain(int argc, wchar_t** argv) {
     }
 
     std::ifstream presetStream(output, std::ios::binary);
-    std::vector<char> bytes(
-        std::istreambuf_iterator<char>(presetStream),
-        std::istreambuf_iterator<char>());
+    std::vector<char> bytes;
+    bytes.assign(std::istreambuf_iterator<char>{presetStream},
+                 std::istreambuf_iterator<char>{});
     std::string loaderError;
     if (bytes.empty() ||
         !fmvst::detail::RuntimePresetStore::loadBytes(
@@ -232,9 +232,9 @@ int wmain(int argc, wchar_t** argv) {
         std::filesystem::file_size(sfzOutput) < 1024)
         return fail("native SFZ CLI did not create a measured preset");
     std::ifstream sfzProgressStream(sfzProgress, std::ios::binary);
-    const std::string sfzSnapshot(
-        std::istreambuf_iterator<char>(sfzProgressStream),
-        std::istreambuf_iterator<char>());
+    std::string sfzSnapshot;
+    sfzSnapshot.assign(std::istreambuf_iterator<char>{sfzProgressStream},
+                       std::istreambuf_iterator<char>{});
     for (const std::string& token : {
             "\"stage\": \"Measurement complete\"",
             "\"completed\": 1",
@@ -246,9 +246,9 @@ int wmain(int argc, wchar_t** argv) {
             return fail("native SFZ progress JSON is missing: " + token);
     }
     std::ifstream sfzPresetStream(sfzOutput, std::ios::binary);
-    std::vector<char> sfzBytes(
-        std::istreambuf_iterator<char>(sfzPresetStream),
-        std::istreambuf_iterator<char>());
+    std::vector<char> sfzBytes;
+    sfzBytes.assign(std::istreambuf_iterator<char>{sfzPresetStream},
+                    std::istreambuf_iterator<char>{});
     std::string sfzLoaderError;
     if (sfzBytes.empty() ||
         !fmvst::detail::RuntimePresetStore::loadBytes(
