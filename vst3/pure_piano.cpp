@@ -1450,6 +1450,7 @@ private:
         measurementLogPath_ = output.parent_path() / L"measurement-engine-vst3.log";
         std::filesystem::path progressPath = output;
         progressPath += L".progress.json";
+        DeleteFileW(progressPath.c_str());
         SECURITY_ATTRIBUTES security {};
         security.nLength = sizeof(security);
         security.bInheritHandle = TRUE;
