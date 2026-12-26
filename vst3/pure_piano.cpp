@@ -1329,15 +1329,49 @@ private:
         return success;
     }
 
+
+    static bool findSingleSfzMap(const std::filesystem::path& folder,
+                                 std::filesystem::path& mapping) {
+        std::error_code error;
+        std::filesystem::directory_iterator iterator(
+            folder, std::filesystem::directory_options::skip_permission_denied,
+            error);
+        if (error)
+            return false;
+
+        const std::filesystem::directory_iterator end;
+        size_t matches = 0;
+        while (iterator != end) {
+            std::error_code fileError;
+            if (iterator->is_regular_file(fileError) && !fileError) {
+                const auto extension = iterator->path().extension();
+                if (extension == L".sfz" || extension == L".SFZ") {
+                    mapping = iterator->path();
+                    if (++matches > 1) {
+                        mapping.clear();
+                        return false;
+                    }
+                }
+            }
+            iterator.increment(error);
+            if (error) {
+                mapping.clear();
+                return false;
+            }
+        }
+        return matches == 1;
+    }
+
     static bool chooseMapping(std::filesystem::path& mapping, HWND owner) {
         wchar_t fileName[32768] {};
         OPENFILENAMEW dialog {};
         dialog.lStructSize = sizeof(dialog);
         dialog.hwndOwner = owner;
-        dialog.lpstrFilter = L"CSV mapping, SFZ map, or Kontakt zone map (*.csv;*.sfz;*.nka)\0*.csv;*.sfz;*.nka\0All files (*.*)\0*.*\0\0";
+        dialog.lpstrFilter = L"SFZ sample map (*.sfz)\0*.sfz\0Kontakt zone map (*.nka)\0*.nka\0CSV note mapping (*.csv)\0*.csv\0All files (*.*)\0*.*\0\0";
         dialog.lpstrFile = fileName;
         dialog.nMaxFile = static_cast<DWORD>(std::size(fileName));
-        dialog.lpstrTitle = L"Optional: select a CSV mapping, SFZ map (.sfz), or Kontakt KSP zone map (.nka)";
+        dialog.lpstrTitle = L"Optional map: select an SFZ file directly; CSV is only for filenames without note/velocity labels. Cancel to auto-select a single SFZ map.";
+        dialog.nFilterIndex = 1;
         dialog.Flags = OFN_EXPLORER | OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST |
                        OFN_NOCHANGEDIR | OFN_HIDEREADONLY;
         if (!GetOpenFileNameW(&dialog))
@@ -1447,7 +1481,8 @@ private:
         if (!chooseFolder(inputFolder, hwnd_))
             return;
         std::filesystem::path mapping;
-        const bool hasMapping = chooseMapping(mapping, hwnd_);
+        const bool hasMapping = findSingleSfzMap(inputFolder, mapping) ||
+                                chooseMapping(mapping, hwnd_);
         std::filesystem::path output;
         if (!choosePresetOutput(output, hwnd_))
             return;
