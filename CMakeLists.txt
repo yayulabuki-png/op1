@@ -316,6 +316,20 @@ if(BUILD_TESTING)
       COMMAND piano_measurement_profiles_tests
     )
 
+    add_executable(piano_measurement_cli_e2e
+      tests/measurement_cli_e2e.cpp
+    )
+    target_include_directories(piano_measurement_cli_e2e PRIVATE
+      "${CMAKE_CURRENT_SOURCE_DIR}"
+      "${FMVST_GENERATED_DATA_DIR}"
+    )
+    add_dependencies(piano_measurement_cli_e2e pure_piano_measurement_cli)
+    add_test(NAME piano_measurement_cli_e2e
+      COMMAND piano_measurement_cli_e2e
+        "$<TARGET_FILE:pure_piano_measurement_cli>"
+    )
+    set_tests_properties(piano_measurement_cli_e2e PROPERTIES TIMEOUT 150)
+
   endif()
 
   add_executable(piano_parametric_acoustics_tests tests/parametric_acoustics_smoke.cpp)
