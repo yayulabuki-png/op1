@@ -1,5 +1,6 @@
 #include "src/measurement/AudioFile.h"
 #include "src/measurement/SignalAnalysis.h"
+#include "src/measurement/SpectralAnalysis.h"
 
 #include <algorithm>
 #include <atomic>
@@ -158,6 +159,42 @@ int main() {
     if (!check(std::isfinite(decay) && decay >= 0.15 && decay <= 18.0,
                "T20 estimator returned an invalid range"))
         return 1;
+
+    SpectralProfile spectrum;
+    if (!computeSpectrum(*reader, AnalysisChannel::Mono, 0.05, 0.08,
+                         spectrum, analysisError))
+        return fail("native FFT spectrum failed: " + analysisError.message);
+    SpectralPeak fundamental;
+    if (!check(spectrum.amplitude.size() >= 8193,
+               "FFT did not produce the expected one-sided spectrum") ||
+        !check(peakInBand(spectrum, 440.0, 10.0, fundamental),
+               "440 Hz fundamental was not found in its spectral band") ||
+        !check(std::abs(fundamental.frequencyHz - 440.0) < 3.0,
+               "parabolic FFT peak interpolation is inaccurate"))
+        return 1;
+
+    double refinedHz = 0.0;
+    if (!refineFrequencyPeak(*reader, AnalysisChannel::Mono, spectrum,
+                             fundamental.frequencyHz, refinedHz, 30.0, 5,
+                             &analysisError))
+        return fail("native frequency refinement failed: " + analysisError.message);
+    if (!check(std::abs(refinedHz - 440.0) < 0.5,
+               "direct-DFT frequency refinement did not converge near 440 Hz"))
+        return 1;
+
+    double phase = 0.0;
+    if (!phaseAtFrequency(*reader, AnalysisChannel::Mono, 0.01, 0.09,
+                          refinedHz, 0.05, phase, analysisError))
+        return fail("native phase analysis failed: " + analysisError.message);
+    if (!check(std::isfinite(phase) && phase >= -3.141593 && phase <= 3.141593,
+               "phase analysis returned a value outside [-pi, pi]"))
+        return 1;
+
+    const auto unison = twoPeakSpread(spectrum, 440.0, 10.0);
+    if (!check(!unison.found,
+               "pure sine fixture was incorrectly reported as a unison split"))
+        return 1;
+
     if (!check(!analysisEvents.empty() &&
                analysisEvents.back().stage == "Frame RMS complete",
                "native analysis did not publish its terminal progress stage"))
