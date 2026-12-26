@@ -2,11 +2,14 @@
 from __future__ import annotations
 
 import copy
+import hashlib
 import io
 import struct
 import tempfile
 import unittest
+import zipfile
 from pathlib import Path
+from unittest import mock
 
 import numpy as np
 import soundfile as sf
@@ -366,6 +369,73 @@ class PresetWriterTests(unittest.TestCase):
             self.assertEqual(expanded_report["min_velocity_profiles_per_key"], 10)
             self.assertEqual(expanded_report["velocity_values_covered"], list(velocities))
             self.assertFalse(expanded_report["contains_pcm_audio"])
+
+
+class ArchiveStreamingTests(unittest.TestCase):
+    def _write_archive(self, archive_path: Path, sample_bytes: bytes, checksum: bool = True):
+        sample_name = "INSPiano_Vel03_A4_01.wav"
+        with zipfile.ZipFile(archive_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+            zf.writestr(sample_name, sample_bytes)
+            if checksum:
+                manifest = f"{hashlib.sha256(sample_bytes).hexdigest()}  {sample_name}\n"
+                zf.writestr("SHA256SUMS", manifest)
+        return sample_name
+
+    def test_checksum_verification_streams_zip_members(self):
+        sample_bytes = bytes(range(256)) * 8193
+        with tempfile.TemporaryDirectory() as directory:
+            archive_path = Path(directory) / "samples.zip"
+            self._write_archive(archive_path, sample_bytes)
+            original_read = zipfile.ZipFile.read
+
+            def reject_audio_read(archive, name, *args, **kwargs):
+                filename = name.filename if isinstance(name, zipfile.ZipInfo) else str(name)
+                if filename.lower().endswith(".wav"):
+                    raise AssertionError("WAV payload must not be loaded with ZipFile.read")
+                return original_read(archive, name, *args, **kwargs)
+
+            with zipfile.ZipFile(archive_path) as zf:
+                with mock.patch.object(zipfile.ZipFile, "read", new=reject_audio_read):
+                    analysis.verify_checksums(zf)
+
+    def test_zip_member_is_spooled_to_a_temporary_path_for_analysis(self):
+        sample_bytes = bytes(range(251)) * 5000
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            archive_path = root / "samples.zip"
+            sample_name = self._write_archive(archive_path, sample_bytes)
+            analysis_root = root / "analysis-temp"
+            seen_paths = []
+
+            def fake_analyze(name, payload):
+                self.assertEqual(name, sample_name)
+                self.assertIsInstance(payload, Path)
+                self.assertTrue(payload.is_file())
+                self.assertEqual(payload.stat().st_size, len(sample_bytes))
+                self.assertEqual(payload.read_bytes(), sample_bytes)
+                seen_paths.append(payload)
+                return {"file": name, "source_bytes": payload.stat().st_size}
+
+            with zipfile.ZipFile(archive_path) as zf:
+                with mock.patch.object(analysis, "analyze_wav", side_effect=fake_analyze):
+                    result = analysis.analyze_zip_member(zf, sample_name, analysis_root)
+
+            self.assertEqual(result["source_bytes"], len(sample_bytes))
+            self.assertEqual(len(seen_paths), 1)
+            self.assertFalse(seen_paths[0].exists())
+            self.assertEqual(list(analysis_root.iterdir()), [])
+
+    def test_zip_archive_hash_uses_chunked_file_reads(self):
+        sample_bytes = bytes(range(251)) * 8192
+        with tempfile.TemporaryDirectory() as directory:
+            archive_path = Path(directory) / "samples.zip"
+            self._write_archive(archive_path, sample_bytes)
+            expected = hashlib.sha256(archive_path.read_bytes()).hexdigest()
+            with mock.patch.object(
+                Path, "read_bytes", side_effect=AssertionError("whole-file read is not allowed")
+            ):
+                actual = analysis.sha256_audio_source(archive_path, chunk_bytes=257)
+            self.assertEqual(actual, expected)
 
 
 if __name__ == "__main__":
