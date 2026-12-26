@@ -538,8 +538,11 @@ def write_kontakt_playback_bank(
             raise ValueError("Kontakt playback metadata contains a non-finite float.")
         write_bytes(stream, struct.pack("<f", value))
 
+    bank_created = False
     try:
-        with bank_path.open("wb") as stream:
+        bank_stream = bank_path.open("xb")
+        bank_created = True
+        with bank_stream as stream:
             write_bytes(stream, b"PPKTBK1\0")
             write_u32(stream, 1)
             write_u32(stream, len(unique_samples))
@@ -601,10 +604,11 @@ def write_kontakt_playback_bank(
                         remaining -= int(block.shape[0])
             stream.flush()
     except Exception:
-        try:
-            bank_path.unlink(missing_ok=True)
-        except OSError:
-            pass
+        if bank_created:
+            try:
+                bank_path.unlink(missing_ok=True)
+            except OSError:
+                pass
         raise
 
     return {
