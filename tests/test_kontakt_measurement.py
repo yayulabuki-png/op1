@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import tempfile
+import json
 import unittest
 from unittest import mock
 
@@ -13,6 +14,7 @@ from measurement_engine.kontakt import (
     KONTAKT_MAX_SOURCE_DECODED_BYTES,
     expand_kontakt_zones, parse_kontakt_nka, _apply_zone_playback,
     _DecodedSampleCache, _resolve_sample, write_kontakt_playback_bank,
+    measure_kontakt_zone_map,
 )
 from measurement_engine.library import aggregate_note_takes
 
@@ -98,6 +100,74 @@ class KontaktZoneMapTests(unittest.TestCase):
         self.assertEqual(report["contains_pcm_audio"], True)
         self.assertEqual(len(report["sha256"]), 64)
         self.assertGreater(len(data), 512 * 4)
+
+    def test_kontakt_workflow_streams_manifest_sidecar_hash_and_report(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            sample_folder = root / "Samples"
+            sample_folder.mkdir()
+            sample = sample_folder / "C4.wav"
+            sf.write(
+                sample, np.sin(np.arange(4096) * 2.0 * np.pi * 440.0 / 44100.0),
+                44100, subtype="PCM_24",
+            )
+            map_file = root / "kontakt.nka"
+            map_file.write_text(
+                "zone_rows\\nPURE_PIANO_KONTAKT_MAP|1\\n"
+                + zone_row(sample="Samples/C4.wav", low_key=60, high_key=60),
+                encoding="utf-8",
+            )
+            output = root / "Measured.fmpreset"
+
+            def fake_measure_library(input_dir, manifest_path, preset_path,
+                                     preset_name, body_modes_file, workers=0):
+                preset_path.write_bytes(b"fake-parameter-preset")
+                sidecar_path = preset_path.with_suffix(
+                    preset_path.suffix + ".acoustics.json"
+                )
+                with sidecar_path.open("w", encoding="utf-8") as stream:
+                    json.dump({"event_models": [], "microphones": []}, stream)
+                    stream.write("\\n")
+                return {
+                    "format_version": 4,
+                    "acoustic_sidecar_file": sidecar_path.name,
+                }
+
+            with (
+                mock.patch(
+                    "measurement_engine.kontakt.measure_library_manifest",
+                    side_effect=fake_measure_library,
+                ),
+                mock.patch.object(
+                    Path, "read_bytes",
+                    side_effect=AssertionError("whole-file Kontakt reads are forbidden"),
+                ),
+                mock.patch.object(
+                    Path, "write_text",
+                    side_effect=AssertionError("whole-string Kontakt writes are forbidden"),
+                ),
+            ):
+                report = measure_kontakt_zone_map(
+                    root, map_file, output, "Kontakt test", workers=1
+                )
+
+            sidecar_path = output.with_suffix(".fmpreset.acoustics.json")
+            report_path = output.with_suffix(".fmpreset.json")
+            with sidecar_path.open("r", encoding="utf-8") as stream:
+                sidecar = json.load(stream)
+            with report_path.open("r", encoding="utf-8") as stream:
+                report_file = json.load(stream)
+
+            self.assertTrue(output.with_suffix(".kontaktbank").is_file())
+            self.assertEqual(len(report["acoustic_sidecar_sha256"]), 64)
+            self.assertEqual(
+                report["acoustic_sidecar_sha256"],
+                report_file["acoustic_sidecar_sha256"],
+            )
+            self.assertEqual(
+                sidecar["kontakt_zone_measurement"]["expanded_zone_key_velocity_take_count"],
+                1,
+            )
 
     def test_zone_key_range_expands_and_uses_velocity_midpoint(self):
         zones = [{
