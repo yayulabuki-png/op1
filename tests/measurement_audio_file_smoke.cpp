@@ -1,6 +1,7 @@
 #include "src/measurement/AudioFile.h"
 #include "src/measurement/SignalAnalysis.h"
 #include "src/measurement/SpectralAnalysis.h"
+#include "src/measurement/NoteAnalysis.h"
 
 #include <algorithm>
 #include <atomic>
@@ -193,6 +194,33 @@ int main() {
     const auto unison = twoPeakSpread(spectrum, 440.0, 10.0);
     if (!check(!unison.found,
                "pure sine fixture was incorrectly reported as a unison split"))
+        return 1;
+
+    StableNoteAnalysis noteAnalysis;
+    NoteAnalysisError noteError;
+    std::vector<NoteAnalysisProgress> noteEvents;
+    if (!analyzeStablePianoNote(*reader, 69, 96, noteAnalysis, noteError,
+            nullptr, [&noteEvents](const NoteAnalysisProgress& event) {
+                noteEvents.push_back(event);
+            }))
+        return fail("native stable note analysis failed: " + noteError.message);
+    if (!check(noteAnalysis.stableAnalysisComplete &&
+               !noteAnalysis.timeTrajectoryComplete,
+               "stable analyzer did not expose its staged completion state") ||
+        !check(std::abs(noteAnalysis.pitchCents) < 0.5,
+               "native piano pitch estimate is outside the 440 Hz tolerance") ||
+        !check(noteAnalysis.detectedPartialCount > 0 &&
+               noteAnalysis.partials[0].detected,
+               "native piano analyzer did not detect the fundamental partial") ||
+        !check(noteAnalysis.searchablePartialCount >=
+               noteAnalysis.detectedPartialCount,
+               "partial search counters are inconsistent") ||
+        !check(noteAnalysis.partials[0].stableRatio > 0.99 &&
+               noteAnalysis.partials[0].stableRatio < 1.01,
+               "stable fundamental ratio is outside tolerance") ||
+        !check(!noteEvents.empty() &&
+               noteEvents.back().stage == "Stable spectral analysis complete",
+               "stable note analyzer did not publish completion progress"))
         return 1;
 
     if (!check(!analysisEvents.empty() &&
