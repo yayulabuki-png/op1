@@ -156,15 +156,41 @@ jobs:
           MEASURED_DATA_CACHE_HIT: ${{ steps.restore-meta-piano-data.outputs.cache-hit }}
           SOURCE_ARCHIVE_CACHE_HIT: ${{ steps.restore-meta-piano-source.outputs.cache-hit }}
         run: |
-          Write-Host "Measured parameter cache hit: $env:MEASURED_DATA_CACHE_HIT"
-          Write-Host "Source archive cache hit: $env:SOURCE_ARCHIVE_CACHE_HIT"
-          if ($env:MEASURED_DATA_CACHE_HIT -eq 'true') {
-            Write-Host 'No Meta Piano WAV download or re-measurement was required.'
-          } elseif ($env:SOURCE_ARCHIVE_CACHE_HIT -eq 'true') {
-            Write-Host 'Source WAV archive was restored; measurement was regenerated.'
+          $measuredCacheHit = $env:MEASURED_DATA_CACHE_HIT -eq 'true'
+          $sourceCacheHit = $env:SOURCE_ARCHIVE_CACHE_HIT -eq 'true'
+
+          if ($measuredCacheHit) {
+            $generatedStatus = 'HIT'
+            $generatedEffect = 'Skipped WAV download and measurement.'
+            $sourceStatus = 'Not needed'
+            $sourceEffect = 'Generated parameter bank was already restored.'
+          } elseif ($sourceCacheHit) {
+            $generatedStatus = 'MISS'
+            $generatedEffect = 'Regenerated parameter bank from cached WAV files.'
+            $sourceStatus = 'HIT'
+            $sourceEffect = 'Restored source ZIP; no upstream download.'
           } else {
-            Write-Host 'Cache seed path: source WAV archive download and measurement were run.'
+            $generatedStatus = 'MISS'
+            $generatedEffect = 'Ran the 352-file measurement pass.'
+            $sourceStatus = 'MISS'
+            $sourceEffect = 'Downloaded the pinned upstream source ZIP.'
           }
+
+          Write-Host "Measured parameter cache: $generatedStatus"
+          Write-Host "Source archive cache: $sourceStatus"
+          Write-Host $generatedEffect
+          Write-Host $sourceEffect
+
+          @(
+            '### Meta Piano cache selection'
+            ''
+            '| Cache | Result | Effect |'
+            '|---|---|---|'
+            "| Generated parameter bank | $generatedStatus | $generatedEffect |"
+            "| Source WAV archive | $sourceStatus | $sourceEffect |"
+            ''
+            'The generated-data cache is keyed by the measurement sources and installed dependency fingerprint.'
+          ) | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY
 
       - name: Configure
         run: cmake -B build -DCMAKE_BUILD_TYPE=Release -DFMVST_BUILD_VST3=ON
