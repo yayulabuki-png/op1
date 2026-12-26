@@ -2,6 +2,7 @@
 #include "src/measurement/SignalAnalysis.h"
 #include "src/measurement/SpectralAnalysis.h"
 #include "src/measurement/NoteAnalysis.h"
+#include "src/measurement/PresetWriter.h"
 
 #include <algorithm>
 #include <atomic>
@@ -31,6 +32,15 @@ void writeLe32(std::ostream& stream, std::uint32_t value) {
         static_cast<char>((value >> 24) & 0xffu)
     };
     stream.write(bytes, sizeof(bytes));
+}
+
+std::uint32_t readLe32(std::istream& stream) {
+    unsigned char bytes[4] {};
+    stream.read(reinterpret_cast<char*>(bytes), sizeof(bytes));
+    return static_cast<std::uint32_t>(bytes[0]) |
+        (static_cast<std::uint32_t>(bytes[1]) << 8) |
+        (static_cast<std::uint32_t>(bytes[2]) << 16) |
+        (static_cast<std::uint32_t>(bytes[3]) << 24);
 }
 
 bool writeWave(const std::filesystem::path& path, std::uint16_t formatTag,
@@ -291,6 +301,61 @@ int main() {
                fallbackBodyBank.frequenciesHz.back() == 2200.0,
                "empty body corpus did not return the validated fallback bank"))
         return 1;
+
+    const auto presetPath = root / L"native-measured.fmpreset";
+    std::vector<StableNoteAnalysis> presetMeasurements {noteAnalysis};
+    PresetWriteOptions presetOptions;
+    presetOptions.outputPath = presetPath;
+    presetOptions.presetName = "Native Test";
+    PresetWriteReport presetReport;
+    PresetWriteError presetError;
+    if (!writeMeasuredPreset(presetMeasurements, presetOptions,
+                             presetReport, presetError))
+        return fail("native FMVSTP3 preset writer failed: " + presetError.message);
+    if (!check(presetReport.formatVersion == 3 &&
+               presetReport.profileCount == 1 &&
+               presetReport.keyCount == 1 &&
+               presetReport.maximumProfilesPerKey == 1,
+               "native preset report has incorrect profile dimensions") ||
+        !check(presetReport.bytesWritten ==
+               std::filesystem::file_size(presetPath),
+               "native preset report file size is incorrect") ||
+        !check(presetMeasurements[0].bodyAnalysisComplete,
+               "preset writer did not apply the shared body mode bank"))
+        return 1;
+    {
+        std::ifstream preset(presetPath, std::ios::binary);
+        char magic[8] {};
+        preset.read(magic, sizeof(magic));
+        const char expectedMagic[8] = {
+            'F', 'M', 'V', 'S', 'T', 'P', '3', '\\0'
+        };
+        if (!check(preset.good() &&
+                   std::memcmp(magic, expectedMagic, sizeof(magic)) == 0,
+                   "native preset does not contain the FMVSTP3 magic"))
+            return 1;
+        const std::uint32_t version = readLe32(preset);
+        const std::uint32_t keys = readLe32(preset);
+        const std::uint32_t layers = readLe32(preset);
+        const std::uint32_t partials = readLe32(preset);
+        const std::uint32_t envelopes = readLe32(preset);
+        const std::uint32_t partialPoints = readLe32(preset);
+        const std::uint32_t noiseBands = readLe32(preset);
+        const std::uint32_t bodyModes = readLe32(preset);
+        const std::uint32_t profiles = readLe32(preset);
+        if (!check(version == 3 && keys == 88 && layers == 1 &&
+                   partials == 128 && envelopes == 27 &&
+                   partialPoints == 22 && noiseBands == 10 &&
+                   bodyModes == 24 && profiles == 1,
+                   "native preset header is incompatible with the runtime loader"))
+            return 1;
+        const std::uint32_t nameLength = readLe32(preset);
+        const std::uint32_t factoryBody = readLe32(preset);
+        if (!check(nameLength == std::string("Native Test").size() &&
+                   factoryBody == 0,
+                   "native preset metadata header is incorrect"))
+            return 1;
+    }
 
     if (!check(!analysisEvents.empty() &&
                analysisEvents.back().stage == "Frame RMS complete",
