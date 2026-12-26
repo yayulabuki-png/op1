@@ -243,8 +243,10 @@ jobs:
             }
             $blocked = [System.IO.Path]::GetFileName($full) -eq 'WindowsApps'
             foreach ($directory in $blockedDirectories) {
-              if ($full.Equals($directory, [System.StringComparison]::OrdinalIgnoreCase) -or
-                  $full.StartsWith($directory + '\', [System.StringComparison]::OrdinalIgnoreCase)) {
+              # Remove only the directory that contains python.exe/py.exe.
+              # Do not remove its parent tree: C:\Windows\System32 contains
+              # attrib.exe and other build tools needed by the VST3 SDK.
+              if ($full.Equals($directory, [System.StringComparison]::OrdinalIgnoreCase)) {
                 $blocked = $true
                 break
               }
@@ -252,6 +254,14 @@ jobs:
             if (!$blocked) {
               $remainingPath += $entry
             }
+          }
+          $system32 = Join-Path $env:SystemRoot 'System32'
+          if (!($remainingPath | Where-Object {
+              [System.IO.Path]::GetFullPath($_).TrimEnd('\').Equals(
+                [System.IO.Path]::GetFullPath($system32).TrimEnd('\'),
+                [System.StringComparison]::OrdinalIgnoreCase)
+            })) {
+            $remainingPath += $system32
           }
           $env:PATH = $remainingPath -join ';'
           "PATH=$env:PATH" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
