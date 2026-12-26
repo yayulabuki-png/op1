@@ -1,0 +1,115 @@
+# Native C++ Measurement Engine Migration
+
+This document defines the migration from the current Python measurement worker to a native C++ implementation shared by the Windows Standalone and VST3 hosts.
+
+Tracking issue: #69
+
+## Why this must be a full migration
+
+The current Python dependency is not limited to the failed `soundfile` import:
+
+| Area | Current dependency | Native target |
+|---|---|---|
+| Standalone measurement | `standalone/windows_app.cpp` launches `measurement_engine/cli.py` through `python.exe` or `py.exe` | Call the shared native measurement library from a worker thread |
+| VST3 measurement | `vst3/pure_piano.cpp` launches the same CLI | Call the same native measurement library without an external process |
+| Audio decoding | SoundFile/libsndfile Python binding; an explicitly limited NCW decoder | Native bounded-memory decoders with an explicit codec/subtype allowlist |
+| Analysis | NumPy/SciPy analysis in `tools/generate_meta_piano_data.py`, `measurement_engine/acoustic_features.py`, `measurement_engine/cli.py`, and `measurement_engine/kontakt.py` | C++ analysis kernels and a portable FFT implementation |
+| Preset/report output | Python `measurement_engine/preset.py` writes v3/v4 presets and JSON sidecars | Native writer preserving the existing file format |
+| Factory data configure step | `CMakeLists.txt` requires Python and invokes `tools/generate_meta_piano_data.py` when the generated header is missing | Reproducible, versioned generated data artifact or native generator; normal app builds do not require Python |
+| CI | `.github/workflows/build.yml` installs Python packages and runs Python tests/data generation | C++ unit/integration tests plus a separate optional legacy-reference job during migration |
+
+Removing only `python.exe` launch calls is insufficient. It would leave CMake, packaging, and first-time setup dependent on Python. The native target must remove every Python dependency from normal Windows app build, package, and runtime paths.
+
+## Proposed architecture
+
+### Shared native library
+
+Create a platform-neutral library under `src/measurement/` with no Win32, VST3 SDK, or host UI types in its public API.
+
+Core API responsibilities:
+
+- `MeasurementOptions`: input folder, optional mapping path, output preset path, preset name, worker limit, and analysis limits.
+- `MeasurementProgress`: stage, current file, current MIDI key and velocity, completed/total profiles, successes/failures, elapsed time, throughput, and estimated remaining time.
+- `MeasurementResult`: output preset/report paths, summary counts, source-quality warnings, and structured per-file errors.
+- `CancellationToken`: cooperative cancellation checked between decode chunks, analysis windows, profiles, and file writes.
+- `ProgressCallback`: invoked from the worker with immutable snapshots. Callbacks must never run from the real-time audio callback.
+
+Suggested stages: `scanning`, `mapping`, `decoding`, `onset`, `pitch`, `partials`, `envelope`, `stereo`, `noise`, `preset_write`, `complete`, `cancelled`, and `failed`.
+
+### Audio input
+
+Preserve the current supported lossless formats: WAV/WAVE, RF64, Wave64, AIFF/AIFF-C, FLAC, CAF, and AU, including accepted linear PCM and IEEE float subtypes. Preserve only the documented, validated standalone NCW subset. Explicitly reject MP3/AAC/OGG, companded U-law/A-law, ADPCM, malformed headers, unsupported sample widths, and unvalidated NCW variants with the file name and format reason.
+
+Audio must be decoded incrementally to bounded temporary storage or streamed analysis windows. Do not load an entire large multi-microphone library into process memory. Every temporary file must be removed after success, failure, or cancellation.
+
+### Mapping
+
+Port the existing filename inference (`INSPiano_Vel03_C3_01.wav`, `C3_vel80.wav`, `MIDI60_layer3.wav`), CSV mapping (`file,midi,velocity` or legacy `layer`), static SFZ parser (including contained `#include` files and supported inherited opcodes), and KSP-exported NKA mapping. Retain root-folder automatic single-SFZ selection and explicit choice when multiple root SFZ maps exist.
+
+Keep path-containment checks for SFZ includes/sample paths and Kontakt samples. Reject dynamic SFZ features and unsupported opcodes rather than silently treating them as static regions.
+
+### Analysis and format compatibility
+
+Port the present analysis pipeline, not a simplified substitute:
+
+- onset detection and frame-RMS envelope;
+- fundamental/pitch and partial detection, bounded sub-bin frequency refinement, phase, and unison/beat analysis;
+- attack, decay T20, per-partial decay and time-varying trajectories;
+- inharmonicity/stiff-string estimation and partial ratios;
+- channel selection, stereo correlation/width/pan, clipping, DC and source-quality diagnostics;
+- residual-noise bands and body-mode excitation;
+- manifest event and microphone-capture analysis;
+- optional Kontakt zone transformation and playback-bank output.
+
+The existing `.fmpreset` v3/v4 layouts and reader compatibility must remain intact. Compare the native implementation to a fixed authorized golden corpus measured by the current implementation. Numeric fields need documented tolerances; key, velocity, profile counts, metadata, and file-format invariants require exact checks. Do not switch the application default to native until parity tests pass.
+
+## Dedicated measurement window
+
+Provide one shared progress-state contract and host-specific native window adapters. Standalone and VST3 must show the same information and terminology.
+
+Required visible fields:
+
+- overall determinate progress and current stage;
+- current source file, MIDI note/name, and velocity;
+- completed profiles / total profiles;
+- successful / failed / skipped counts;
+- elapsed time, measured throughput, and estimated remaining time once enough samples exist;
+- a scrollable per-file diagnostic list, with warning/error severity and an actionable explanation;
+- Cancel action and a final completion summary with output paths.
+
+Progress must come from real decoder/analyzer events. Do not use a fake timer or a percentage guessed from byte size. The dialog must stay responsive while native workers run, and the audio callback must remain isolated from all measurement work. Cancellation must stop scheduling new tasks, allow in-flight tasks to clean up safely, and leave any previously active preset untouched.
+
+## Build, CI, and release gates
+
+1. The Standalone and VST3 targets build in a clean Windows environment with Python removed from PATH and no Python installed.
+2. Normal CMake configure/build and release packaging do not require `find_package(Python3)`, pip, or `.py` files.
+3. The packaged application contains no Python interpreter, Python site-packages, or Python measurement scripts.
+4. Existing C++ DSP, preset loading, VST3 validation, Standalone/VST3 package-install tests continue to pass.
+5. Native measurement tests cover every supported input format/subtype, mapping mode, invalid input class, limits, cancellation, failure cleanup, preset readback, and golden-corpus tolerances.
+6. The current Python implementation remains a test-only reference until all parity gates pass, then is moved out of the application/release dependency graph and retired.
+
+## Implementation sequence
+
+### A. Native API and progress contract
+
+Introduce platform-neutral types, cancellation semantics, structured errors, a stable stage enum, and shared progress window behavior. Establish golden-corpus metadata and test scaffolding.
+
+### B. Native decoding and profile discovery
+
+Implement bounded-memory audio decoding, filename/CSV mapping, SFZ/NKA parsing, NCW validation, and resource-limit tests.
+
+### C. Native analysis and preset writer
+
+Port the numerical pipeline and writers. Run differential tests against the Python reference on the golden corpus and full Meta Piano collection.
+
+### D. Host integration
+
+Replace both Python process-launch paths with native worker calls. Wire live progress/cancel/result messages to the standalone and VST3 progress window.
+
+### E. Python-free app build and release
+
+Remove Python from normal CMake configure/build/package requirements and Windows release CI. Verify a clean-room no-Python build and an installed app measurement run.
+
+## Current status
+
+This is the migration specification, not a claim that the C++ engine or progress window has already been implemented. The current release still requires the existing Python worker for user-library measurement. The backend switch must wait for the native implementation and parity gates above.
