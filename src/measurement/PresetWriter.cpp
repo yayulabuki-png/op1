@@ -1,4 +1,6 @@
 #include "src/measurement/PresetWriter.h"
+#include "src/measurement/Sha256.h"
+#include "src/measurement/Sha256.h"
 
 
 #include <algorithm>
@@ -6,9 +8,12 @@
 #include <cmath>
 #include <cstring>
 #include <fstream>
+#include <iomanip>
 #include <map>
 #include <limits>
 #include <numeric>
+#include <set>
+#include <sstream>
 #include <string>
 #include <system_error>
 #include <utility>
@@ -205,6 +210,435 @@ bool writeNote(std::ostream& stream, const StableNoteAnalysis& note) {
     return true;
 }
 
+
+std::string jsonEscaped(const std::string& value) {
+    std::ostringstream output;
+    for (unsigned char c : value) {
+        switch (c) {
+        case '"': output << "\\\""; break;
+        case '\\': output << "\\\\"; break;
+        case '\b': output << "\\b"; break;
+        case '\f': output << "\\f"; break;
+        case '\n': output << "\\n"; break;
+        case '\r': output << "\\r"; break;
+        case '\t': output << "\\t"; break;
+        default:
+            if (c < 0x20u)
+                output << "\\u00" << std::hex << std::setw(2)
+                       << std::setfill('0') << static_cast<unsigned>(c)
+                       << std::dec;
+            else
+                output << static_cast<char>(c);
+            break;
+        }
+    }
+    return output.str();
+}
+
+void jsonString(std::ostream& stream, const std::string& value) {
+    stream << '"' << jsonEscaped(value) << '"';
+}
+
+void jsonNumber(std::ostream& stream, double value) {
+    if (!std::isfinite(value))
+        stream << '0';
+    else
+        stream << std::setprecision(10) << value;
+}
+
+double median(std::vector<double> values) {
+    if (values.empty())
+        return 0.0;
+    std::sort(values.begin(), values.end());
+    const std::size_t middle = values.size() / 2;
+    return values.size() & 1u
+        ? values[middle]
+        : 0.5 * (values[middle - 1] + values[middle]);
+}
+
+const char* analysisChannelName(AnalysisChannel channel) noexcept {
+    switch (channel) {
+    case AnalysisChannel::Mono: return "mono";
+    case AnalysisChannel::Mid: return "mid";
+    case AnalysisChannel::Left: return "left";
+    case AnalysisChannel::Right: return "right";
+    case AnalysisChannel::Side: return "side";
+    default: return "unknown";
+    }
+}
+
+bool writeAuditSidecar(const std::vector<StableNoteAnalysis>& measurements,
+                       const PresetWriteOptions& options,
+                       PresetWriteReport& report,
+                       std::string& error) {
+    error.clear();
+    if (measurements.empty()) {
+        error = "Cannot write an audit report without measured profiles.";
+        return false;
+    }
+
+    std::map<std::string, std::string> sourceHashes;
+    std::set<std::string> sourceNames;
+    for (const auto& sourcePath : options.sourceFiles) {
+        std::string name = sourcePath.filename().u8string();
+        if (name.empty())
+            name = sourcePath.u8string();
+        std::string key = name;
+        std::size_t suffix = 2;
+        while (sourceHashes.find(key) != sourceHashes.end())
+            key = name + " (" + std::to_string(suffix++) + ")";
+        std::string digest;
+        std::string hashError;
+        if (!sha256File(sourcePath, digest, hashError)) {
+            error = hashError;
+            return false;
+        }
+        sourceHashes.emplace(key, std::move(digest));
+        sourceNames.insert(key);
+    }
+
+    std::map<int, std::uint32_t> profilesPerKey;
+    std::set<int> velocityValues;
+    std::set<int> midiValues;
+    std::map<std::string, std::uint32_t> analysisChannelCounts;
+    std::vector<double> detectionRatios;
+    std::vector<double> decayFitRatios;
+    std::vector<std::vector<double>> corrections;
+    std::vector<std::vector<double>> ratios;
+    std::vector<std::uint32_t> sampleRates;
+    std::vector<std::uint32_t> clippedMidi;
+    std::vector<std::uint32_t> stereoCancellationMidi;
+    std::vector<double> profilePeakDbfs;
+    std::vector<double> profileDecayFit;
+    std::vector<std::size_t> detectedCounts;
+    std::vector<std::size_t> searchableCounts;
+    std::vector<std::size_t> ratioOutOfRange;
+    for (const auto& item : measurements) {
+        ++profilesPerKey[item.midi];
+        midiValues.insert(item.midi);
+        velocityValues.insert(item.velocity);
+        sampleRates.push_back(item.sampleRate);
+        const std::string channel = analysisChannelName(item.analysisChannel);
+        ++analysisChannelCounts[channel];
+
+        detectionRatios.push_back(std::clamp(item.partialDetectionRatio, 0.0, 1.0));
+        std::vector<double> profileCorrections;
+        std::vector<double> profileRatios;
+        std::size_t decayFitted = 0;
+        std::size_t detected = 0;
+        std::size_t outside = 0;
+        for (const auto& partial : item.partials) {
+            if (!partial.detected)
+                continue;
+            ++detected;
+            profileRatios.push_back(partial.stableRatio);
+            if (std::isfinite(partial.frequencyCorrection) &&
+                partial.frequencyCorrection > 0.0) {
+                profileCorrections.push_back(
+                    1200.0 * std::log2(std::max(partial.frequencyCorrection, 1e-12)));
+            }
+            if (partial.trajectory.decayT20Fitted)
+                ++decayFitted;
+            if (partial.stableRatio < 0.90 || partial.stableRatio > 1.10)
+                ++outside;
+        }
+        const double fitRatio = detected == 0
+            ? 0.0 : static_cast<double>(decayFitted) / detected;
+        decayFitRatios.push_back(fitRatio);
+        corrections.push_back(std::move(profileCorrections));
+        ratios.push_back(std::move(profileRatios));
+        detectedCounts.push_back(item.detectedPartialCount);
+        searchableCounts.push_back(item.searchablePartialCount);
+        ratioOutOfRange.push_back(outside);
+        profileDecayFit.push_back(fitRatio);
+        const double peak = std::max(item.audioPeak, 1e-12);
+        const double peakDbfs = 20.0 * std::log10(peak);
+        profilePeakDbfs.push_back(peakDbfs);
+        if (item.clippingFraction > 1e-5)
+            clippedMidi.push_back(static_cast<std::uint32_t>(item.midi));
+        if (item.channels == 2 && item.stereoCorrelation < -0.85)
+            stereoCancellationMidi.push_back(static_cast<std::uint32_t>(item.midi));
+    }
+
+    const std::uint32_t minProfiles = std::min_element(
+        profilesPerKey.begin(), profilesPerKey.end(),
+        [](const auto& left, const auto& right) {
+            return left.second < right.second;
+        })->second;
+    const std::uint32_t maxProfiles = report.maximumProfilesPerKey;
+    const auto minRate = sampleRates.empty()
+        ? 0u : *std::min_element(sampleRates.begin(), sampleRates.end());
+    const auto maxRate = sampleRates.empty()
+        ? 0u : *std::max_element(sampleRates.begin(), sampleRates.end());
+    const int minMidi = *midiValues.begin();
+    const int maxMidi = *midiValues.rbegin();
+
+    std::vector<std::string> recommendations;
+    if (!clippedMidi.empty())
+        recommendations.emplace_back(
+            "One or more source recordings contain near-full-scale clipping; re-record or lower the input gain before measurement.");
+    if (!stereoCancellationMidi.empty())
+        recommendations.emplace_back(
+            "Some stereo sources have strong anti-correlation; inspect microphone polarity and phase alignment.");
+    if (std::any_of(measurements.begin(), measurements.end(),
+        [](const StableNoteAnalysis& item) { return item.durationSeconds < 1.0; }))
+        recommendations.emplace_back(
+            "Some notes are shorter than one second; longer natural tails improve decay and resonance estimation.");
+    if (report.keyCount < 44)
+        recommendations.emplace_back(
+            "Measure more keys across the keyboard, especially bass, middle, and treble registers.");
+    if (minProfiles < 10)
+        recommendations.emplace_back(
+            "This library contains fewer than 10 measured velocity profiles on at least one key; capture more velocity levels for finer dynamic timbre transitions.");
+    if (std::any_of(ratioOutOfRange.begin(), ratioOutOfRange.end(),
+        [](std::size_t value) { return value != 0; }))
+        recommendations.emplace_back(
+            "Some samples contain strongly inharmonic partials; check that their high-order resonances are intentional and that the note mapping is correct.");
+    if (!detectionRatios.empty() &&
+        *std::min_element(detectionRatios.begin(), detectionRatios.end()) < 0.35)
+        recommendations.emplace_back(
+            "Review low partial-detection profiles for noise, reverb, short duration, or incorrect key mapping.");
+    if (!decayFitRatios.empty() &&
+        *std::min_element(decayFitRatios.begin(), decayFitRatios.end()) < 0.25)
+        recommendations.emplace_back(
+            "Capture longer note tails so more partial decay curves can be measured.");
+
+    const std::filesystem::path sidecarPath(
+        options.outputPath.u8string() + ".json");
+    std::filesystem::path temporary = sidecarPath;
+    temporary += ".tmp";
+    std::ofstream stream(temporary, std::ios::binary | std::ios::trunc);
+    if (!stream) {
+        error = "Could not create temporary audit report: " + sidecarPath.u8string();
+        return false;
+    }
+
+    stream << "{\n"
+           << "  \"format\": \"PURE PIANO measured tone preset\",\n"
+           << "  \"format_version\": " << report.formatVersion << ",\n"
+           << "  \"acoustic_event_count\": 0,\n"
+           << "  \"microphone_profile_count\": 0,\n"
+           << "  \"preset_name\": ";
+    jsonString(stream, options.presetName);
+    stream << ",\n"
+           << "  \"factory_body_modes\": "
+           << (options.preserveFactoryBodyModes ? "true" : "false") << ",\n"
+           << "  \"source_audio_profiles\": " << report.profileCount << ",\n"
+           << "  \"key_coverage_count\": " << report.keyCount << ",\n"
+           << "  \"key_coverage_percent\": ";
+    jsonNumber(stream, 100.0 * report.keyCount / 88.0);
+    stream << ",\n"
+           << "  \"profile_coverage_percent\": ";
+    jsonNumber(stream, 100.0 * report.profileCount /
+        (88.0 * std::max<std::uint32_t>(maxProfiles, 1)));
+    stream << ",\n"
+           << "  \"max_velocity_profiles_per_key\": " << maxProfiles << ",\n"
+           << "  \"min_velocity_profiles_per_key\": " << minProfiles << ",\n"
+           << "  \"velocity_profiles_per_key\": {";
+    bool first = true;
+    for (const auto& item : profilesPerKey) {
+        stream << (first ? "\n" : ",\n") << "    \"" << item.first
+               << "\": " << item.second;
+        first = false;
+    }
+    if (!first)
+        stream << '\n';
+    stream << "  },\n"
+           << "  \"velocity_values_covered\": [";
+    first = true;
+    for (int velocity : velocityValues) {
+        stream << (first ? "" : ", ") << velocity;
+        first = false;
+    }
+    stream << "],\n"
+           << "  \"velocity_layers_covered\": " << velocityValues.size() << ",\n"
+           << "  \"covered_midi_range\": [" << minMidi << ", " << maxMidi << "],\n"
+           << "  \"measurement_quality\": {\n"
+           << "    \"median_partial_detection_ratio\": ";
+    jsonNumber(stream, median(detectionRatios));
+    stream << ",\n"
+           << "    \"median_decay_fit_ratio\": ";
+    jsonNumber(stream, median(decayFitRatios));
+    stream << ",\n"
+           << "    \"sample_rate_range_hz\": [" << minRate << ", " << maxRate << "],\n"
+           << "    \"analysis_channel_counts\": {";
+    first = true;
+    for (const auto& item : analysisChannelCounts) {
+        stream << (first ? "\n" : ",\n") << "      ";
+        jsonString(stream, item.first);
+        stream << ": " << item.second;
+        first = false;
+    }
+    if (!first)
+        stream << '\n';
+    stream << "    },\n"
+           << "    \"clipped_profile_count\": " << clippedMidi.size() << ",\n"
+           << "    \"stereo_cancellation_profile_count\": "
+           << stereoCancellationMidi.size() << ",\n"
+           << "    \"profiles\": [\n";
+    for (std::size_t index = 0; index < measurements.size(); ++index) {
+        const auto& item = measurements[index];
+        const double peakDbfs = profilePeakDbfs[index];
+        std::vector<double> profileCorrections = corrections[index];
+        const double medianCorrection = median(profileCorrections);
+        double maximumCorrection = 0.0;
+        for (double value : profileCorrections)
+            maximumCorrection = std::max(maximumCorrection, std::abs(value));
+        double minimumRatio = 1.0, maximumRatio = 1.0;
+        if (!ratios[index].empty()) {
+            minimumRatio = *std::min_element(ratios[index].begin(), ratios[index].end());
+            maximumRatio = *std::max_element(ratios[index].begin(), ratios[index].end());
+        }
+        stream << "      {\n"
+               << "        \"midi\": " << item.midi << ",\n"
+               << "        \"velocity\": " << item.velocity << ",\n"
+               << "        \"sample_rate_hz\": " << item.sampleRate << ",\n"
+               << "        \"sample_subtype\": \"lossless PCM or IEEE float\",\n"
+               << "        \"channels\": " << item.channels << ",\n"
+               << "        \"analysis_channel\": ";
+        jsonString(stream, analysisChannelName(item.analysisChannel));
+        stream << ",\n"
+               << "        \"peak_dbfs\": ";
+        jsonNumber(stream, peakDbfs);
+        stream << ",\n"
+               << "        \"clipping_fraction\": ";
+        jsonNumber(stream, item.clippingFraction);
+        stream << ",\n"
+               << "        \"stereo_correlation\": ";
+        jsonNumber(stream, item.stereoCorrelation);
+        stream << ",\n"
+               << "        \"frequency_bin_spacing_hz\": ";
+        jsonNumber(stream, item.stableWindowSeconds > 0.0
+            ? 1.0 / item.stableWindowSeconds : 0.0);
+        stream << ",\n"
+               << "        \"stable_fft_window_seconds\": ";
+        jsonNumber(stream, item.stableWindowSeconds);
+        stream << ",\n"
+               << "        \"median_frequency_refinement_cents\": ";
+        jsonNumber(stream, medianCorrection);
+        stream << ",\n"
+               << "        \"max_abs_frequency_refinement_cents\": ";
+        jsonNumber(stream, maximumCorrection);
+        stream << ",\n"
+               << "        \"partial_detection_ratio\": ";
+        jsonNumber(stream, item.partialDetectionRatio);
+        stream << ",\n"
+               << "        \"partial_detected_count\": " << detectedCounts[index] << ",\n"
+               << "        \"partial_searchable_count\": " << searchableCounts[index] << ",\n"
+               << "        \"decay_fit_ratio\": ";
+        jsonNumber(stream, profileDecayFit[index]);
+        stream << ",\n"
+               << "        \"pitch_cents\": ";
+        jsonNumber(stream, item.pitchCents);
+        stream << ",\n"
+               << "        \"inharmonicity\": ";
+        jsonNumber(stream, item.inharmonicity);
+        stream << ",\n"
+               << "        \"partial_frequency_ratio_min\": ";
+        jsonNumber(stream, minimumRatio);
+        stream << ",\n"
+               << "        \"partial_frequency_ratio_max\": ";
+        jsonNumber(stream, maximumRatio);
+        stream << ",\n"
+               << "        \"partial_frequency_ratios_outside_0_90_1_10\": "
+               << ratioOutOfRange[index] << ",\n"
+               << "        \"duration_seconds\": ";
+        jsonNumber(stream, item.durationSeconds);
+        stream << "\n      }";
+        if (index + 1 != measurements.size())
+            stream << ',';
+        stream << '\n';
+    }
+    stream << "    ],\n"
+           << "    \"recommendations\": [";
+    for (std::size_t i = 0; i < recommendations.size(); ++i) {
+        if (i != 0)
+            stream << ", ";
+        jsonString(stream, recommendations[i]);
+    }
+    stream << "]\n"
+           << "  },\n"
+           << "  \"source_files\": [";
+    for (std::size_t i = 0; i < sourceNames.size(); ++i) {
+        if (i != 0)
+            stream << ", ";
+        auto it = sourceNames.begin();
+        std::advance(it, static_cast<std::ptrdiff_t>(i));
+        jsonString(stream, *it);
+    }
+    stream << "],\n"
+           << "  \"source_sha256\": {";
+    first = true;
+    for (const auto& item : sourceHashes) {
+        stream << (first ? "\n" : ",\n") << "    ";
+        jsonString(stream, item.first);
+        stream << ": ";
+        jsonString(stream, item.second);
+        first = false;
+    }
+    if (!first)
+        stream << '\n';
+    stream << "  },\n"
+           << "  \"body_mode_hz\": [";
+    for (std::size_t i = 0; i < report.bodyModes.frequenciesHz.size(); ++i) {
+        if (i != 0) stream << ", ";
+        jsonNumber(stream, report.bodyModes.frequenciesHz[i]);
+    }
+    stream << "],\n"
+           << "  \"body_mode_tau_s\": [";
+    for (std::size_t i = 0; i < report.bodyModes.decaySeconds.size(); ++i) {
+        if (i != 0) stream << ", ";
+        jsonNumber(stream, report.bodyModes.decaySeconds[i]);
+    }
+    stream << "],\n"
+           << "  \"reference_rms\": ";
+    jsonNumber(stream, report.referenceRms);
+    stream << ",\n  \"preset_file\": ";
+    jsonString(stream, options.outputPath.filename().u8string());
+    stream << ",\n  \"preset_bytes\": " << report.bytesWritten
+           << ",\n  \"sha256\": ";
+    jsonString(stream, report.sha256);
+    stream << ",\n  \"contains_pcm_audio\": false,\n"
+           << "  \"input_folder_name\": ";
+    jsonString(stream, options.inputFolderName);
+    stream << ",\n  \"mapping_file\": ";
+    if (options.mappingFile.empty())
+        stream << "null";
+    else
+        jsonString(stream, options.mappingFile);
+    const double elapsed = std::max(options.elapsedSeconds, 1e-9);
+    stream << ",\n  \"measurement_runtime\": {\n"
+           << "    \"elapsed_seconds\": ";
+    jsonNumber(stream, options.elapsedSeconds);
+    stream << ",\n    \"profiles_per_second\": ";
+    jsonNumber(stream, measurements.size() / elapsed);
+    stream << ",\n    \"worker_processes\": 1,\n"
+           << "    \"parallel_strategy\": \"serial\",\n"
+           << "    \"in_flight_task_limit\": 1,\n"
+           << "    \"source_audio_retained_in_memory\": false\n"
+           << "  }\n}\n";
+    stream.flush();
+    bool ok = stream.good();
+    stream.close();
+    ok = ok && !stream.fail();
+    if (!ok) {
+        std::error_code ec;
+        std::filesystem::remove(temporary, ec);
+        error = "Could not serialize the JSON audit report.";
+        return false;
+    }
+    std::string replaceError;
+    if (!replaceFile(temporary, sidecarPath, replaceError)) {
+        std::error_code ec;
+        std::filesystem::remove(temporary, ec);
+        error = std::move(replaceError);
+        return false;
+    }
+    report.auditPath = sidecarPath;
+    return true;
+}
+
+
 } // namespace
 
 bool writeMeasuredPreset(std::vector<StableNoteAnalysis>& measurements,
@@ -387,6 +821,19 @@ bool writeMeasuredPreset(std::vector<StableNoteAnalysis>& measurements,
     if (filesystemError) {
         setError(error, "preset-stat-failed",
             "Preset was written but its final file size could not be determined.");
+        return false;
+    }
+    std::string hashError;
+    if (!sha256File(options.outputPath, report.sha256, hashError)) {
+        setError(error, "preset-hash-failed",
+            "Preset was written but its SHA-256 could not be calculated: " + hashError);
+        return false;
+    }
+    std::string auditError;
+    if (!writeAuditSidecar(measurements, options, report, auditError)) {
+        setError(error, "preset-audit-write-failed",
+            "Preset was written but its JSON audit report could not be saved: " +
+                auditError);
         return false;
     }
     return true;
