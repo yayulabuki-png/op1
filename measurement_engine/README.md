@@ -68,7 +68,7 @@ exported, provided you are authorized to render the instrument.
 
 ## Run
 
-## Host progress reporting
+### Host progress reporting
 
 The Windows Standalone and VST3 hosts open a dedicated native measurement progress window. The worker can publish atomic JSON snapshots with `--progress-file PATH`. Snapshots report the current stage and file, MIDI key/velocity, completed and total profiles, success/failure counts, elapsed time, estimated remaining time, and the latest diagnostic. The native window polls this small status file; it does not perform analysis or block the audio callback.
 
