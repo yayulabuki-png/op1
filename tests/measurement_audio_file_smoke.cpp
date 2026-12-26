@@ -149,7 +149,7 @@ int main() {
                "onset of a signal active at frame zero was not detected"))
         return 1;
     const auto sampledEnvelope = sampleEnvelopeCurve(
-        envelope, 0.0, {0.0, 0.05, 0.10});
+        envelope, 0.0, {0.0, 0.025, 0.075});
     if (!check(sampledEnvelope.size() == 3 &&
                sampledEnvelope[1] > 0.0 && sampledEnvelope[2] > 0.0,
                "envelope interpolation did not return measured levels"))
