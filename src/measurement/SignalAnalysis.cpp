@@ -65,6 +65,14 @@ bool rewindReader(AudioFileReader& reader, SignalAnalysisError& error) {
     return false;
 }
 
+bool rewindReader(AudioFileReader& reader, AudioFileError& error) {
+    AudioFileError seekError;
+    if (reader.seekFrame(0, seekError))
+        return true;
+    error = std::move(seekError);
+    return false;
+}
+
 } // namespace
 
 const char* analysisChannelName(AnalysisChannel channel) noexcept {
