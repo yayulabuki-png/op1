@@ -1,6 +1,5 @@
 #include "src/measurement/KontaktMap.h"
 #include "src/measurement/AudioFile.h"
-#include "src/measurement/AudioFile.h"
 #include "src/engine/KontaktPlayback.h"
 
 #include <algorithm>
