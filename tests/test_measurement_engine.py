@@ -6,7 +6,10 @@ import io
 import struct
 import tempfile
 import unittest
+import sys
+from contextlib import redirect_stdout
 from pathlib import Path
+from unittest.mock import patch
 
 import numpy as np
 import soundfile as sf
@@ -15,6 +18,7 @@ from tools import generate_meta_piano_data as analysis
 
 from measurement_engine.cli import (
     canonical_filename, discover_profiles, infer_mapping, normalize_layer, normalize_velocity, SUPPORTED,
+    main as measurement_main,
 )
 from measurement_engine.preset import MAGIC, write_preset
 
@@ -75,6 +79,49 @@ class MeasurementAnalysisTests(unittest.TestCase):
                 analysis.analyze_wav(
                     "INSPiano_Vel03_C4_01.wav", source, strict_format=False
                 )
+
+class OptionalKontaktDependencyTests(unittest.TestCase):
+    def test_standard_audio_folder_measurement_does_not_import_kontakt(self):
+        sample_rate = 48000
+        time = np.arange(sample_rate * 2, dtype=np.float64) / sample_rate
+        envelope = np.exp(-time * 1.1)
+        left = envelope * (
+            0.55 * np.sin(2.0 * np.pi * 261.625565 * time)
+            + 0.16 * np.sin(2.0 * np.pi * 523.25113 * time)
+        )
+        right = envelope * (
+            0.52 * np.sin(2.0 * np.pi * 261.625565 * time + 0.025)
+            + 0.15 * np.sin(2.0 * np.pi * 523.25113 * time + 0.1)
+        )
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            audio_dir = root / "audio"
+            audio_dir.mkdir()
+            sf.write(
+                audio_dir / "C4_vel80.wav", np.column_stack((left, right)),
+                sample_rate, format="WAV", subtype="PCM_24",
+            )
+            output = root / "Measured.fmpreset"
+
+            # Make any accidental import of the Kontakt-only implementation fail.
+            with patch.dict(sys.modules, {
+                "measurement_engine.kontakt": None,
+                "scipy": None,
+                "scipy.signal": None,
+            }):
+                with redirect_stdout(io.StringIO()):
+                    status = measurement_main([
+                        "--input-dir", str(audio_dir),
+                        "--output", str(output),
+                        "--name", "WAV-only fixture",
+                        "--workers", "1",
+                    ])
+
+            self.assertEqual(status, 0)
+            self.assertTrue(output.is_file())
+            self.assertTrue(output.with_suffix(".fmpreset.json").is_file())
+
 
 class MeasurementMappingTests(unittest.TestCase):
     def test_meta_style_filename_mapping(self):

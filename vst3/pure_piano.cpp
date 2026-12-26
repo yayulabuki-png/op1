@@ -1291,7 +1291,7 @@ private:
                         L"Restore factory piano");
         } else {
             AppendMenuW(menu, MF_STRING, kMeasureFolderCommand,
-                        L"Measure lossless audio or Kontakt-exported folder...");
+                        L"Measure lossless audio folder...");
         }
         HWND button = presets ? presetsButton_ : measurementButton_;
         RECT bounds {};

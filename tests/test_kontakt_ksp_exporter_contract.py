@@ -12,9 +12,9 @@ from measurement_engine.kontakt import MAP_MAGIC, ZONE_FIELDS
 
 
 ROOT = Path(__file__).resolve().parents[1]
-KSP_SOURCE = (
-    ROOT / "kontakt" / "PURE_PIANO_KONTAKT_ZONE_EXPORTER.ksp"
-).read_text(encoding="utf-8")
+KSP_PATH = ROOT / "kontakt" / "PURE_PIANO_KONTAKT_ZONE_EXPORTER.ksp"
+KSP_AVAILABLE = KSP_PATH.is_file()
+KSP_SOURCE = KSP_PATH.read_text(encoding="utf-8") if KSP_AVAILABLE else ""
 
 
 def concat_parts(record_type: str) -> list[str]:
@@ -43,6 +43,10 @@ def expected_concat_parts(record_type: str, fields: list[str]) -> list[str]:
     return result
 
 
+@unittest.skipUnless(
+    KSP_AVAILABLE,
+    "optional Kontakt zone-map integration is not included in this source tree",
+)
 class KontaktKspExporterContractTests(unittest.TestCase):
     def test_map_magic_and_zone_field_count_match_importer(self):
         self.assertEqual(MAP_MAGIC, ("PURE_PIANO_KONTAKT_MAP", "1"))

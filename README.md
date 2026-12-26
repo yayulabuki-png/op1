@@ -45,8 +45,8 @@ Use the included CSV mapping template when filenames do not identify a key and
 layer. Dry, unlooped recordings with the complete attack and natural decay are
 recommended.
 
-To enable measurement in the extracted standalone package, install its
-optional worker dependencies:
+To enable ordinary WAV/AIFF/FLAC measurement in the extracted standalone package,
+install the core worker dependencies (NumPy and SoundFile):
 
 ```powershell
 py -3 -m pip install -r .\\requirements-measurement.txt
@@ -65,7 +65,8 @@ parsed directly. For libraries that permit export, use Kontakt's **Collect
 Samples / Batch Compress** feature and choose **Uncompressed WAV / AIF** as
 the destination format. If extraction is restricted or unavailable, render
 isolated notes from Kontakt to WAV/AIFF in a DAW and provide their MIDI/layer
-mapping. Do not bypass library protection. See
+mapping. Do not bypass library protection. The separate Kontakt zone-map mode
+additionally uses the optional `requirements-kontakt.txt` dependency file. See
 [`measurement_engine/README.md`](measurement_engine/README.md) and
 [`docs/KONTAKT_SAMPLE_MEASUREMENT.md`](docs/KONTAKT_SAMPLE_MEASUREMENT.md).
 
@@ -226,8 +227,11 @@ The Windows CI performs this generation from the pinned source release before bu
 The VST 3 SDK is provided under the MIT license by Steinberg. The original PURE-PIANO source/data license still needs confirmation before redistribution. Keep the original attribution and license notices with the project.
 
 
-## Kontakt zone measurement
+## Optional Kontakt zone measurement
 
-PURE PIANO imports Kontakt zone metadata through the included KSP script at `kontakt/PURE_PIANO_KONTAKT_ZONE_EXPORTER.ksp`. The script exports sample paths, root keys, key/velocity ranges, fades, groups, tuning, volume/pan, sample markers and active loop descriptors to an NKA file. Select the authorized WAV/AIFF sample folder and this `.nka` map in the Measurement menu. The importer expands zones across MIDI 21–108, measures each zone sample using its root-key pitch ratio, and median-aggregates overlapping takes per key/velocity. Zone metadata and source hashes are retained in the JSON audit sidecar.
+The KSP zone-map route is a separate, optional import mode. Ordinary WAV/AIFF/FLAC
+folder or manifest measurement does not require Kontakt, KSP, or an NKA file.
+When importing an authorized Kontakt library with its zone structure, PURE PIANO
+can additionally import zone metadata through the KSP script at `kontakt/PURE_PIANO_KONTAKT_ZONE_EXPORTER.ksp`. The script exports sample paths, root keys, key/velocity ranges, fades, groups, tuning, volume/pan, sample markers and active loop descriptors to an NKA file. Select the authorized WAV/AIFF sample folder and this `.nka` map in the Measurement menu. The importer expands zones across MIDI 21–108, measures each zone sample using its root-key pitch ratio, and median-aggregates overlapping takes per key/velocity. Zone metadata and source hashes are retained in the JSON audit sidecar.
 
 The KSP script exports metadata only; it does not extract audio. The first direct-import inspection tool (`tools/inspect_kontakt_library.py`) reads NICNT ProductHints, parses the documented K2_Container XML variant of NKI, inventories local file extensions, and validates bounded NCW headers/block-offset tables without reading sample payloads. Other native NKI variants are reported as unparsed; NKX parsing and NCW decoding/measurement are not yet integrated. See [Direct Kontakt library inspection and import roadmap](docs/KONTAKT_DIRECT_IMPORT.md). For measurement today, use authorized Kontakt WAV/AIFF/FLAC exports or isolated DAW renders. The Kontakt measurement workflow emits a parameter-only `.fmpreset` plus a same-stem `.kontaktbank` containing the authorized source PCM and zone playback map. The optional runtime layer supports Cycle Round Robin groups, key/velocity fades, Sample Start via MIDI CC1, loop modes 1–4, repeat counts, loop tuning and microsecond loop crossfades. It uses PURE PIANO's own equal-power fades and currently imports only the first active loop per zone; other Kontakt start conditions, arbitrary modulation routing, group effects/envelopes and One Shot are not reproduced. The KSP exporter still needs validation inside the target Kontakt installation. See [Kontakt measurement](docs/KONTAKT_SAMPLE_MEASUREMENT.md).

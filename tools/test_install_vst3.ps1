@@ -25,6 +25,7 @@ try {
         'measurement_engine/preset.py',
         'measurement_engine/sample-map-template.csv',
         'requirements-measurement.txt',
+        'requirements-kontakt.txt',
         'tools/generate_meta_piano_data.py'
     )) {
         $required = Join-Path $measurementResources $relative

@@ -20,12 +20,7 @@ folder:
 py -3 -m pip install -r ".\\PURE PIANO.vst3\\Contents\\Resources\\requirements-measurement.txt"
 ```
 
-A Kontakt .nki or .ncw container is not imported or decrypted. Use the
-KSP zone exporter at `kontakt/PURE_PIANO_KONTAKT_ZONE_EXPORTER.ksp` in the
-extracted VST3 ZIP to save an .nka map, then provide authorized lossless WAV/AIFF/FLAC audio
-alongside it. The importer measures root-key-transposed zone
-takes and retains fades, groups and loops as metadata; round-robin takes are
-median-aggregated and are not played as rotating sample variations.
+A Kontakt .nki or .ncw container is not imported or decrypted. Standard WAV/AIFF/FLAC folder measurement works without Kontakt, KSP, an NKA map, or SciPy. For the separate optional Kontakt zone-map workflow, install the extra dependency with `python -m pip install -r "PURE PIANO.vst3/Contents/Resources/requirements-kontakt.txt"`, then use the KSP zone exporter at `kontakt/PURE_PIANO_KONTAKT_ZONE_EXPORTER.ksp` in the extracted VST3 ZIP to create the .nka metadata map. Provide the authorized lossless audio folder separately. See the Kontakt measurement guide.
 Measured preset data is embedded in the VST3 component state so DAW projects
 retain the selected tone independently of the original preset file.
 

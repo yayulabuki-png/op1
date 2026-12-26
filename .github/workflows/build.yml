@@ -34,6 +34,10 @@ jobs:
       - name: Install Meta Piano measurement tools
         run: python -m pip install -r requirements-measurement.txt
 
+      # Only optional Kontakt zone pitch conversion uses SciPy.
+      - name: Install optional Kontakt measurement test dependency
+        run: python -m pip install -r requirements-kontakt.txt
+
       - name: Test measurement analysis and pure-synthesis contract
         run: python -m unittest discover -s tests -p 'test_*.py'
 
@@ -458,13 +462,23 @@ jobs:
           New-Item -ItemType Directory -Path $packageRoot | Out-Null
           New-Item -ItemType Directory -Force -Path (Join-Path $packageRoot 'measurement_engine') | Out-Null
           New-Item -ItemType Directory -Force -Path (Join-Path $packageRoot 'tools') | Out-Null
-          New-Item -ItemType Directory -Force -Path (Join-Path $packageRoot 'kontakt') | Out-Null
           Copy-Item -LiteralPath $app.Path -Destination (Join-Path $packageRoot 'PURE PIANO.exe')
           Copy-Item -LiteralPath 'standalone/README.md' -Destination $packageRoot
           Copy-Item -LiteralPath 'standalone/INSTALL.md' -Destination $packageRoot
-          Copy-Item -LiteralPath 'kontakt/PURE_PIANO_KONTAKT_ZONE_EXPORTER.ksp' -Destination (Join-Path $packageRoot 'kontakt')
+          # The KSP zone exporter is an optional Kontakt-only workflow. The
+          # ordinary WAV/AIFF/FLAC measurement worker must package without it.
+          $kontaktExporter = 'kontakt/PURE_PIANO_KONTAKT_ZONE_EXPORTER.ksp'
+          if (Test-Path -LiteralPath $kontaktExporter) {
+            $kontaktPackage = Join-Path $packageRoot 'kontakt'
+            New-Item -ItemType Directory -Force -Path $kontaktPackage | Out-Null
+            Copy-Item -LiteralPath $kontaktExporter -Destination $kontaktPackage
+            Write-Host 'Optional Kontakt zone exporter included.'
+          } else {
+            Write-Host 'Optional Kontakt zone exporter absent; WAV/AIFF/FLAC measurement remains available.'
+          }
           Copy-Item -LiteralPath 'THIRD_PARTY_NOTICES.md' -Destination $packageRoot
           Copy-Item -LiteralPath 'requirements-measurement.txt' -Destination $packageRoot
+          Copy-Item -LiteralPath 'requirements-kontakt.txt' -Destination $packageRoot
           Copy-Item -Path 'measurement_engine/*' -Destination (Join-Path $packageRoot 'measurement_engine') -Recurse -Force
           Copy-Item -LiteralPath 'tools/__init__.py' -Destination (Join-Path $packageRoot 'tools')
           Copy-Item -LiteralPath 'tools/generate_meta_piano_data.py' -Destination (Join-Path $packageRoot 'tools')
@@ -527,6 +541,7 @@ jobs:
           New-Item -ItemType Directory -Force -Path $resourceTools | Out-Null
           Copy-Item -Path 'measurement_engine/*' -Destination $measurementEngine -Recurse -Force
           Copy-Item -LiteralPath 'requirements-measurement.txt' -Destination $resources
+          Copy-Item -LiteralPath 'requirements-kontakt.txt' -Destination $resources
           Copy-Item -LiteralPath 'tools/__init__.py' -Destination $resourceTools
           Copy-Item -LiteralPath 'tools/generate_meta_piano_data.py' -Destination $resourceTools
 
@@ -553,9 +568,18 @@ jobs:
             Remove-Item $packageRoot -Recurse -Force
           }
           New-Item -ItemType Directory -Path $packageRoot | Out-Null
-          New-Item -ItemType Directory -Force -Path (Join-Path $packageRoot 'kontakt') | Out-Null
           Copy-Item -LiteralPath $bundle.FullName -Destination $packageRoot -Recurse
-          Copy-Item -LiteralPath 'kontakt/PURE_PIANO_KONTAKT_ZONE_EXPORTER.ksp' -Destination (Join-Path $packageRoot 'kontakt')
+          # KSP metadata import is optional and is not part of the standard audio
+          # measurement worker or the VST3 binary.
+          $kontaktExporter = 'kontakt/PURE_PIANO_KONTAKT_ZONE_EXPORTER.ksp'
+          if (Test-Path -LiteralPath $kontaktExporter) {
+            $kontaktPackage = Join-Path $packageRoot 'kontakt'
+            New-Item -ItemType Directory -Force -Path $kontaktPackage | Out-Null
+            Copy-Item -LiteralPath $kontaktExporter -Destination $kontaktPackage
+            Write-Host 'Optional Kontakt zone exporter included.'
+          } else {
+            Write-Host 'Optional Kontakt zone exporter absent; VST3 audio measurement remains available.'
+          }
           Copy-Item -LiteralPath 'tools/install_vst3.ps1' -Destination $packageRoot
           Copy-Item -LiteralPath 'tools/uninstall_vst3.ps1' -Destination $packageRoot
           Copy-Item -LiteralPath 'vst3/INSTALL.md' -Destination $packageRoot
@@ -632,6 +656,7 @@ jobs:
             "$vst3Root/Contents/Resources/measurement_engine/preset.py",
             "$vst3Root/Contents/Resources/measurement_engine/sample-map-template.csv",
             "$vst3Root/Contents/Resources/requirements-measurement.txt",
+            "$vst3Root/Contents/Resources/requirements-kontakt.txt",
             "$vst3Root/Contents/Resources/tools/generate_meta_piano_data.py",
             "$vst3Root/THIRD_PARTY_NOTICES.md",
             'release-assets/verify-vst3/install_vst3.ps1',
@@ -652,6 +677,7 @@ jobs:
             'release-assets/verify-standalone/BUILD-INFO.txt',
             'release-assets/verify-standalone/THIRD_PARTY_NOTICES.md',
             'release-assets/verify-standalone/requirements-measurement.txt',
+            'release-assets/verify-standalone/requirements-kontakt.txt',
             'release-assets/verify-standalone/measurement_engine/cli.py',
             'release-assets/verify-standalone/measurement_engine/preset.py',
             'release-assets/verify-standalone/measurement_engine/README.md',
