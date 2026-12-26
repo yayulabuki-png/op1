@@ -3,6 +3,7 @@
 #include "src/measurement/Profiles.h"
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <filesystem>
@@ -11,6 +12,7 @@
 #include <iostream>
 #include <sstream>
 #include <string>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -93,7 +95,8 @@ public:
     void update(const std::string& stage, const std::string& currentFile,
                 const std::string& message, int completed, int total,
                 int successes, int failures, int midi, int velocity,
-                bool terminal = false, bool failed = false) {
+                bool terminal = false, bool failed = false,
+                bool cancelled = false) {
         const double elapsed = std::chrono::duration<double>(
             Clock::now() - started_).count();
         double remaining = -1.0;
@@ -119,7 +122,8 @@ public:
              << "  \"elapsed_seconds\": " << elapsed << ",\n"
              << "  \"remaining_seconds\": " << remaining << ",\n"
              << "  \"terminal\": " << (terminal ? "true" : "false") << ",\n"
-             << "  \"failed\": " << (failed ? "true" : "false") << "\n"
+             << "  \"failed\": " << (failed ? "true" : "false") << ",\n"
+             << "  \"cancelled\": " << (cancelled ? "true" : "false") << "\n"
              << "}\n";
 
         const auto temporary = std::filesystem::path(path_.wstring() + L".tmp");
@@ -140,6 +144,46 @@ public:
 private:
     std::filesystem::path path_;
     Clock::time_point started_;
+};
+
+class CancellationWatcher {
+public:
+    explicit CancellationWatcher(std::filesystem::path progressPath)
+        : markerPath_(std::move(progressPath)) {
+        markerPath_ += L".cancel";
+        std::error_code ec;
+        std::filesystem::remove(markerPath_, ec);
+        watcher_ = std::thread([this] {
+            while (!stopping_.load(std::memory_order_acquire)) {
+                std::error_code existsError;
+                if (std::filesystem::exists(markerPath_, existsError) &&
+                    !existsError) {
+                    cancelled_.store(true, std::memory_order_release);
+                    return;
+                }
+                std::this_thread::sleep_for(std::chrono::milliseconds(40));
+            }
+        });
+    }
+
+    ~CancellationWatcher() {
+        stopping_.store(true, std::memory_order_release);
+        if (watcher_.joinable())
+            watcher_.join();
+        std::error_code ec;
+        std::filesystem::remove(markerPath_, ec);
+    }
+
+    const std::atomic<bool>& token() const noexcept { return cancelled_; }
+    bool cancelled() const noexcept {
+        return cancelled_.load(std::memory_order_acquire);
+    }
+
+private:
+    std::filesystem::path markerPath_;
+    std::atomic<bool> cancelled_ {false};
+    std::atomic<bool> stopping_ {false};
+    std::thread watcher_;
 };
 
 struct Arguments {
@@ -225,6 +269,8 @@ bool parseArguments(int argc, char** argv, Arguments& args) {
 
 int runMeasurement(const Arguments& args) {
     ProgressWriter progress(args.progressFile);
+    CancellationWatcher cancellation(args.progressFile);
+    const auto& cancel = cancellation.token();
     progress.update("Preparing native measurement", "", "Scanning the selected audio library.",
                     0, 0, 0, 0, -1, -1);
 
@@ -241,19 +287,22 @@ int runMeasurement(const Arguments& args) {
                 static_cast<int>(update.totalFiles),
                 static_cast<int>(update.mappedProfiles),
                 static_cast<int>(update.failedFiles), -1, -1);
-        });
+        }, &cancel);
 
     if (!scan.success) {
-        std::string message = scan.cancelled
+        const bool wasCancelled = scan.cancelled || cancellation.cancelled();
+        std::string message = wasCancelled
             ? "Profile discovery was cancelled."
             : "Profile discovery failed.";
         if (!scan.errors.empty())
             message += " " + scan.errors.front();
-        progress.update("Measurement failed", "", message,
-            0, static_cast<int>(scan.profiles.size()), 0,
-            static_cast<int>(scan.errors.size()), -1, -1, true, true);
-        std::cerr << message << '\n';
-        return 2;
+        progress.update(wasCancelled ? "Measurement cancelled" : "Measurement failed",
+            "", message, 0, static_cast<int>(scan.profiles.size()), 0,
+            static_cast<int>(scan.errors.size()), -1, -1,
+            true, !wasCancelled, wasCancelled);
+        if (!wasCancelled)
+            std::cerr << message << '\\n';
+        return wasCancelled ? 5 : 2;
     }
 
     const int total = static_cast<int>(scan.profiles.size());
@@ -264,7 +313,12 @@ int runMeasurement(const Arguments& args) {
     measurements.reserve(scan.profiles.size());
     std::vector<std::string> errors;
 
+    bool wasCancelled = false;
     for (const auto& profile : scan.profiles) {
+        if (cancellation.cancelled()) {
+            wasCancelled = true;
+            break;
+        }
         ++completed;
         const std::string currentFile = profile.relativePath;
         progress.update("Opening audio recording", currentFile,
@@ -288,7 +342,7 @@ int runMeasurement(const Arguments& args) {
         NoteAnalysisError noteError;
         const bool measured = analyzeStablePianoNote(
             *reader, profile.midi, profile.velocity,
-            measurement, noteError, nullptr,
+            measurement, noteError, &cancel,
             [&progress, &currentFile, &profile, completed, total,
              successes, failures](const NoteAnalysisProgress& update) {
                 progress.update(update.stage, currentFile,
@@ -296,6 +350,10 @@ int runMeasurement(const Arguments& args) {
                     successes, failures, profile.midi, profile.velocity);
             });
         if (!measured) {
+            if (noteError.code == "cancelled" || cancellation.cancelled()) {
+                wasCancelled = true;
+                break;
+            }
             ++failures;
             if (errors.size() < 20)
                 errors.push_back(currentFile + ": " + noteError.message);
@@ -311,6 +369,14 @@ int runMeasurement(const Arguments& args) {
             "Stable pitch, partial trajectories and residual-noise bands measured.",
             completed, total, successes, failures,
             profile.midi, profile.velocity);
+    }
+
+    if (wasCancelled || cancellation.cancelled()) {
+        progress.update("Measurement cancelled", "",
+            "The current measurement was cancelled. No preset was written or replaced.",
+            completed, total, successes, failures, -1, -1,
+            true, false, true);
+        return 5;
     }
 
     if (failures != 0 || successes != total) {
