@@ -6,8 +6,10 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cctype>
 #include <cstring>
 #include <fstream>
+#include <iterator>
 #include <limits>
 #include <map>
 #include <set>
@@ -574,7 +576,6 @@ KontaktMapResult prepareKontaktProfiles(
 
     std::uint64_t totalTemporaryBytes = 0;
     std::uint64_t completed = 0;
-    std::unordered_map<std::string, std::uint64_t> sampleDecodedBytes;
     for (const auto& item : zones) {
         const KontaktZone& zone = item.second;
         const std::uint32_t firstKey = std::max(zone.lowKey, kMinimumMidi);
@@ -593,10 +594,6 @@ KontaktMapResult prepareKontaktProfiles(
             if (!readSourceAudio(zone, options.maximumSourceBytes,
                                  decoded, info, transformError, cancel))
                 return fail(transformError);
-            const std::string sourceKey = pathUtf8(zone.resolvedSample);
-            const std::uint64_t sourceBytes =
-                static_cast<std::uint64_t>(decoded.size()) * sizeof(double);
-            sampleDecodedBytes[sourceKey] = sourceBytes;
 
             const double semitones =
                 (static_cast<double>(midi) - zone.rootKey) +
@@ -693,8 +690,7 @@ KontaktMapResult prepareKontaktProfiles(
         result.zones.push_back(zone);
     }
 
-    // Each unique source is decoded once more during playback-bank writing;
-    // the transform pass itself remains bounded to one sample and one zone.
+    // Playback bank writing uses bounded chunk reads and does not retain PCM in memory.
     result.temporaryBytes = totalTemporaryBytes;
     result.success = true;
     return result;
