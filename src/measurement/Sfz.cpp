@@ -1151,4 +1151,28 @@ SfzMapResult prepareSfzProfiles(
     return result;
 }
 
+void limitMeasurementResampleRatio(
+    double ratio, std::uint32_t maximumDenominator,
+    std::uint32_t& numerator, std::uint32_t& denominator) {
+    limitFraction(ratio, maximumDenominator, numerator, denominator);
+}
+
+bool resampleMeasurementAudio(
+    const std::vector<double>& source, std::uint32_t channels,
+    std::uint32_t up, std::uint32_t down, std::uint64_t maximumFrames,
+    std::vector<double>& output, std::string& error,
+    const std::atomic<bool>* cancel) {
+    return resamplePolyphase(source, channels, up, down, maximumFrames,
+                             output, error, cancel);
+}
+
+bool writeMeasurementFloat64Wave(
+    const std::filesystem::path& path, const std::vector<double>& samples,
+    std::uint32_t sampleRate, std::uint32_t channels,
+    std::uint64_t maximumBytes, std::uint64_t& bytesWritten,
+    std::string& error) {
+    return writeFloat64Wave(path, samples, sampleRate, channels,
+                            maximumBytes, bytesWritten, error);
+}
+
 } // namespace fmvst::measurement
