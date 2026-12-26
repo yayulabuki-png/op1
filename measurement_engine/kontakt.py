@@ -28,6 +28,9 @@ from .cli import SUPPORTED, sha256_file
 # Kontakt zone-map transformer still needs libsndfile-readable audio because
 # it pitch-rate converts source PCM and writes a playback bank.
 KONTAKT_AUDIO_SUPPORTED = SUPPORTED - {".ncw"}
+KONTAKT_CACHE_BYTES = 256 * 1024 * 1024
+KONTAKT_MAX_SOURCE_DECODED_BYTES = 128 * 1024 * 1024
+KONTAKT_MAX_TRANSFORMED_AUDIO_BYTES = 256 * 1024 * 1024
 
 MAP_MAGIC = ("PURE_PIANO_KONTAKT_MAP", "1")
 ZONE_FIELDS = 22
@@ -248,8 +251,10 @@ def _resolve_sample(root: Path, zone: dict[str, Any]) -> Path:
 
 
 class _DecodedSampleCache:
-    """Small LRU of decoded source samples; never caches per-note resampled copies."""
-    def __init__(self, max_bytes: int = 256 * 1024 * 1024):
+    """LRU of decoded samples with hard per-source and total RAM limits."""
+    def __init__(self, max_bytes: int = KONTAKT_CACHE_BYTES):
+        if max_bytes < 0:
+            raise ValueError("Kontakt sample cache size cannot be negative")
         self.max_bytes = max_bytes
         self.current_bytes = 0
         self.entries: OrderedDict[Path, tuple[np.ndarray, int, str]] = OrderedDict()
@@ -272,29 +277,49 @@ class _DecodedSampleCache:
                 f"Kontakt sample {key.name} uses {info.subtype}; "
                 "linear PCM or IEEE float is required for precision analysis."
             )
+        if info.channels not in (1, 2) or info.frames <= 0:
+            raise ValueError(
+                f"Kontakt sample {key.name} must be non-empty mono/stereo audio."
+            )
+        if not 22050 <= info.samplerate <= 192000:
+            raise ValueError(
+                f"Kontakt sample rate {info.samplerate} is outside 22050–192000 Hz: {key.name}"
+            )
+        decoded_bytes = int(info.frames) * int(info.channels) * np.dtype(np.float64).itemsize
+        if decoded_bytes > KONTAKT_MAX_SOURCE_DECODED_BYTES:
+            raise ValueError(
+                f"Kontakt sample {key.name} decodes to {decoded_bytes} bytes, "
+                f"exceeding the {KONTAKT_MAX_SOURCE_DECODED_BYTES}-byte in-memory "
+                "zone-transform limit. Use a shorter authorized export or the ordinary "
+                "file-backed folder analyser."
+            )
         audio, sample_rate = sf.read(
             str(key), dtype="float64", always_2d=True
         )
-        if audio.size == 0 or not np.isfinite(audio).all():
-            raise ValueError(f"Kontakt sample is empty or contains non-finite audio: {key.name}")
-        if sample_rate < 22050 or sample_rate > 192000:
+        if (
+            audio.size == 0
+            or not np.isfinite(audio).all()
+            or audio.shape != (int(info.frames), int(info.channels))
+            or int(sample_rate) != int(info.samplerate)
+        ):
             raise ValueError(
-                f"Kontakt sample rate {sample_rate} is outside 22050–192000 Hz: {key.name}"
+                f"Kontakt sample is empty, changed during inspection, or contains "
+                f"non-finite audio: {key.name}"
             )
         audio = np.asarray(audio, dtype=np.float64)
         digest = sha256_file(key)
         entry = (audio, int(sample_rate), digest)
 
-        # A single oversized sample is retained alone so a multi-key zone still
-        # decodes/hashes its source only once. Otherwise enforce the byte budget.
-        while self.entries and self.current_bytes + audio.nbytes > self.max_bytes:
-            _, removed = self.entries.popitem(last=False)
-            self.current_bytes -= removed[0].nbytes
-            self.evictions += 1
-        self.entries[key] = entry
-        self.current_bytes += audio.nbytes
+        # Never retain an entry larger than the configured cache budget. It is
+        # returned to the caller for this zone and released after transformation.
+        if audio.nbytes <= self.max_bytes:
+            while self.entries and self.current_bytes + audio.nbytes > self.max_bytes:
+                _, removed = self.entries.popitem(last=False)
+                self.current_bytes -= removed[0].nbytes
+                self.evictions += 1
+            self.entries[key] = entry
+            self.current_bytes += audio.nbytes
         return entry
-
 
 
 def _apply_zone_playback(
@@ -304,7 +329,7 @@ def _apply_zone_playback(
     target_key: int,
     decoded_sample: tuple[np.ndarray, int, str] | None = None,
 ) -> dict[str, Any]:
-    """Apply static zone pitch, gain, and pan to a temporary analysis copy."""
+    """Apply static zone pitch, gain, and pan to a size-bounded analysis copy."""
     try:
         from scipy.signal import resample_poly
     except ImportError as exc:
@@ -314,14 +339,37 @@ def _apply_zone_playback(
         ) from exc
 
     if decoded_sample is None:
+        info = sf.info(str(source))
+        if info.subtype not in LOSSLESS_AUDIO_SUBTYPES:
+            raise ValueError(
+                f"Kontakt sample {source.name} uses {info.subtype}; "
+                "linear PCM or IEEE float is required."
+            )
+        if info.channels not in (1, 2) or info.frames <= 0:
+            raise ValueError(f"Kontakt sample {source.name} must be non-empty mono/stereo audio.")
+        if not 22050 <= info.samplerate <= 192000:
+            raise ValueError(f"Kontakt sample rate {info.samplerate} is outside 22050–192000 Hz.")
+        source_decoded_bytes = int(info.frames) * int(info.channels) * 8
+        if source_decoded_bytes > KONTAKT_MAX_SOURCE_DECODED_BYTES:
+            raise ValueError(
+                f"Kontakt sample {source.name} exceeds the "
+                f"{KONTAKT_MAX_SOURCE_DECODED_BYTES}-byte in-memory zone-transform limit."
+            )
         base_audio, sample_rate = sf.read(
             str(source), dtype="float64", always_2d=True
         )
         source_digest = sha256_file(source)
     else:
         base_audio, sample_rate, source_digest = decoded_sample
-    audio = np.array(base_audio, dtype=np.float64, copy=True)
-    if audio.size == 0 or not np.isfinite(audio).all():
+
+    if base_audio.ndim != 2 or base_audio.shape[1] not in (1, 2):
+        raise ValueError(f"Zone {zone['zone_id']}: source audio must be mono or stereo.")
+    if base_audio.nbytes > KONTAKT_MAX_SOURCE_DECODED_BYTES:
+        raise ValueError(
+            f"Zone {zone['zone_id']}: decoded source exceeds the "
+            f"{KONTAKT_MAX_SOURCE_DECODED_BYTES}-byte in-memory transformation limit."
+        )
+    if base_audio.size == 0 or not np.isfinite(base_audio).all():
         raise ValueError(f"Zone {zone['zone_id']}: source audio is empty or non-finite.")
     if sample_rate < 22050 or sample_rate > 192000:
         raise ValueError(
@@ -334,16 +382,37 @@ def _apply_zone_playback(
     ratio = 2.0 ** (semitones / 12.0)
     if not math.isfinite(ratio) or ratio <= 0.0:
         raise ValueError(f"Zone {zone['zone_id']}: invalid pitch ratio.")
+    fraction = Fraction(ratio).limit_denominator(8192)
+    output_frames = int(base_audio.shape[0])
     if abs(semitones) > 1e-6:
-        fraction = Fraction(ratio).limit_denominator(8192)
+        output_frames = (
+            output_frames * fraction.denominator + fraction.numerator - 1
+        ) // fraction.numerator
+
+    pan = max(-100.0, min(100.0, float(zone["pan_raw"]) / 10.0)) / 100.0
+    output_channels = 2 if base_audio.shape[1] == 1 else 2
+    output_bytes = output_frames * output_channels * np.dtype(np.float64).itemsize
+    if output_bytes > KONTAKT_MAX_TRANSFORMED_AUDIO_BYTES:
+        raise ValueError(
+            f"Zone {zone['zone_id']}: pitch-transformed audio would require "
+            f"{output_bytes} bytes, exceeding the "
+            f"{KONTAKT_MAX_TRANSFORMED_AUDIO_BYTES}-byte in-memory transformation limit."
+        )
+
+    audio = np.array(base_audio, dtype=np.float64, copy=True)
+    if abs(semitones) > 1e-6:
         audio = resample_poly(
             audio, up=fraction.denominator, down=fraction.numerator, axis=0
+        )
+    if audio.nbytes > KONTAKT_MAX_TRANSFORMED_AUDIO_BYTES:
+        raise ValueError(
+            f"Zone {zone['zone_id']}: transformed audio exceeds the "
+            f"{KONTAKT_MAX_TRANSFORMED_AUDIO_BYTES}-byte in-memory transformation limit."
         )
 
     # KSP zone volume is stored in 0.01 dB units and pan in 0.1-percent units.
     volume_db = float(zone["volume_raw"]) / 100.0
     audio *= 10.0 ** (volume_db / 20.0)
-    pan = max(-100.0, min(100.0, float(zone["pan_raw"]) / 10.0)) / 100.0
     if audio.shape[1] == 1:
         angle = (pan + 1.0) * math.pi / 4.0
         audio = np.column_stack((audio[:, 0] * math.cos(angle),
@@ -353,6 +422,11 @@ def _apply_zone_playback(
     elif pan > 0.0:
         audio[:, 0] *= math.cos(pan * math.pi / 2.0)
 
+    if audio.nbytes > KONTAKT_MAX_TRANSFORMED_AUDIO_BYTES:
+        raise ValueError(
+            f"Zone {zone['zone_id']}: channel conversion exceeds the "
+            f"{KONTAKT_MAX_TRANSFORMED_AUDIO_BYTES}-byte in-memory transformation limit."
+        )
     destination.parent.mkdir(parents=True, exist_ok=True)
     sf.write(str(destination), audio, sample_rate, format="WAV", subtype="FLOAT")
     return {
