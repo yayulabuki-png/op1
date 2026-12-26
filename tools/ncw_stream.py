@@ -47,7 +47,9 @@ def _u32(stream: BinaryIO, description: str) -> int:
     return struct.unpack("<I", _read_exact(stream, 4, description))[0]
 
 
-def _parse_header(stream: BinaryIO, file_size: int):
+def _parse_header(
+    stream: BinaryIO, file_size: int, max_output_bytes: int
+):
     raw = _read_exact(stream, HEADER_SIZE, "NCW header")
     if raw[:8] not in FILE_SIGNATURES:
         raise NcwDecodeError("unsupported NCW file signature")
@@ -61,8 +63,18 @@ def _parse_header(stream: BinaryIO, file_size: int):
         raise NcwDecodeError("only 16/24/32-bit NCW is enabled; 8-bit is unverified")
     if rate <= 0 or rate > 768_000 or frames <= 0:
         raise NcwDecodeError("invalid sample rate or empty audio")
-    if table_offset < HEADER_SIZE or data_offset < table_offset:
-        raise NcwDecodeError("invalid header/table/data offsets")
+    if max_output_bytes <= 0:
+        raise NcwDecodeError("maximum decoded output size must be positive")
+    decoded_bytes = frames * channels * np.dtype(np.float64).itemsize
+    if decoded_bytes > max_output_bytes:
+        raise NcwDecodeError(
+            f"decoded audio requires {decoded_bytes} bytes, exceeding the "
+            f"configured limit of {max_output_bytes} bytes"
+        )
+    # The only table placement implemented and covered by this decoder is
+    # immediately after the fixed header. Unknown extension/gap variants fail closed.
+    if table_offset != HEADER_SIZE or data_offset < table_offset:
+        raise NcwDecodeError("unsupported header/table offsets")
     blocks = (frames + BLOCK_FRAMES - 1) // BLOCK_FRAMES
     if data_offset - table_offset != (blocks + 1) * 4:
         raise NcwDecodeError("block offset table length does not match frame count")
@@ -160,8 +172,12 @@ def _decode_subblock(stream: BinaryIO, base: int, bits: int,
     return values
 
 
-def decode_ncw_to_memmap(source_path: str | os.PathLike,
-                         output_path: str | os.PathLike) -> tuple[np.memmap, NcwInfo]:
+def decode_ncw_to_memmap(
+    source_path: str | os.PathLike,
+    output_path: str | os.PathLike,
+    *,
+    max_output_bytes: int = 4 * 1024 ** 3,
+) -> tuple[np.memmap, NcwInfo]:
     """Decode one 512-frame group at a time to a caller-owned float64 memmap.
 
     The caller must close mapped._mmap before deleting the output file on Windows.
@@ -172,12 +188,26 @@ def decode_ncw_to_memmap(source_path: str | os.PathLike,
         raise NcwDecodeError("input and output paths must differ")
     target.parent.mkdir(parents=True, exist_ok=True)
     mapped = None
+    output_created = False
     try:
         with source.open("rb") as stream:
-            h = _parse_header(stream, source.stat().st_size)
+            h = _parse_header(stream, source.stat().st_size, max_output_bytes)
             _validate_offset_table(stream, h)
+            # Exclusive creation prevents truncating or later deleting an
+            # unrelated caller-owned file when decoding fails.
+            descriptor = os.open(
+                target, os.O_CREAT | os.O_EXCL | os.O_RDWR, 0o600
+            )
+            output_created = True
+            try:
+                os.ftruncate(
+                    descriptor,
+                    h["frames"] * h["channels"] * np.dtype(np.float64).itemsize,
+                )
+            finally:
+                os.close(descriptor)
             mapped = np.memmap(
-                target, dtype=np.float64, mode="w+",
+                target, dtype=np.float64, mode="r+",
                 shape=(h["frames"], h["channels"]),
             )
             detected_float = None
@@ -250,10 +280,13 @@ def decode_ncw_to_memmap(source_path: str | os.PathLike,
         )
     except Exception:
         if mapped is not None:
-            mapped.flush()
-            mapped._mmap.close()
-        try:
-            target.unlink()
-        except OSError:
-            pass
+            try:
+                mapped.flush()
+            finally:
+                mapped._mmap.close()
+        if output_created:
+            try:
+                target.unlink()
+            except OSError:
+                pass
         raise
