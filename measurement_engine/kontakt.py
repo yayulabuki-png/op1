@@ -468,6 +468,14 @@ def write_kontakt_playback_bank(
         if source is None:
             continue
         source = source.resolve()
+        try:
+            source.relative_to(root)
+        except ValueError as exc:
+            raise ValueError(
+                f"Kontakt playback sample {source} is outside the selected folder."
+            ) from exc
+        if not source.is_file():
+            raise ValueError(f"Kontakt playback sample is missing: {source}")
         if source not in sample_indices:
             sample_indices[source] = len(unique_samples)
             unique_samples.append(source)
