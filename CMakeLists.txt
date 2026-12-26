@@ -98,11 +98,14 @@ if(WIN32 AND FMVST_BUILD_STANDALONE)
   endif()
 endif()
 
-find_package(Python3 3.8 REQUIRED COMPONENTS Interpreter)
 set(FMVST_GENERATED_DATA_DIR "${CMAKE_CURRENT_BINARY_DIR}/generated-data")
 file(MAKE_DIRECTORY "${FMVST_GENERATED_DATA_DIR}")
 set(FMVST_META_PIANO_HEADER "${FMVST_GENERATED_DATA_DIR}/MetaPianoData.h")
 if(NOT EXISTS "${FMVST_META_PIANO_HEADER}")
+  # A build with a restored generated-data artifact does not need Python at
+  # configure or build time. Python is only a developer fallback for producing
+  # the pinned factory-data header after a cache/artifact miss.
+  find_package(Python3 3.8 REQUIRED COMPONENTS Interpreter)
   execute_process(
     COMMAND "${Python3_EXECUTABLE}"
             "${CMAKE_CURRENT_SOURCE_DIR}/tools/generate_meta_piano_data.py"
@@ -113,10 +116,11 @@ if(NOT EXISTS "${FMVST_META_PIANO_HEADER}")
             --measurements "${FMVST_GENERATED_DATA_DIR}/MetaPianoMeasurements.json"
     RESULT_VARIABLE FMVST_META_PIANO_RESULT
   )
-  if(NOT FMVST_META_PIANO_RESULT EQUAL 0)
+  if(NOT FMVST_META_PIANO_RESULT EQUAL 0 OR
+     NOT EXISTS "${FMVST_META_PIANO_HEADER}")
     message(FATAL_ERROR
-      "Failed to generate Meta Piano data. Install Python packages with "
-      "'python -m pip install numpy soundfile' and retry configure.")
+      "Meta Piano data generation failed. Restore the measured parameter-bank artifact "
+      "or install Python 3.8+ with numpy and soundfile for the developer fallback.")
   endif()
 endif()
 
