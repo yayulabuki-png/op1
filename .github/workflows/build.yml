@@ -749,6 +749,23 @@ jobs:
             }
           }
 
+          # The shipped application is native-only. Reject accidental Python
+          # sources, bytecode, requirements manifests, or legacy package trees.
+          foreach ($packageRoot in @($vst3Root, 'release-assets/verify-standalone')) {
+            $forbidden = Get-ChildItem -LiteralPath $packageRoot -Recurse -Force |
+              Where-Object {
+                ($_.PSIsContainer -and $_.Name -eq 'measurement_engine') -or
+                (!$_.PSIsContainer -and (
+                  $_.Extension -in @('.py', '.pyc', '.pyo', '.pyw') -or
+                  $_.Name -like 'requirements*.txt'
+                ))
+              }
+            if ($forbidden) {
+              $paths = ($forbidden | ForEach-Object { $_.FullName }) -join '; '
+              throw "Python measurement content is forbidden in native packages: $paths"
+            }
+          }
+
           $projectVersionMatch = [regex]::Match(
             (Get-Content 'CMakeLists.txt' -Raw),
             'project\(\s*PURE_PIANO\s+VERSION\s+([0-9]+\.[0-9]+\.[0-9]+)')
