@@ -309,6 +309,11 @@ bool writeAuditSidecar(const std::vector<StableNoteAnalysis>& measurements,
     std::vector<std::uint32_t> clippedMidi;
     std::vector<std::uint32_t> stereoCancellationMidi;
     std::vector<double> profilePeakDbfs;
+    std::vector<double> profileDcOffsets;
+    std::vector<double> profileDcOffsetToRms;
+    std::vector<double> profileCentroids;
+    std::vector<double> profileFlatness;
+    std::vector<double> profileMidSideCancellation;
     std::vector<double> profileDecayFit;
     std::vector<std::size_t> detectedCounts;
     std::vector<std::size_t> searchableCounts;
@@ -354,9 +359,14 @@ bool writeAuditSidecar(const std::vector<StableNoteAnalysis>& measurements,
         const double peak = std::max(item.audioPeak, 1e-12);
         const double peakDbfs = 20.0 * std::log10(peak);
         profilePeakDbfs.push_back(peakDbfs);
+        profileDcOffsets.push_back(item.dcOffset);
+        profileDcOffsetToRms.push_back(item.dcOffsetToRms);
+        profileCentroids.push_back(item.spectralCentroidHz);
+        profileFlatness.push_back(item.spectralFlatness);
+        profileMidSideCancellation.push_back(item.midSideCancellationDb);
         if (item.clippingFraction > 1e-5)
             clippedMidi.push_back(static_cast<std::uint32_t>(item.midi));
-        if (item.channels == 2 && item.stereoCorrelation < -0.85)
+        if (item.channels == 2 && item.midSideCancellationDb < -12.0)
             stereoCancellationMidi.push_back(static_cast<std::uint32_t>(item.midi));
     }
 
@@ -511,6 +521,21 @@ bool writeAuditSidecar(const std::vector<StableNoteAnalysis>& measurements,
         stream << ",\n"
                << "        \"stereo_correlation\": ";
         jsonNumber(stream, item.stereoCorrelation);
+        stream << ",\n"
+               << "        \"dc_offset\": ";
+        jsonNumber(stream, profileDcOffsets[index]);
+        stream << ",\n"
+               << "        \"dc_offset_to_rms\": ";
+        jsonNumber(stream, profileDcOffsetToRms[index]);
+        stream << ",\n"
+               << "        \"spectral_centroid_hz\": ";
+        jsonNumber(stream, profileCentroids[index]);
+        stream << ",\n"
+               << "        \"spectral_flatness\": ";
+        jsonNumber(stream, profileFlatness[index]);
+        stream << ",\n"
+               << "        \"mid_side_cancellation_db\": ";
+        jsonNumber(stream, profileMidSideCancellation[index]);
         stream << ",\n"
                << "        \"frequency_bin_spacing_hz\": ";
         jsonNumber(stream, item.stableWindowSeconds > 0.0
