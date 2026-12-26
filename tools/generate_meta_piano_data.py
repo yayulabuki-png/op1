@@ -452,7 +452,7 @@ def _read_audio_to_memmap(
                 offset += request
         audio.flush()
         return audio
-    except Exception:
+    except BaseException:
         del audio
         try:
             path.unlink()
