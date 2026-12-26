@@ -358,6 +358,13 @@ def _apply_zone_playback(
         base_audio, sample_rate = sf.read(
             str(source), dtype="float64", always_2d=True
         )
+        if (
+            base_audio.shape != (int(info.frames), int(info.channels))
+            or int(sample_rate) != int(info.samplerate)
+        ):
+            raise ValueError(
+                f"Kontakt sample {source.name} changed between inspection and decode."
+            )
         source_digest = sha256_file(source)
     else:
         base_audio, sample_rate, source_digest = decoded_sample
@@ -390,7 +397,7 @@ def _apply_zone_playback(
         ) // fraction.numerator
 
     pan = max(-100.0, min(100.0, float(zone["pan_raw"]) / 10.0)) / 100.0
-    output_channels = 2 if base_audio.shape[1] == 1 else 2
+    output_channels = 2  # All transformed WAV analysis assets are stereo.
     output_bytes = output_frames * output_channels * np.dtype(np.float64).itemsize
     if output_bytes > KONTAKT_MAX_TRANSFORMED_AUDIO_BYTES:
         raise ValueError(
