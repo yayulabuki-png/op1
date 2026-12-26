@@ -196,6 +196,13 @@ def _resolve_sample(root: Path, zone: dict[str, Any]) -> Path:
         return resolved
 
     relative_candidate = (root / candidate).resolve()
+    try:
+        relative_candidate.relative_to(root.resolve())
+    except ValueError as exc:
+        raise ValueError(
+            f"Zone {zone['zone_id']}: sample path escapes the selected folder. "
+            "Choose a folder containing the authorized exported audio files."
+        ) from exc
     if relative_candidate.is_file() and relative_candidate.suffix.lower() in KONTAKT_AUDIO_SUPPORTED:
         return relative_candidate
 
