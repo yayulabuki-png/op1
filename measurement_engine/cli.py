@@ -2,7 +2,8 @@
 
 Input names can use the Meta Piano convention (INSPiano_Vel01_C3_01.wav) or
 a user CSV with file,midi and either velocity (1-127) or legacy layer (1-4).
-For Kontakt, it also accepts a KSP-exported PURE PIANO .nka zone map. Only authorized WAV/AIFF audio is analyzed.
+The audio reader also supports a conservative, explicitly validated subset of NCW files.
+For Kontakt, it also accepts a KSP-exported PURE PIANO .nka zone map. NCW decoding is limited to documented, validated block variants; it is not an NKI/NKX library parser.
 """
 from __future__ import annotations
 
@@ -29,7 +30,7 @@ from measurement_engine.preset import write_preset
 SUPPORTED = {
     ".wav", ".wave", ".rf64", ".w64",
     ".aif", ".aiff", ".aifc",
-    ".flac", ".caf", ".au",
+    ".flac", ".caf", ".au", ".ncw",
 }
 NOTE_PC = {"C": 0, "Cs": 1, "D": 2, "Ds": 3, "E": 4, "F": 5,
            "Fs": 6, "G": 7, "Gs": 8, "A": 9, "As": 10, "B": 11}
@@ -275,7 +276,7 @@ def discover_profiles(root: Path, mapping_file: Optional[Path]):
     if errors:
         raise ValueError("\n".join(errors[:30]))
     if not profiles:
-        raise ValueError("no mapped WAV/AIFF profiles found in the selected folder")
+        raise ValueError("no mapped supported lossless audio profiles found in the selected folder")
     keys = [(midi, velocity) for _, midi, velocity in profiles]
     if len(keys) != len(set(keys)):
         raise ValueError("more than one note recording maps to the same MIDI/velocity profile")
@@ -337,7 +338,7 @@ def measure_folder(input_dir: Path, output: Path, preset_name: str,
     return report
 
 def main(argv=None) -> int:
-    parser = argparse.ArgumentParser(description="Measure authorized WAV/AIFF audio into a PURE PIANO tone preset")
+    parser = argparse.ArgumentParser(description="Measure authorized lossless audio files (including supported NCW variants) into a PURE PIANO tone preset")
     parser.add_argument("--input-dir", type=Path, required=True)
     parser.add_argument("--mapping", type=Path)
     parser.add_argument("--kontakt-map", type=Path, help="KSP-exported PURE PIANO Kontakt zone map (.nka)")
