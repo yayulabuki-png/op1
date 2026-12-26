@@ -7,6 +7,7 @@
 #include <limits>
 #include <memory>
 #include <string>
+#include <iterator>
 #include <utility>
 
 #if !defined(_WIN32)
