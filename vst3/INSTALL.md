@@ -9,7 +9,7 @@ Sustain Depth, Soft Pedal, and an on-screen 88-key playing surface. MIDI input
 and audio-device selection remain owned by the DAW host.
 
 The **Presets** menu loads a measured `.fmpreset` or restores the factory
-piano. The **Measurement** menu analyzes authorized lossless WAV/WAVE, AIFF/AIFC, FLAC, CAF and AU recordings, a conservative experimental subset of standalone NCW audio, and static SFZ sample maps selected directly (no CSV mapping file required), outside the real-time audio callback. The measurement worker and its Python
+piano. The **Measurement** menu analyzes authorized lossless WAV/WAVE, AIFF/AIFC, FLAC, CAF and AU recordings, a conservative experimental subset of standalone NCW audio, and static SFZ sample maps, outside the real-time audio callback. A single root-level SFZ map in the selected folder is detected automatically; when multiple root-level maps are present, the SFZ-first picker asks you to choose one. SFZ maps already contain sample and key/velocity mapping data, so no CSV mapping file is required. The measurement worker and its Python
 requirements are bundled under `PURE PIANO.vst3/Contents/Resources`.
 
 To enable standard lossless-audio and supported standalone NCW measurement, install Python 3.10+ and the core NumPy/SoundFile dependencies from that folder:

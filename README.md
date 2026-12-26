@@ -41,8 +41,13 @@ The measurement worker is an offline Python module and never runs inside the
 real-time audio callback or rewrites the factory parameter bank. It accepts
 authorized, isolated lossless WAV/WAVE, RF64/W64, AIFF/AIFF-C, FLAC, CAF or AU note recordings (mono or stereo, 22.05–192 kHz)
 with MIDI/velocity mapping for keys 21–108 and up to four velocity layers.
-Use the included CSV mapping template when filenames do not identify a key and
-layer. Dry, unlooped recordings with the complete attack and natural decay are
+A single root-level SFZ map in the selected library folder is detected
+automatically; when it is found, the Standalone and VST3 apps skip the mapping
+picker. If the folder contains multiple root-level SFZ maps, choose the intended
+one from the SFZ-first picker. SFZ already supplies sample paths and key/velocity
+zones, so it does not need a separate CSV. Use the included CSV mapping template
+only for ordinary audio folders whose filenames do not identify a key and layer.
+Dry, unlooped recordings with the complete attack and natural decay are
 recommended.
 
 To enable ordinary WAV/AIFF/FLAC measurement in the extracted standalone package,
