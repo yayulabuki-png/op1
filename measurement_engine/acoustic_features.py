@@ -112,7 +112,7 @@ def _read(
                 offset += requested
         audio.flush()
         return audio, sample_rate, temporary_directory
-    except Exception:
+    except BaseException:
         if audio is not None:
             try:
                 audio._mmap.close()
