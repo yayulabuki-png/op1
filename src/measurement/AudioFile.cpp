@@ -702,6 +702,8 @@ struct FlacDecoderState {
     std::uint32_t cacheOffset = 0;
     bool streamInfoReceived = false;
     bool seekInProgress = false;
+    const std::atomic<bool>* cancel = nullptr;
+    std::function<void(std::uint64_t, std::uint64_t)> progress;
     std::string callbackError;
 };
 
@@ -928,6 +930,11 @@ FLAC__StreamDecoderWriteStatus flacVerifyWriteCallback(
     const FLAC__StreamDecoder*, const FLAC__Frame* frame,
     const FLAC__int32* const channels[], void* clientData) {
     auto* state = static_cast<FlacDecoderState*>(clientData);
+    if (state != nullptr && state->cancel != nullptr &&
+        state->cancel->load(std::memory_order_relaxed)) {
+        state->callbackError = "cancelled";
+        return FLAC__STREAM_DECODER_WRITE_STATUS_ABORT;
+    }
     if (state == nullptr || frame == nullptr || channels == nullptr) {
         if (state != nullptr)
             state->callbackError = "FLAC verification returned invalid frame data.";
@@ -960,12 +967,23 @@ FLAC__StreamDecoderWriteStatus flacVerifyWriteCallback(
         return FLAC__STREAM_DECODER_WRITE_STATUS_ABORT;
     }
     state->position += frames;
+    if (state->progress) {
+        try {
+            state->progress(state->position, state->totalFrames);
+        } catch (...) {
+            state->callbackError =
+                "The FLAC integrity progress callback failed.";
+            return FLAC__STREAM_DECODER_WRITE_STATUS_ABORT;
+        }
+    }
     return FLAC__STREAM_DECODER_WRITE_STATUS_CONTINUE;
 }
 
 bool verifyFlacIntegrity(const std::filesystem::path& path,
                         const AudioFileInfo& expectedInfo,
-                        AudioFileError& error) {
+                        AudioFileError& error,
+                        const std::atomic<bool>* cancel,
+                        const AudioFileReader::IntegrityProgressCallback& progress) {
     error = {};
     FileHandle file = openBinaryFile(path);
     if (file == nullptr) {
@@ -981,6 +999,8 @@ bool verifyFlacIntegrity(const std::filesystem::path& path,
         return false;
     }
     FlacDecoderState state;
+    state.cancel = cancel;
+    state.progress = progress;
     if (!FLAC__stream_decoder_set_md5_checking(decoder, true)) {
         std::fclose(file);
         FLAC__stream_decoder_delete(decoder);
@@ -1013,6 +1033,11 @@ bool verifyFlacIntegrity(const std::filesystem::path& path,
         state.totalFrames != expectedInfo.frames) {
         setError(error, "flac-integrity-metadata-changed",
             "FLAC STREAMINFO changed after the audio profile was opened.");
+        return false;
+    }
+    if (state.callbackError == "cancelled") {
+        setError(error, "cancelled",
+            "FLAC whole-stream integrity validation was cancelled.");
         return false;
     }
     if (!state.callbackError.empty()) {
@@ -1392,8 +1417,15 @@ std::uint64_t AudioFileReader::tellFrame() const noexcept {
         ? 0 : static_cast<std::uint64_t>(impl_->position);
 }
 
-bool AudioFileReader::verifyIntegrity(AudioFileError& error) const {
+bool AudioFileReader::verifyIntegrity(
+    AudioFileError& error, const std::atomic<bool>* cancel,
+    const IntegrityProgressCallback& progress) const {
     error = {};
+    if (cancel != nullptr && cancel->load(std::memory_order_relaxed)) {
+        setError(error, "cancelled",
+            "Audio integrity verification was cancelled.");
+        return false;
+    }
     if (impl_ == nullptr) {
         setError(error, "reader-not-open",
             "Audio reader is not open for integrity verification.");
@@ -1401,7 +1433,8 @@ bool AudioFileReader::verifyIntegrity(AudioFileError& error) const {
     }
     if (impl_->fileInfo.container != AudioContainer::Flac)
         return true;
-    return verifyFlacIntegrity(impl_->sourcePath, impl_->fileInfo, error);
+    return verifyFlacIntegrity(
+        impl_->sourcePath, impl_->fileInfo, error, cancel, progress);
 }
 
 } // namespace fmvst::measurement
