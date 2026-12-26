@@ -76,7 +76,7 @@ piano controls and visual layout: Brightness, Warmth, String Resonance, Room,
 Output, continuous Sustain Depth, Soft Pedal, and an interactive 88-key
 keyboard. MIDI routing and audio-device settings remain host-controlled.
 Its **Presets** and **Measurement** menus load measured-tone presets, restore
-the factory piano, and run the separate offline WAV/AIFF/AIF measurement
+the factory piano, and run the separate offline lossless-audio measurement (including the validated NCW subset)
 worker. The worker is packaged inside the VST3 bundle under
 `Contents/Resources`. See [`vst3/INSTALL.md`](vst3/INSTALL.md) for Python
 setup and Kontakt-export workflow.
