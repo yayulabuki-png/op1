@@ -85,6 +85,11 @@ bool readSignalWindow(AudioFileReader& reader, AnalysisChannel channel,
                       const SignalAnalysisProgressCallback& progress,
                       const char* stage) {
     const auto& info = reader.info();
+    if (info.channels != 1 && info.channels != 2) {
+        setError(error, "unsupported-channel-layout",
+            "Spectral analysis currently accepts mono or stereo recordings only.");
+        return false;
+    }
     if (startFrame >= stopFrame || stopFrame > info.frames) {
         setError(error, "invalid-spectral-window",
             "The requested spectral analysis window is outside the audio file.");
