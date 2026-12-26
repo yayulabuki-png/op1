@@ -47,6 +47,8 @@ struct StableNoteAnalysis {
     std::uint32_t sampleRate = 0;
     std::uint32_t channels = 0;
     std::uint64_t frames = 0;
+    AudioContainer container = AudioContainer::Unknown;
+    AudioEncoding encoding = AudioEncoding::Unknown;
     AnalysisChannel analysisChannel = AnalysisChannel::Mono;
     double durationSeconds = 0.0;
     double sampleRms = 0.0;
