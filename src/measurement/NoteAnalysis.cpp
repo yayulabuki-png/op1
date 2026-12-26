@@ -339,7 +339,6 @@ bool analyzeStablePianoNote(AudioFileReader& reader, int midi, int velocity,
         const double predictedHz = predictedPianoPartialFrequency(
             harmonic, fundamentalHz, result.inharmonicity);
         if (predictedHz >= info.sampleRate * 0.47) {
-            ++result.searchablePartialCount;
             relayProgress(progress, "Tracking stable piano partials",
                           midi, velocity, harmonic, kNativePartialCount,
                           "Above Nyquist analysis ceiling");
