@@ -19,10 +19,9 @@ folder:
 py -3 -m pip install -r ".\\PURE PIANO.vst3\\Contents\\Resources\\requirements-measurement.txt"
 ```
 
-NKI/NKM/NKB/NKX instrument and library containers are not imported or decrypted. Standalone NCW audio is supported only when it matches the reader's limited validated signatures and block layouts; unsupported variants are rejected. Use the
+NKI/NKM/NKB/NKX instrument and library containers are not imported or decrypted. Standalone NCW audio is supported only when it matches the reader's limited validated signatures and block layouts; unsupported variants are rejected. With an .nka zone map, provide a SoundFile-readable WAV/AIFF/FLAC/CAF/AU export for every NCW-referenced zone; standalone NCW support applies to the ordinary folder-measurement path without a zone map. Use the
 KSP zone exporter at `kontakt/PURE_PIANO_KONTAKT_ZONE_EXPORTER.ksp` in the
-extracted VST3 ZIP to save an .nka map, then provide authorized lossless WAV/AIFF/FLAC audio or a supported standalone NCW file
-alongside it. The importer measures root-key-transposed zone
+extracted VST3 ZIP to save an .nka map, then provide authorized lossless WAV/AIFF/FLAC audio or supported standalone NCW files in no-map folder measurement. The importer measures root-key-transposed zone
 takes and retains fades, groups and loops as metadata; round-robin takes are
 median-aggregated and are not played as rotating sample variations.
 Measured preset data is embedded in the VST3 component state so DAW projects
