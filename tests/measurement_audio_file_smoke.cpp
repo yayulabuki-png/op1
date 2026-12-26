@@ -1,6 +1,8 @@
 #include "src/measurement/AudioFile.h"
+#include "src/measurement/SignalAnalysis.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstdint>
 #include <filesystem>
@@ -114,6 +116,53 @@ int main() {
         return 1;
 
     const auto& info = reader->info();
+    AudioSummary summary;
+    SignalAnalysisError analysisError;
+    std::vector<SignalAnalysisProgress> analysisEvents;
+    if (!summarizeAudio(*reader, summary, analysisError, nullptr,
+            [&analysisEvents](const SignalAnalysisProgress& event) {
+                analysisEvents.push_back(event);
+            }))
+        return fail("streaming audio summary failed: " + analysisError.message);
+    if (!check(summary.sampleRms > 0.38 && summary.sampleRms < 0.46,
+               "streaming summary RMS is outside the expected sine-wave range") ||
+        !check(summary.audioPeak > 0.55 && summary.audioPeak < 0.65,
+               "streaming summary peak is incorrect") ||
+        !check(summary.clippingFraction == 0.0,
+               "unclipped PCM source was flagged as clipped") ||
+        !check(summary.analysisChannel == AnalysisChannel::Mono,
+               "mono source selected the wrong analysis channel"))
+        return 1;
+
+    FrameEnvelope envelope;
+    if (!computeFrameRms(*reader, summary.analysisChannel, envelope, analysisError,
+            2.5, nullptr,
+            [&analysisEvents](const SignalAnalysisProgress& event) {
+                analysisEvents.push_back(event);
+            }))
+        return fail("streaming frame RMS failed: " + analysisError.message);
+    if (!check(envelope.frameSamples == 120,
+               "2.5 ms RMS frame length is incorrect") ||
+        !check(envelope.rms.size() == 40,
+               "frame RMS did not include the expected complete frame count") ||
+        !check(onsetFromEnvelope(envelope) == 0.0,
+               "onset of a signal active at frame zero was not detected"))
+        return 1;
+    const auto sampledEnvelope = sampleEnvelopeCurve(
+        envelope, 0.0, {0.0, 0.05, 0.10});
+    if (!check(sampledEnvelope.size() == 3 &&
+               sampledEnvelope[1] > 0.0 && sampledEnvelope[2] > 0.0,
+               "envelope interpolation did not return measured levels"))
+        return 1;
+    const double decay = decayFitT20(envelope, 10);
+    if (!check(std::isfinite(decay) && decay >= 0.15 && decay <= 18.0,
+               "T20 estimator returned an invalid range"))
+        return 1;
+    if (!check(!analysisEvents.empty() &&
+               analysisEvents.back().stage == "Frame RMS complete",
+               "native analysis did not publish its terminal progress stage"))
+        return 1;
+
     if (!check(info.frames == 4800, "incorrect WAV frame count") ||
         !check(info.sampleRate == 48000, "incorrect WAV sample rate") ||
         !check(info.channels == 1, "incorrect WAV channel count") ||
@@ -162,6 +211,18 @@ int main() {
         return 1;
 
     reader.reset();
+    auto cancelledReader = AudioFileReader::open(wavePath, error);
+    if (!cancelledReader)
+        return fail("could not reopen WAV for cancellation test");
+    std::atomic<bool> cancelAnalysis {true};
+    AudioSummary cancelledSummary;
+    SignalAnalysisError cancelledError;
+    if (!check(!summarizeAudio(*cancelledReader, cancelledSummary,
+                              cancelledError, &cancelAnalysis) &&
+               cancelledError.code == "cancelled",
+               "pre-cancelled acoustic analysis did not stop cleanly"))
+        return 1;
+
     auto companded = AudioFileReader::open(compandedPath, error);
     if (!check(companded == nullptr, "μ-law audio was accepted for precision measurement") ||
         !check(error.code == "unsupported-audio-encoding" ||
