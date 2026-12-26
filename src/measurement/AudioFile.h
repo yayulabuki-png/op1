@@ -53,6 +53,10 @@ public:
     bool seekFrame(std::uint64_t frame, AudioFileError& error);
     std::uint64_t tellFrame() const noexcept;
 
+    // Performs a separate bounded whole-file pass for container-level checksums.
+    // WAV/AIFF/NCW currently have no additional whole-stream checksum contract.
+    bool verifyIntegrity(AudioFileError& error) const;
+
 private:
     struct Impl;
     explicit AudioFileReader(std::unique_ptr<Impl> impl) noexcept;
