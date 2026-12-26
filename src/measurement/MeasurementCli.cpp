@@ -332,7 +332,7 @@ int runMeasurement(const Arguments& args) {
                 pathToUtf8(temporaryPath);
             progress.update("Measurement failed", "", message,
                 0, 0, 0, 1, -1, -1, true, true);
-            std::cerr << message << '\\n';
+            std::cerr << message << '\n';
             return 2;
         }
         kontaktOptions.mapPath = args.kontaktMap;
@@ -359,7 +359,7 @@ int runMeasurement(const Arguments& args) {
                 0, static_cast<int>(kontaktMapped.errors.size()), -1, -1,
                 true, !wasCancelled, wasCancelled);
             if (!wasCancelled)
-                std::cerr << message << '\\n';
+                std::cerr << message << '\n';
             return wasCancelled ? 5 : 2;
         }
         profiles = kontaktMapped.profiles;
@@ -500,9 +500,12 @@ int runMeasurement(const Arguments& args) {
 
         measurements.push_back(std::move(measurement));
         ++successes;
+        const std::string measurementSource =
+            !args.kontaktMap.empty() ? " from a KSP Kontakt zone." :
+            (!args.sfzMap.empty() ? " from an SFZ-mapped sample." : ".");
         progress.update("Note analysis complete", currentFile,
             "Stable pitch, partial trajectories and residual-noise bands measured" +
-            std::string(args.sfzMap.empty() ? "." : " from an SFZ-mapped sample."),
+            measurementSource,
             completed, total, successes, failures,
             profile.midi, profile.velocity);
     }
@@ -556,7 +559,7 @@ int runMeasurement(const Arguments& args) {
             progress.update("Kontakt playback bank save failed", "",
                 kontaktBankError, completed, total, successes, failures,
                 -1, -1, true, true);
-            std::cerr << kontaktBankError << '\\n';
+            std::cerr << kontaktBankError << '\n';
             return 4;
         }
     }
