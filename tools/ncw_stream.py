@@ -12,10 +12,10 @@ import numpy as np
 HEADER_SIZE = 120
 BLOCK_FRAMES = 512
 FILE_SIGNATURES = (
-    b"\\x01\\xa8\\x9e\\xd6\\x31\\x01\\x00\\x00",
-    b"\\x01\\xa8\\x9e\\xd6\\x30\\x01\\x00\\x00",
+    b"\x01\xa8\x9e\xd6\x31\x01\x00\x00",
+    b"\x01\xa8\x9e\xd6\x30\x01\x00\x00",
 )
-BLOCK_SIGNATURE = b"\\x16\\x0c\\x9a\\x3e"
+BLOCK_SIGNATURE = b"\x16\x0c\x9a\x3e"
 SUPPORTED_DEPTHS = (16, 24, 32)
 
 
