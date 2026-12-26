@@ -166,6 +166,10 @@ public:
               const wchar_t* title = L"PURE PIANO  ·  Measurement") {
         close();
         progressFile_ = progressFile;
+        INITCOMMONCONTROLSEX controls {};
+        controls.dwSize = sizeof(controls);
+        controls.dwICC = ICC_PROGRESS_CLASS;
+        InitCommonControlsEx(&controls);
         if (!registerClass())
             return false;
         window_ = CreateWindowExW(
@@ -305,12 +309,11 @@ private:
         if (!state.currentFile.empty())
             setText(fileLabel_, state.currentFile);
         wchar_t note[96] {};
-        if (state.midi >= 0) {
-            swprintf_s(note, L"MIDI key: %d     Velocity: %s%d",
-                state.midi, state.velocity >= 0 ? L"" : L"—",
-                state.velocity >= 0 ? state.velocity : 0);
+        if (state.midi >= 0 && state.velocity >= 0) {
+            swprintf_s(note, L"MIDI key: %d     Velocity: %d",
+                state.midi, state.velocity);
         } else {
-            wcscpy_s(note, L"Note / velocity: —");
+            swprintf_s(note, L"Note / velocity: —");
         }
         setText(noteLabel_, note);
 
