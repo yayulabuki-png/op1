@@ -260,6 +260,7 @@ int main() {
     const auto compandedPath = root / L"companded-ulaw.wav";
     const auto fakeMp3Path = root / L"not-really-mp3.mp3";
     const auto flacPath = root / L"lossless-native-16.flac";
+    const auto badMd5FlacPath = root / L"lossless-bad-md5.flac";
     const auto flac24Path = root / L"lossless-native-24.flac";
     const auto flac32Path = root / L"lossless-native-32.flac";
     const auto ncwPath = root / L"native-raw.ncw";
@@ -291,6 +292,31 @@ int main() {
         return fail("could not write native FLAC24 fixture");
     if (!writeFlacFixture(flac32Path, flac32Samples, 32))
         return fail("could not write native FLAC32 fixture");
+
+    std::filesystem::copy_file(
+        flacPath, badMd5FlacPath,
+        std::filesystem::copy_options::overwrite_existing, filesystemError);
+    if (filesystemError)
+        return fail("could not create corrupt FLAC MD5 fixture");
+    {
+        std::fstream corrupt(
+            badMd5FlacPath, std::ios::binary | std::ios::in | std::ios::out);
+        if (!corrupt)
+            return fail("could not open corrupt FLAC MD5 fixture");
+        // Native FLAC STREAMINFO starts at byte 8. Its fixed fields occupy
+        // 18 bytes; flip one byte in the following 16-byte MD5 signature.
+        corrupt.seekg(26, std::ios::beg);
+        char md5Byte = 0;
+        corrupt.read(&md5Byte, 1);
+        if (!corrupt)
+            return fail("could not read FLAC STREAMINFO MD5 signature");
+        md5Byte ^= 0x01;
+        corrupt.seekp(26, std::ios::beg);
+        corrupt.write(&md5Byte, 1);
+        corrupt.flush();
+        if (!corrupt.good())
+            return fail("could not corrupt FLAC STREAMINFO MD5 signature");
+    }
     std::vector<std::int16_t> ncwSamples(600);
     for (std::size_t i = 0; i < ncwSamples.size(); ++i)
         ncwSamples[i] = static_cast<std::int16_t>(
@@ -682,7 +708,18 @@ int main() {
                    static_cast<double>(flacSamples[515]) / 32768.0) < 1e-12,
                "native FLAC sample-accurate seek returned incorrect samples"))
         return 1;
+    if (!flac->verifyIntegrity(error))
+        return fail("valid FLAC failed whole-stream MD5 verification: " + error.message);
     flac.reset();
+
+    auto badMd5Flac = AudioFileReader::open(badMd5FlacPath, error);
+    if (!check(badMd5Flac != nullptr,
+               "FLAC with a corrupt MD5 signature should still open: " + error.message))
+        return 1;
+    if (badMd5Flac->verifyIntegrity(error) ||
+        error.code != "flac-md5-mismatch")
+        return fail("native FLAC verifier did not reject a corrupt STREAMINFO MD5 signature");
+    badMd5Flac.reset();
 
     const auto verifyFlacDepth = [&](const std::filesystem::path& path,
                                      const std::vector<FLAC__int32>& samples,
