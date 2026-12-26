@@ -747,14 +747,8 @@ std::unique_ptr<AudioFileReader> AudioFileReader::open(
     error = {};
     std::string extension;
     if (!hasSupportedExtension(path, extension)) {
-        if (lowerAscii(path.extension().string()) == ".ncw") {
-            setError(error, "native-ncw-not-ported",
-                "NCW is recognized but its validated block decoder has not yet "
-                "been ported to the native measurement engine.");
-        } else {
-            setError(error, "unsupported-extension",
-                "Unsupported audio filename extension: " + pathForMessage(path));
-        }
+        setError(error, "unsupported-extension",
+            "Unsupported audio filename extension: " + pathForMessage(path));
         return nullptr;
     }
     if (extension == ".flac") {
