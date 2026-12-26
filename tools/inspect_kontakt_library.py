@@ -450,6 +450,26 @@ def inventory_library(
     }
 
 
+def _find_library_instrument_files(
+    root: Path,
+) -> tuple[list[Path], list[Path]]:
+    """Find NKI and NICNT files without relying on case-sensitive glob patterns."""
+    nicnt_files: list[Path] = []
+    nki_files: list[Path] = []
+    for candidate in root.rglob("*"):
+        try:
+            if candidate.is_symlink() or not candidate.is_file():
+                continue
+        except OSError:
+            continue
+        extension = candidate.suffix.lower()
+        if extension == ".nicnt":
+            nicnt_files.append(candidate)
+        elif extension == ".nki":
+            nki_files.append(candidate)
+    return sorted(nicnt_files), sorted(nki_files)
+
+
 def inspect_library(
     path: Path,
     include_inventory: bool = True,
@@ -463,12 +483,11 @@ def inspect_library(
 
     if path.is_dir():
         root = path
-        nicnt_files = sorted(root.rglob("*.nicnt"))
-        nki_files = sorted(root.rglob("*.nki"))
+        nicnt_files, nki_files = _find_library_instrument_files(root)
     elif path.suffix.lower() == ".nicnt":
         root = path.parent
         nicnt_files = [path]
-        nki_files = sorted(root.rglob("*.nki"))
+        _, nki_files = _find_library_instrument_files(root)
     elif path.suffix.lower() == ".nki":
         root = path.parent
         # NKI files commonly live in an Instruments subfolder. Walk upward to
@@ -483,8 +502,7 @@ def inspect_library(
                     break
             except OSError:
                 continue
-        nicnt_files = sorted(root.rglob("*.nicnt"))
-        nki_files = sorted(root.rglob("*.nki"))
+        nicnt_files, nki_files = _find_library_instrument_files(root)
         if path not in nki_files:
             nki_files.insert(0, path)
     else:
