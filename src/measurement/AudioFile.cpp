@@ -89,7 +89,7 @@ sf_count_t virtualFileTell(void* userData) {
     return fileTell(static_cast<FileHandle>(userData));
 }
 
-const SF_VIRTUAL_IO& virtualIo() {
+SF_VIRTUAL_IO& virtualIo() {
     static const SF_VIRTUAL_IO value {
         &virtualFileLength,
         &virtualFileSeek,
@@ -235,6 +235,13 @@ std::unique_ptr<AudioFileReader> AudioFileReader::open(
             setError(error, "unsupported-extension",
                 "Unsupported audio filename extension: " + pathForMessage(path));
         }
+        return nullptr;
+    }
+    if (extension == ".flac") {
+        setError(error, "native-flac-codec-pending",
+            "FLAC is recognized by the library scanner, but this build has not "
+            "yet enabled the native FLAC codec. Use a linear PCM/IEEE-float "
+            "recording until the codec-enabled native build is available.");
         return nullptr;
     }
 
