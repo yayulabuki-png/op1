@@ -204,6 +204,11 @@ int wmain(int argc, wchar_t** argv) {
             "\"source_sha256\":",
             "\"source_files\":",
             "\"A4_vel80.wav\"",
+            "\"dc_offset\":",
+            "\"dc_offset_to_rms\":",
+            "\"spectral_centroid_hz\":",
+            "\"spectral_flatness\":",
+            "\"mid_side_cancellation_db\":",
             "\"key_coverage_count\": 1",
             "\"contains_pcm_audio\": false"}) {
         if (auditJson.find(token) == std::string::npos)
