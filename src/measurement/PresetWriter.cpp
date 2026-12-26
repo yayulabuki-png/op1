@@ -1,6 +1,5 @@
 #include "src/measurement/PresetWriter.h"
 
-#include "src/engine/PresetFile.h"
 
 #include <algorithm>
 #include <array>
@@ -8,6 +7,7 @@
 #include <cstring>
 #include <fstream>
 #include <map>
+#include <limits>
 #include <numeric>
 #include <string>
 #include <system_error>
@@ -30,6 +30,8 @@ constexpr std::uint32_t kEnvelopePoints = 27;
 constexpr std::uint32_t kPartialPoints = 22;
 constexpr std::uint32_t kNoiseBands = 10;
 constexpr std::uint32_t kBodyModes = 24;
+constexpr double kMinPartialFrequencyRatio = 0.25;
+constexpr double kMaxPartialFrequencyRatio = 65.0;
 
 void setError(PresetWriteError& error, const char* code,
               std::string message) {
@@ -140,8 +142,8 @@ bool writePartial(std::ostream& stream, const StablePartial& partial,
             partial.trajectory.amplitude[i], 0.0, 4.0);
         ratios[i] = std::clamp(
             partial.trajectory.frequencyRatio[i],
-            static_cast<double>(detail::kMinPartialFrequencyRatio),
-            static_cast<double>(detail::kMaxPartialFrequencyRatio));
+            kMinPartialFrequencyRatio,
+            kMaxPartialFrequencyRatio);
         stereo[i] = std::clamp(
             partial.trajectory.stereo[i], -0.85, 0.85);
         energy += amplitudes[i] * amplitudes[i];
