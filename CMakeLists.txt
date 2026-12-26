@@ -36,6 +36,7 @@ if(WIN32)
   add_library(fmvst_measurement_audio STATIC
     "${CMAKE_CURRENT_SOURCE_DIR}/src/measurement/AudioFile.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/measurement/Profiles.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/measurement/SignalAnalysis.cpp"
   )
   target_compile_features(fmvst_measurement_audio PUBLIC cxx_std_17)
   target_include_directories(fmvst_measurement_audio PUBLIC
