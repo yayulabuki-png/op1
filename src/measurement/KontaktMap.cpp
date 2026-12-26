@@ -122,6 +122,7 @@ bool parseInteger(const std::string& text, const char* label,
                std::isspace(static_cast<unsigned char>(text[used])))
             ++used;
         if (used != text.size() || !std::isfinite(parsed) ||
+            std::trunc(parsed) != parsed ||
             parsed < static_cast<double>(std::numeric_limits<std::int32_t>::min()) ||
             parsed > static_cast<double>(std::numeric_limits<std::int32_t>::max())) {
             error = std::string("Kontakt map has an invalid ") + label + ": " + text;
@@ -570,18 +571,24 @@ KontaktMapResult prepareKontaktProfiles(
         }
     }
 
-    for (const auto& pending : loops) {
+    std::vector<PendingLoop> orderedLoops = loops;
+    std::sort(orderedLoops.begin(), orderedLoops.end(),
+        [](const PendingLoop& left, const PendingLoop& right) {
+            if (left.zoneId != right.zoneId)
+                return left.zoneId < right.zoneId;
+            return left.loopIndex < right.loopIndex;
+        });
+    for (std::size_t i = 0; i < orderedLoops.size(); ++i) {
+        const auto& pending = orderedLoops[i];
+        if (i > 0 && orderedLoops[i - 1].zoneId == pending.zoneId &&
+            orderedLoops[i - 1].loopIndex == pending.loopIndex)
+            return fail("Duplicate Kontakt loop index " +
+                std::to_string(pending.loopIndex) + " for zone " +
+                std::to_string(pending.zoneId) + ".");
         auto found = zones.find(pending.zoneId);
         if (found == zones.end())
             continue;
         auto& zoneLoops = found->second.loops;
-        if (std::any_of(zoneLoops.begin(), zoneLoops.end(),
-            [&](const KontaktLoop& loop) {
-                return loop.start == pending.loop.start &&
-                       loop.mode == pending.loop.mode;
-            }))
-            return fail("Duplicate Kontakt loop metadata for zone " +
-                std::to_string(pending.zoneId) + ".");
         if (zoneLoops.size() >= kMaximumLoopsPerZone)
             return fail("Kontakt zone " + std::to_string(pending.zoneId) +
                 " has more than eight loop records.");
