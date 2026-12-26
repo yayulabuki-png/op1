@@ -1536,7 +1536,7 @@ private:
                 swprintf_s(message,
                     L"Audio measurement failed (exit code %lu).\n"
                     L"Review measurement-engine.log in the PURE PIANO folder.\n"
-                    L"Input files must be isolated note recordings with a MIDI/velocity mapping.",
+                    L"Input files must be isolated note recordings. Select an SFZ map directly, use recognizable filenames, or supply a CSV only for unmapped audio folders.",
                     exitCode);
             }
             setStatus(L"Measurement failed; the previous tone remains active.");
