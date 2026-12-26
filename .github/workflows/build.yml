@@ -315,11 +315,20 @@ jobs:
           New-Item -ItemType Directory -Path $packageRoot | Out-Null
           New-Item -ItemType Directory -Force -Path (Join-Path $packageRoot 'measurement_engine') | Out-Null
           New-Item -ItemType Directory -Force -Path (Join-Path $packageRoot 'tools') | Out-Null
-          New-Item -ItemType Directory -Force -Path (Join-Path $packageRoot 'kontakt') | Out-Null
           Copy-Item -LiteralPath $app.Path -Destination (Join-Path $packageRoot 'PURE PIANO.exe')
           Copy-Item -LiteralPath 'standalone/README.md' -Destination $packageRoot
           Copy-Item -LiteralPath 'standalone/INSTALL.md' -Destination $packageRoot
-          Copy-Item -LiteralPath 'kontakt/PURE_PIANO_KONTAKT_ZONE_EXPORTER.ksp' -Destination (Join-Path $packageRoot 'kontakt')
+          # The KSP zone exporter is an optional Kontakt-only workflow. The
+          # ordinary WAV/AIFF/FLAC measurement worker must package without it.
+          $kontaktExporter = 'kontakt/PURE_PIANO_KONTAKT_ZONE_EXPORTER.ksp'
+          if (Test-Path -LiteralPath $kontaktExporter) {
+            $kontaktPackage = Join-Path $packageRoot 'kontakt'
+            New-Item -ItemType Directory -Force -Path $kontaktPackage | Out-Null
+            Copy-Item -LiteralPath $kontaktExporter -Destination $kontaktPackage
+            Write-Host 'Optional Kontakt zone exporter included.'
+          } else {
+            Write-Host 'Optional Kontakt zone exporter absent; WAV/AIFF/FLAC measurement remains available.'
+          }
           Copy-Item -LiteralPath 'THIRD_PARTY_NOTICES.md' -Destination $packageRoot
           Copy-Item -LiteralPath 'requirements-measurement.txt' -Destination $packageRoot
           Copy-Item -Path 'measurement_engine/*' -Destination (Join-Path $packageRoot 'measurement_engine') -Recurse -Force
@@ -410,9 +419,18 @@ jobs:
             Remove-Item $packageRoot -Recurse -Force
           }
           New-Item -ItemType Directory -Path $packageRoot | Out-Null
-          New-Item -ItemType Directory -Force -Path (Join-Path $packageRoot 'kontakt') | Out-Null
           Copy-Item -LiteralPath $bundle.FullName -Destination $packageRoot -Recurse
-          Copy-Item -LiteralPath 'kontakt/PURE_PIANO_KONTAKT_ZONE_EXPORTER.ksp' -Destination (Join-Path $packageRoot 'kontakt')
+          # KSP metadata import is optional and is not part of the standard audio
+          # measurement worker or the VST3 binary.
+          $kontaktExporter = 'kontakt/PURE_PIANO_KONTAKT_ZONE_EXPORTER.ksp'
+          if (Test-Path -LiteralPath $kontaktExporter) {
+            $kontaktPackage = Join-Path $packageRoot 'kontakt'
+            New-Item -ItemType Directory -Force -Path $kontaktPackage | Out-Null
+            Copy-Item -LiteralPath $kontaktExporter -Destination $kontaktPackage
+            Write-Host 'Optional Kontakt zone exporter included.'
+          } else {
+            Write-Host 'Optional Kontakt zone exporter absent; VST3 audio measurement remains available.'
+          }
           Copy-Item -LiteralPath 'tools/install_vst3.ps1' -Destination $packageRoot
           Copy-Item -LiteralPath 'tools/uninstall_vst3.ps1' -Destination $packageRoot
           Copy-Item -LiteralPath 'vst3/INSTALL.md' -Destination $packageRoot
