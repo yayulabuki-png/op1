@@ -10,6 +10,11 @@ namespace detail {
 inline double finiteOr(double value, double fallback) {
     return std::isfinite(value) ? value : fallback;
 }
+
+// Non-finite samples must not enter recirculating delay or feedback state.
+inline float finiteSample(float sample) noexcept {
+    return std::isfinite(sample) ? sample : 0.f;
+}
 inline double safeSampleRate(double rate) {
     return std::isfinite(rate) && rate >= 8000.0 && rate <= 384000.0
         ? rate : 48000.0;
@@ -52,6 +57,7 @@ public:
 
     void process(float in, float& l, float& r) {
         if (!prepared || buf.empty()) return;
+        in = detail::finiteSample(in);
         buf[wr] = in + fed * feedback;
         phase += lfo / sr;
         if (phase >= 1.0) phase -= std::floor(phase);
@@ -106,6 +112,7 @@ public:
 
     void process(float in, float& l, float& r) {
         if (!prepared || buf[0].empty() || buf[1].empty()) return;
+        in = detail::finiteSample(in);
         const int n = static_cast<int>(buf[0].size());
         const float a = read(0, timeL), b = read(1, timeR);
         lp[0] += 0.45f * (a - lp[0]);
@@ -175,6 +182,7 @@ public:
 
     void process(float in, float& l, float& r) {
         if (!prepared) return;
+        in = detail::finiteSample(in);
         input.put(in);
         float er[2] = {0.f, 0.f};
         for (int c = 0; c < 2; ++c)

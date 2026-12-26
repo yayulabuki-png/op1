@@ -54,6 +54,45 @@ int main() {
         }
     }
 
+    // A malformed sample must not poison a delay line after it has left the
+    // input. Exercise each effect beyond its longest configured tap so this
+    // catches delayed and feedback-propagated NaN/Inf, not just immediate output.
+    {
+        constexpr double rate = 48000.0;
+        fmvst::Chorus chorus;
+        fmvst::Echo echo;
+        fmvst::Reverb reverb;
+        chorus.prepare(rate);
+        chorus.set(0.8, 0.004, 0.012, 0.35);
+        echo.prepare(rate);
+        echo.set(0.20, 0.31, 0.60);
+        reverb.prepare(rate, 2.4, 4500.0);
+
+        for (int i = 0; i < int(rate * 2.0); ++i) {
+            const float input = i == 0 ? NAN :
+                (i == 1 ? INFINITY : (i == 2 ? -INFINITY : 0.f));
+            float chorusL = 0.f, chorusR = 0.f;
+            float echoL = 0.f, echoR = 0.f;
+            float reverbL = 0.f, reverbR = 0.f;
+            chorus.process(input, chorusL, chorusR);
+            echo.process(input, echoL, echoR);
+            reverb.process(input, reverbL, reverbR);
+
+            if (!std::isfinite(chorusL) || !std::isfinite(chorusR)) {
+                std::fprintf(stderr, "Chorus retained a non-finite input in its delay state.\n");
+                return 4;
+            }
+            if (!std::isfinite(echoL) || !std::isfinite(echoR)) {
+                std::fprintf(stderr, "Echo retained a non-finite input in its feedback state.\n");
+                return 5;
+            }
+            if (!std::isfinite(reverbL) || !std::isfinite(reverbR)) {
+                std::fprintf(stderr, "Reverb retained a non-finite input in its feedback network.\n");
+                return 6;
+            }
+        }
+    }
+
     std::puts("Fractional-delay DSP tests passed.");
     return 0;
 }
