@@ -128,11 +128,13 @@ volume=-1
 
             sfz.write_text(
                 "<region>\nsample=A4.wav\npitch_keycenter=69\nkey=69\n"
-                "<region>\nsample=A4.wav\npitch_keycenter=69\nkey=69\n",
+                "lovel=1\nhivel=80\n"
+                "<region>\nsample=A4.wav\npitch_keycenter=69\nkey=69\n"
+                "lovel=64\nhivel=127\n",
                 encoding="utf-8",
             )
             regions, _ = parse_sfz(sfz, root)
-            with self.assertRaisesRegex(ValueError, "Overlapping SFZ layers"):
+            with self.assertRaisesRegex(ValueError, "Overlapping SFZ velocity ranges"):
                 expand_sfz_profiles(regions)
 
     def test_transformed_sfZ_audio_preserves_float64_source_precision(self):
