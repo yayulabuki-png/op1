@@ -79,9 +79,9 @@ bool writeMap(const std::filesystem::path& path,
                << "GROUP|2|" << cycleClass << "\n";
     }
     stream << "ZONE|1|42|" << sample
-           << "|.wav|60|60|60|1|127|0|0|0|0|25|-150|250|1|256|1792|0|48000\n"
+           << "|.wav|21|108|60|1|127|0|0|0|0|25|-150|250|1|256|1792|0|48000\n"
            << "ZONE|2|43|" << sample
-           << "|.wav|60|60|60|1|127|0|0|0|0|-10|0|-250|2|256|1792|0|48000\n"
+           << "|.wav|21|108|60|1|127|0|0|0|0|-10|0|-250|2|256|1792|0|48000\n"
            << "LOOP|42|0|1|256|512|10000|0|0\n"
            << "LOOP|43|0|2|768|512|5000|3|5\n";
     if (!additional.empty())
@@ -112,6 +112,8 @@ int main() {
     const auto samplePath = samples / L"Kontakt Test Tone.wav";
     if (!writeTone(samplePath, 2048))
         return fail("could not write PCM fixture");
+    // Each exported root-note sample is intended to cover the supported
+    // 88-key range; rootKey remains C4 so the importer must render transposed keys.
     if (!writeMap(mapPath, "Kontakt Test Tone.wav"))
         return fail("could not write KSP zone-map fixture");
 

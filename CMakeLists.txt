@@ -107,6 +107,13 @@ if(WIN32)
   target_link_libraries(pure_piano_measurement_cli PRIVATE
     fmvst_measurement_audio
   )
+  if(MSVC)
+    # Native analysis keeps several fixed-size partial-trajectory work arrays
+    # on the worker's main thread stack. Reserve the same 8 MiB used by the
+    # large-model engine tests so a real library measurement cannot overflow
+    # the Windows executable's 1 MiB default stack.
+    target_link_options(pure_piano_measurement_cli PRIVATE "/STACK:8388608")
+  endif()
 endif()
 
 
