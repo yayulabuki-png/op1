@@ -616,6 +616,12 @@ bool analyzeStablePianoNote(AudioFileReader& reader, int midi, int velocity,
     result.stereoCorrelation = summary.stereoCorrelation;
     result.stereoWidthDb = db(summary.sideRms /
         std::max(summary.midRms, 1e-15));
+    result.dcOffset = selectedChannelMean(summary, summary.analysisChannel);
+    result.dcOffsetToRms = std::abs(result.dcOffset) /
+        std::max(result.sampleRms, 1e-15);
+    result.midSideCancellationDb = info.channels == 2
+        ? db(summary.midRms / std::max(summary.sideRms, 1e-15))
+        : 0.0;
     relayProgress(progress, "Source audio summarized", midi, velocity, 1, 1);
 
     FrameEnvelope envelope;
@@ -703,6 +709,29 @@ bool analyzeStablePianoNote(AudioFileReader& reader, int midi, int velocity,
                 spectralError.message);
             return false;
         }
+    }
+
+    double magnitudeSum = 0.0;
+    double weightedFrequency = 0.0;
+    double logMagnitudeSum = 0.0;
+    std::size_t spectralBinCount = 0;
+    for (std::size_t bin = 1; bin < stableSpectrum.amplitude.size(); ++bin) {
+        const double magnitude = std::max(stableSpectrum.amplitude[bin], 1e-30);
+        const double frequency =
+            static_cast<double>(bin) * stableSpectrum.frequencyResolution;
+        magnitudeSum += magnitude;
+        weightedFrequency += frequency * magnitude;
+        logMagnitudeSum += std::log(magnitude);
+        ++spectralBinCount;
+    }
+    if (magnitudeSum > 0.0 && spectralBinCount != 0) {
+        result.spectralCentroidHz = weightedFrequency / magnitudeSum;
+        const double arithmeticMean =
+            magnitudeSum / static_cast<double>(spectralBinCount);
+        const double geometricMean = std::exp(
+            logMagnitudeSum / static_cast<double>(spectralBinCount));
+        result.spectralFlatness = clamp(
+            geometricMean / std::max(arithmeticMean, 1e-30), 0.0, 1.0);
     }
 
     SpectralPeak fundamental;
