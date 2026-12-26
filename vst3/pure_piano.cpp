@@ -1130,9 +1130,9 @@ private:
                                  DEFAULT_PITCH, L"Segoe UI");
 
         presetsButton_ = makeControl(L"BUTTON", L"PRESETS  ▾",
-                                     BS_PUSHBUTTON | WS_TABSTOP, kPresetsButton);
+                                     BS_PUSHBUTTON | BS_OWNERDRAW | WS_TABSTOP, kPresetsButton);
         measurementButton_ = makeControl(L"BUTTON", L"MEASURE LIBRARY  ▾",
-                                          BS_PUSHBUTTON | WS_TABSTOP,
+                                          BS_PUSHBUTTON | BS_OWNERDRAW | WS_TABSTOP,
                                           kMeasurementButton);
         hostLabel_ = makeControl(L"STATIC", L"MIDI INPUT  |  FROM HOST",
                                  SS_LEFT | SS_CENTERIMAGE, 8110);
@@ -1183,7 +1183,7 @@ private:
         place(measurementButton_, 148, 18, 154, 30);
         place(hostLabel_, 330, 18, 250, 30);
         place(microphoneCombo_, 590, 18, 208, 220);
-        place(statusLabel_, 22, 79, 776, 28);
+        place(statusLabel_, 292, 72, 506, 34);
 
         for (auto& slider : sliders_) {
             place(slider.label, slider.x, slider.y, 290, 18);
@@ -1665,31 +1665,99 @@ private:
         switch (message) {
             case WM_ERASEBKGND:
                 return 1;
+            case WM_CTLCOLORSTATIC: {
+                HDC dc = reinterpret_cast<HDC>(wParam);
+                const HWND control = reinterpret_cast<HWND>(lParam);
+                SetBkMode(dc, TRANSPARENT);
+                SetTextColor(dc, control == statusLabel_
+                    ? RGB(151, 218, 202) : RGB(198, 211, 224));
+                return reinterpret_cast<LRESULT>(GetStockObject(NULL_BRUSH));
+            }
+            case WM_DRAWITEM: {
+                auto* item = reinterpret_cast<DRAWITEMSTRUCT*>(lParam);
+                if (item == nullptr ||
+                    (item->CtlID != kPresetsButton &&
+                     item->CtlID != kMeasurementButton))
+                    break;
+                const bool primary = item->CtlID == kMeasurementButton;
+                const bool pressed = (item->itemState & ODS_SELECTED) != 0;
+                const bool disabled = (item->itemState & ODS_DISABLED) != 0;
+                const COLORREF fill = disabled ? RGB(31, 39, 49)
+                    : (primary
+                        ? (pressed ? RGB(48, 135, 128) : RGB(55, 157, 145))
+                        : (pressed ? RGB(42, 61, 78) : RGB(31, 46, 62)));
+                const COLORREF outline = primary
+                    ? RGB(105, 220, 194) : RGB(67, 91, 112);
+                HBRUSH brush = CreateSolidBrush(fill);
+                HPEN pen = CreatePen(PS_SOLID, 1, outline);
+                HGDIOBJ oldBrush = SelectObject(item->hDC, brush);
+                HGDIOBJ oldPen = SelectObject(item->hDC, pen);
+                RoundRect(item->hDC, item->rcItem.left, item->rcItem.top,
+                    item->rcItem.right, item->rcItem.bottom, 9, 9);
+                SelectObject(item->hDC, oldBrush);
+                SelectObject(item->hDC, oldPen);
+                DeleteObject(brush);
+                DeleteObject(pen);
+
+                wchar_t caption[96] {};
+                GetWindowTextW(item->hwndItem, caption,
+                               static_cast<int>(std::size(caption)));
+                SetBkMode(item->hDC, TRANSPARENT);
+                SetTextColor(item->hDC, disabled
+                    ? RGB(120, 132, 145) : RGB(241, 247, 250));
+                RECT text = item->rcItem;
+                InflateRect(&text, -7, 0);
+                DrawTextW(item->hDC, caption, -1, &text,
+                    DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+                if ((item->itemState & ODS_FOCUS) != 0)
+                    DrawFocusRect(item->hDC, &text);
+                return TRUE;
+            }
             case WM_PAINT: {
                 PAINTSTRUCT paint {};
                 HDC dc = BeginPaint(hwnd_, &paint);
                 RECT client {};
                 GetClientRect(hwnd_, &client);
-                HBRUSH background = CreateSolidBrush(RGB(16, 23, 33));
+                HBRUSH background = CreateSolidBrush(RGB(13, 19, 29));
                 FillRect(dc, &client, background);
-                DeleteObject(background);
                 RECT header {0, 0, kEditorWidth, 60};
-                HBRUSH panel = CreateSolidBrush(RGB(24, 33, 45));
-                FillRect(dc, &header, panel);
-                DeleteObject(panel);
+                HBRUSH headerBrush = CreateSolidBrush(RGB(21, 30, 43));
+                FillRect(dc, &header, headerBrush);
+
+                HBRUSH accent = CreateSolidBrush(RGB(76, 202, 177));
+                RECT accentLine {0, 0, kEditorWidth, 4};
+                FillRect(dc, &accentLine, accent);
+
+                HBRUSH card = CreateSolidBrush(RGB(21, 31, 44));
+                HPEN border = CreatePen(PS_SOLID, 1, RGB(48, 66, 84));
+                HGDIOBJ oldBrush = SelectObject(dc, card);
+                HGDIOBJ oldPen = SelectObject(dc, border);
+                RoundRect(dc, 16, 64, 804, 132, 12, 12);
+                RoundRect(dc, 16, 138, 400, 438, 10, 10);
+                RoundRect(dc, 406, 138, 804, 438, 10, 10);
+                RoundRect(dc, 16, 444, 804, 584, 10, 10);
+                SelectObject(dc, oldBrush);
+                SelectObject(dc, oldPen);
+
                 SetBkMode(dc, TRANSPARENT);
                 SetTextColor(dc, RGB(242, 246, 250));
                 HGDIOBJ oldFont = titleFont_ != nullptr
                     ? SelectObject(dc, titleFont_) : nullptr;
-                RECT title {330, 66, 798, 100};
+                RECT title {28, 70, 280, 104};
                 DrawTextW(dc, L"PURE PIANO", -1, &title,
-                          DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
+                          DT_LEFT | DT_VCENTER | DT_SINGLELINE);
                 if (oldFont != nullptr)
                     SelectObject(dc, oldFont);
-                SetTextColor(dc, RGB(145, 164, 181));
-                RECT subtitle {22, 112, 798, 132};
-                DrawTextW(dc, L"MEASURED ACOUSTIC MODEL  |  128-VOICE ENGINE",
+                SetTextColor(dc, RGB(145, 173, 190));
+                RECT subtitle {29, 106, 780, 127};
+                DrawTextW(dc, L"MEASURED ACOUSTIC MODEL  ·  128-VOICE ENGINE",
                           -1, &subtitle, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+
+                DeleteObject(border);
+                DeleteObject(card);
+                DeleteObject(accent);
+                DeleteObject(headerBrush);
+                DeleteObject(background);
                 drawKeyboard(dc);
                 EndPaint(hwnd_, &paint);
                 return 0;
