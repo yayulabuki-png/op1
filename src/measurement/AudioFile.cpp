@@ -964,6 +964,7 @@ FLAC__StreamDecoderWriteStatus flacVerifyWriteCallback(
 }
 
 bool verifyFlacIntegrity(const std::filesystem::path& path,
+                        const AudioFileInfo& expectedInfo,
                         AudioFileError& error) {
     error = {};
     FileHandle file = openBinaryFile(path);
@@ -1005,6 +1006,15 @@ bool verifyFlacIntegrity(const std::filesystem::path& path,
     const bool md5Valid = FLAC__stream_decoder_finish(decoder);
     FLAC__stream_decoder_delete(decoder);
 
+    if (!state.streamInfoReceived ||
+        state.channels != expectedInfo.channels ||
+        state.sampleRate != expectedInfo.sampleRate ||
+        state.bitsPerSample != expectedInfo.bitsPerSample ||
+        state.totalFrames != expectedInfo.frames) {
+        setError(error, "flac-integrity-metadata-changed",
+            "FLAC STREAMINFO changed after the audio profile was opened.");
+        return false;
+    }
     if (!state.callbackError.empty()) {
         setError(error, "flac-integrity-frame-invalid",
             "FLAC whole-stream validation failed: " + state.callbackError);
@@ -1380,6 +1390,18 @@ std::uint64_t AudioFileReader::tellFrame() const noexcept {
         return impl_->flac->position;
     return impl_->position < 0
         ? 0 : static_cast<std::uint64_t>(impl_->position);
+}
+
+bool AudioFileReader::verifyIntegrity(AudioFileError& error) const {
+    error = {};
+    if (impl_ == nullptr) {
+        setError(error, "reader-not-open",
+            "Audio reader is not open for integrity verification.");
+        return false;
+    }
+    if (impl_->fileInfo.container != AudioContainer::Flac)
+        return true;
+    return verifyFlacIntegrity(impl_->sourcePath, impl_->fileInfo, error);
 }
 
 } // namespace fmvst::measurement
