@@ -20,6 +20,7 @@
 #include <cmath>
 #include <cstdint>
 #include <filesystem>
+#include <iterator>
 #include <mutex>
 #include <vector>
 #include <string>
@@ -1492,7 +1493,9 @@ private:
         CloseHandle(process.hThread);
         measurementProcess_ = process.hProcess;
         measurementExitCode_ = STILL_ACTIVE;
-        setStatus(L"Measurement engine running outside the audio callback...");
+        const std::wstring progress =
+            L"Measuring library: " + inputFolder.filename().wstring();
+        setStatus(progress.c_str());
     }
 
     void pollMeasurement() {
