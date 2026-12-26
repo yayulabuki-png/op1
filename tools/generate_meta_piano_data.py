@@ -1333,6 +1333,105 @@ def read_expected_checksums(zf: zipfile.ZipFile) -> dict[str, str]:
     return expected
 
 
+def measurement_detail_record(item: dict) -> dict:
+    """Build one JSON record for a measured note without copying its data arrays."""
+    return {
+        "file": item["file"],
+        "midi": item["midi"],
+        "velocity_layer": item["layer"],
+        "sha256": item["sha256"],
+        "sample_rate": item["sample_rate"],
+        "subtype": item["subtype"],
+        "channels": item["channels"],
+        "stable_fft_window_seconds": item["stable_fft_window_seconds"],
+        "partial_amplitude_window_seconds": item["partial_amplitude_window_seconds"],
+        "frequency_tracking_window_seconds": item["frequency_tracking_window_seconds"],
+        "onset_seconds": item["onset_seconds"],
+        "onset_frame": item["onset_frame"],
+        "duration_seconds": item["duration"],
+        "peak_dbfs": item["peak_dbfs"],
+        "sample_rms": item["sample_rms"],
+        "pitch_cents": item["pitch_cents"],
+        "partial_detected_count": item["partial_detected_count"],
+        "partial_searchable_count": item["partial_searchable_count"],
+        "partial_detection_ratio": item["partial_detection_ratio"],
+        "sustain_gain": item["sustain_gain"],
+        "inharmonicity": item["inharmonicity"],
+        "attack_seconds": item["attack"],
+        "decay_t20_seconds": item["decay_t20"],
+        "stereo_correlation": item["stereo_corr"],
+        "stereo_width_db": item["stereo_width_db"],
+        "envelope_rms_relative_to_sample_rms": item["envelope"],
+        "partials": item["partials"],
+        "partial_decay_fit_points": [
+            partial["decay_fit_points"] if partial is not None else 0
+            for partial in item["partials"]
+        ],
+        "partial_decay_t20_fitted": [
+            partial["decay_t20_fitted"] if partial is not None else False
+            for partial in item["partials"]
+        ],
+        "noise_band_rms_relative_to_sample_rms": item["noise"],
+        "noise_band_stereo_balance": item["noise_stereo"],
+        "body_mode_excitation": item["body_modes"],
+        "body_mode_stereo_balance": item["body_pan"],
+    }
+
+
+def write_measurement_details(
+    measurements: list[dict],
+    output: Path,
+    archive_name: str,
+    source_zip_sha256: str,
+    body_mode_frequencies_hz,
+) -> None:
+    """Write the detailed dataset record-by-record to avoid one giant JSON string."""
+    output.parent.mkdir(parents=True, exist_ok=True)
+    metadata = {
+        "source_release": RELEASE_TAG,
+        "source_archive": archive_name,
+        "source_zip_sha256": source_zip_sha256,
+        "measurement_schema": {
+            "partial_count": PARTIAL_COUNT,
+            "sustain_gain_calibration_time_seconds": 0.33,
+            "partial_decay_t20_fit": {
+                "start_seconds": 0.20,
+                "end_seconds": 10.5,
+                "minimum_peak_relative_level": 0.015,
+                "minimum_points": 4,
+                "fallback": "note_decay_t20",
+            },
+            "exponential_t20_to_t60_factor": 3.0,
+            "partial_amplitude_window_range_seconds": [
+                MIN_PARTIAL_WINDOW_SECONDS, TRACK_WINDOW_SECONDS
+            ],
+            "partial_time_seconds": PARTIAL_TIMES,
+            "envelope_time_seconds": ENVELOPE_TIMES,
+            "noise_band_edges_hz": NOISE_EDGES,
+            "body_mode_frequencies_hz": body_mode_frequencies_hz,
+        },
+    }
+    encoder_options = {
+        "separators": (",", ":"),
+        "ensure_ascii": False,
+        "allow_nan": False,
+    }
+    with output.open("w", encoding="utf-8") as stream:
+        stream.write("{")
+        for index, (key, value) in enumerate(metadata.items()):
+            if index:
+                stream.write(",")
+            json.dump(key, stream, ensure_ascii=False)
+            stream.write(":")
+            json.dump(value, stream, **encoder_options)
+        stream.write(',"samples":[')
+        for index, item in enumerate(measurements):
+            if index:
+                stream.write(",")
+            json.dump(measurement_detail_record(item), stream, **encoder_options)
+        stream.write("]}\\n")
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--input", type=Path, help="full Meta Piano WAV release ZIP")
@@ -1462,74 +1561,13 @@ def main():
         args.report.parent.mkdir(parents=True, exist_ok=True)
         args.report.write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
     if args.measurements:
-        args.measurements.parent.mkdir(parents=True, exist_ok=True)
-        details = {
-            "source_release": RELEASE_TAG,
-            "source_archive": archive.name,
-            "source_zip_sha256": result["source_zip_sha256"],
-            "measurement_schema": {
-                "partial_count": PARTIAL_COUNT,
-                "sustain_gain_calibration_time_seconds": 0.33,
-                "partial_decay_t20_fit": {
-                    "start_seconds": 0.20,
-                    "end_seconds": 10.5,
-                    "minimum_peak_relative_level": 0.015,
-                    "minimum_points": 4,
-                    "fallback": "note_decay_t20",
-                },
-                "exponential_t20_to_t60_factor": 3.0,
-                "partial_amplitude_window_range_seconds": [MIN_PARTIAL_WINDOW_SECONDS, TRACK_WINDOW_SECONDS],
-                "partial_time_seconds": PARTIAL_TIMES,
-                "envelope_time_seconds": ENVELOPE_TIMES,
-                "noise_band_edges_hz": NOISE_EDGES,
-                "body_mode_frequencies_hz": result["body_modes_hz"],
-            },
-            "samples": [],
-        }
-        for item in measurements:
-            details["samples"].append({
-                "file": item["file"],
-                "midi": item["midi"],
-                "velocity_layer": item["layer"],
-                "sha256": item["sha256"],
-                "sample_rate": item["sample_rate"],
-                "subtype": item["subtype"],
-                "channels": item["channels"],
-                "stable_fft_window_seconds": item["stable_fft_window_seconds"],
-                "partial_amplitude_window_seconds": item["partial_amplitude_window_seconds"],
-                "frequency_tracking_window_seconds": item["frequency_tracking_window_seconds"],
-                "onset_seconds": item["onset_seconds"],
-                "onset_frame": item["onset_frame"],
-                "duration_seconds": item["duration"],
-                "peak_dbfs": item["peak_dbfs"],
-                "sample_rms": item["sample_rms"],
-                "pitch_cents": item["pitch_cents"],
-                "partial_detected_count": item["partial_detected_count"],
-                "partial_searchable_count": item["partial_searchable_count"],
-                "partial_detection_ratio": item["partial_detection_ratio"],
-                "sustain_gain": item["sustain_gain"],
-                "inharmonicity": item["inharmonicity"],
-                "attack_seconds": item["attack"],
-                "decay_t20_seconds": item["decay_t20"],
-                "stereo_correlation": item["stereo_corr"],
-                "stereo_width_db": item["stereo_width_db"],
-                "envelope_rms_relative_to_sample_rms": item["envelope"],
-                "partials": item["partials"],
-                "partial_decay_fit_points": [
-                    p["decay_fit_points"] if p is not None else 0
-                    for p in item["partials"]
-                ],
-                "partial_decay_t20_fitted": [
-                    p["decay_t20_fitted"] if p is not None else False
-                    for p in item["partials"]
-                ],
-                "noise_band_rms_relative_to_sample_rms": item["noise"],
-                "noise_band_stereo_balance": item["noise_stereo"],
-                "body_mode_excitation": item["body_modes"],
-                "body_mode_stereo_balance": item["body_pan"],
-            })
-        payload = json.dumps(details, separators=(",", ":"), ensure_ascii=False, allow_nan=False)
-        args.measurements.write_text(payload + "\n", encoding="utf-8")
+        write_measurement_details(
+            measurements,
+            args.measurements,
+            archive.name,
+            result["source_zip_sha256"],
+            result["body_modes_hz"],
+        )
         result["measurement_details_file"] = args.measurements.name
         result["measurement_details_bytes"] = args.measurements.stat().st_size
         result["measurement_details_sha256"] = sha256_audio_source(args.measurements)
