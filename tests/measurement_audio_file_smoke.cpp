@@ -14,6 +14,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <limits>
 #include <iterator>
 #include <string>
 #include <vector>
@@ -89,7 +90,8 @@ bool writeWave(const std::filesystem::path& path, std::uint16_t formatTag,
 }
 
 bool writeNcwFixture(const std::filesystem::path& path,
-                     const std::vector<std::int16_t>& source) {
+                     const std::vector<std::int16_t>& source,
+                     bool deltaEncoded = false) {
     constexpr std::uint16_t channels = 1;
     constexpr std::uint16_t depth = 16;
     constexpr std::uint32_t sampleRate = 48000;
@@ -145,11 +147,25 @@ bool writeNcwFixture(const std::filesystem::path& path,
         writeLe32(stream, static_cast<std::uint32_t>(
             static_cast<std::int32_t>(samples.front())));
         writeLe16(stream, static_cast<std::uint16_t>(
-            static_cast<std::int16_t>(-16)));
+            static_cast<std::int16_t>(deltaEncoded ? 16 : -16)));
         writeLe16(stream, 0);
         writeLe32(stream, 0);
-        for (std::int16_t sample : samples)
-            writeLe16(stream, static_cast<std::uint16_t>(sample));
+        if (deltaEncoded) {
+            for (std::size_t i = 0; i < samples.size(); ++i) {
+                const std::int32_t next = i + 1 < samples.size()
+                    ? samples[i + 1] : samples[i];
+                const std::int32_t delta =
+                    next - static_cast<std::int32_t>(samples[i]);
+                if (delta < std::numeric_limits<std::int16_t>::min() ||
+                    delta > std::numeric_limits<std::int16_t>::max())
+                    return false;
+                writeLe16(stream, static_cast<std::uint16_t>(
+                    static_cast<std::int16_t>(delta)));
+            }
+        } else {
+            for (std::int16_t sample : samples)
+                writeLe16(stream, static_cast<std::uint16_t>(sample));
+        }
     }
     return stream.good();
 }
@@ -184,7 +200,8 @@ int main() {
     const auto wavePath = root / L"피아노-440.wav";
     const auto compandedPath = root / L"companded-ulaw.wav";
     const auto fakeMp3Path = root / L"not-really-mp3.mp3";
-    const auto ncwPath = root / L"unsupported-sample.ncw";
+    const auto ncwPath = root / L"native-raw.ncw";
+    const auto deltaNcwPath = root / L"native-delta.ncw";
 
     if (!writeWave(wavePath, 1, 16, 4800))
         return fail("could not write PCM16 WAV fixture");
@@ -197,7 +214,13 @@ int main() {
         ncwSamples[i] = static_cast<std::int16_t>(
             static_cast<int>((i * 97u) % 60001u) - 30000);
     if (!writeNcwFixture(ncwPath, ncwSamples))
-        return fail("could not write validated NCW fixture");
+        return fail("could not write validated raw NCW fixture");
+    std::vector<std::int16_t> deltaSamples(600);
+    for (std::size_t i = 0; i < deltaSamples.size(); ++i)
+        deltaSamples[i] = static_cast<std::int16_t>(
+            -5000 + static_cast<int>(i) * 13);
+    if (!writeNcwFixture(deltaNcwPath, deltaSamples, true))
+        return fail("could not write validated delta-packed NCW fixture");
 
     AudioFileError error;
     auto reader = AudioFileReader::open(wavePath, error);
@@ -576,6 +599,26 @@ int main() {
                "native NCW random access across blocks returned wrong samples"))
         return 1;
     ncw.reset();
+
+    auto deltaNcw = AudioFileReader::open(deltaNcwPath, error);
+    if (!check(deltaNcw != nullptr,
+               "native NCW delta decoder rejected fixture: " + error.message))
+        return 1;
+    std::vector<double> deltaDecoded(deltaSamples.size());
+    if (!deltaNcw->readFrames(
+            deltaDecoded.data(), deltaDecoded.size(), framesRead, error))
+        return fail("could not decode delta-packed NCW stream: " + error.message);
+    if (!check(framesRead == deltaSamples.size(),
+               "delta-packed NCW decoder returned the wrong frame count"))
+        return 1;
+    for (std::size_t i : {0u, 1u, 255u, 510u, 511u, 512u, 513u, 599u}) {
+        const double expected = static_cast<double>(deltaSamples[i]) / 32768.0;
+        if (!check(std::abs(deltaDecoded[i] - expected) < 1e-12,
+                   "delta-packed NCW reconstruction is incorrect at frame " +
+                       std::to_string(i)))
+            return 1;
+    }
+    deltaNcw.reset();
 
     std::filesystem::remove_all(root, filesystemError);
     std::cout << "Native measurement audio reader smoke test passed.\n";
