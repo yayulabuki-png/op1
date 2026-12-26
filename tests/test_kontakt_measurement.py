@@ -135,7 +135,7 @@ class KontaktZoneMapTests(unittest.TestCase):
 
             with (
                 mock.patch(
-                    "measurement_engine.kontakt.measure_library_manifest",
+                    "measurement_engine.library.measure_library_manifest",
                     side_effect=fake_measure_library,
                 ),
                 mock.patch.object(
