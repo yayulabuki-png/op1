@@ -105,7 +105,11 @@ class OptionalKontaktDependencyTests(unittest.TestCase):
             output = root / "Measured.fmpreset"
 
             # Make any accidental import of the Kontakt-only implementation fail.
-            with patch.dict(sys.modules, {"measurement_engine.kontakt": None}):
+            with patch.dict(sys.modules, {
+                "measurement_engine.kontakt": None,
+                "scipy": None,
+                "scipy.signal": None,
+            }):
                 with redirect_stdout(io.StringIO()):
                     status = measurement_main([
                         "--input-dir", str(audio_dir),
