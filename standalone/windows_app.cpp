@@ -17,6 +17,7 @@
 
 #include "src/engine/Piano.h"
 #include "src/dsp/Effects.h"
+#include "src/ui/MeasurementPicker.h"
 
 #include <algorithm>
 #include <array>
@@ -1286,109 +1287,11 @@ private:
         AppendMenuW(presetMenu, MF_STRING, kMenuLoadPreset, L"Load measured tone preset...");
         AppendMenuW(presetMenu, MF_STRING, kMenuFactoryPreset, L"Restore factory piano");
         AppendMenuW(measurementMenu, MF_STRING, kMenuMeasureFolder,
-                    L"Measure lossless audio folder...");
+                    L"Measure sample library...");
         AppendMenuW(menuBar, MF_POPUP, reinterpret_cast<UINT_PTR>(presetMenu), L"Presets");
         AppendMenuW(menuBar, MF_POPUP, reinterpret_cast<UINT_PTR>(measurementMenu), L"Measurement");
         SetMenu(hwnd, menuBar);
         DrawMenuBar(hwnd);
-    }
-
-    static bool chooseMeasurementFolder(std::filesystem::path& folder, HWND owner) {
-        BROWSEINFOW browse {};
-        browse.hwndOwner = owner;
-        browse.lpszTitle = L"Choose a folder containing isolated piano-note lossless audio";
-        browse.ulFlags = BIF_RETURNONLYFSDIRS | BIF_NEWDIALOGSTYLE | BIF_EDITBOX;
-
-        // SHBrowseForFolderW's new-style dialog requires an initialized COM
-        // apartment. Keep the initialization scoped to this UI-thread dialog
-        // and balance both S_OK and S_FALSE with OleUninitialize.
-        const HRESULT oleResult = OleInitialize(nullptr);
-        if (FAILED(oleResult)) {
-            MessageBoxW(owner,
-                L"The folder picker could not initialize the Windows shell dialog.",
-                L"PURE PIANO Measurement", MB_OK | MB_ICONERROR);
-            return false;
-        }
-        PIDLIST_ABSOLUTE item = SHBrowseForFolderW(&browse);
-        OleUninitialize();
-        if (item == nullptr)
-            return false;
-        wchar_t selected[MAX_PATH] {};
-        const bool ok = SHGetPathFromIDListW(item, selected) != FALSE;
-        CoTaskMemFree(item);
-        if (!ok)
-            return false;
-        folder = selected;
-        return true;
-    }
-
-
-    static bool findSingleSfzMap(const std::filesystem::path& folder,
-                                 std::filesystem::path& mapping) {
-        std::error_code error;
-        std::filesystem::directory_iterator iterator(
-            folder, std::filesystem::directory_options::skip_permission_denied,
-            error);
-        if (error)
-            return false;
-
-        const std::filesystem::directory_iterator end;
-        size_t matches = 0;
-        while (iterator != end) {
-            std::error_code fileError;
-            if (iterator->is_regular_file(fileError) && !fileError) {
-                const auto extension = iterator->path().extension();
-                if (extension == L".sfz" || extension == L".SFZ") {
-                    mapping = iterator->path();
-                    if (++matches > 1) {
-                        mapping.clear();
-                        return false;
-                    }
-                }
-            }
-            iterator.increment(error);
-            if (error) {
-                mapping.clear();
-                return false;
-            }
-        }
-        return matches == 1;
-    }
-
-    static bool chooseOptionalMapping(std::filesystem::path& mapping, HWND owner) {
-        wchar_t fileName[32768] {};
-        OPENFILENAMEW dialog {};
-        dialog.lStructSize = sizeof(dialog);
-        dialog.hwndOwner = owner;
-        dialog.lpstrFilter = L"SFZ sample map (*.sfz)\0*.sfz\0Kontakt zone map (*.nka)\0*.nka\0CSV note mapping (*.csv)\0*.csv\0All files (*.*)\0*.*\0\0";
-        dialog.lpstrFile = fileName;
-        dialog.nMaxFile = static_cast<DWORD>(std::size(fileName));
-        dialog.lpstrTitle = L"Optional map: select an SFZ file directly; CSV is only for filenames without note/velocity labels. Cancel to infer notes from filenames.";
-        dialog.nFilterIndex = 1;
-        dialog.Flags = OFN_EXPLORER | OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST |
-                       OFN_NOCHANGEDIR | OFN_HIDEREADONLY;
-        if (!GetOpenFileNameW(&dialog))
-            return false; // Cancel means the measurement engine will infer names.
-        mapping = fileName;
-        return true;
-    }
-
-    static bool choosePresetOutput(std::filesystem::path& output, HWND owner) {
-        wchar_t fileName[32768] = L"Measured Tone.fmpreset";
-        OPENFILENAMEW dialog {};
-        dialog.lStructSize = sizeof(dialog);
-        dialog.hwndOwner = owner;
-        dialog.lpstrFilter = L"PURE PIANO measured tone preset (*.fmpreset)\0*.fmpreset\0\0";
-        dialog.lpstrFile = fileName;
-        dialog.nMaxFile = static_cast<DWORD>(std::size(fileName));
-        dialog.lpstrDefExt = L"fmpreset";
-        dialog.lpstrTitle = L"Save the measured tone as a separate preset";
-        dialog.Flags = OFN_EXPLORER | OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST |
-                       OFN_NOCHANGEDIR | OFN_HIDEREADONLY;
-        if (!GetSaveFileNameW(&dialog))
-            return false;
-        output = fileName;
-        return true;
     }
 
     static bool choosePresetInput(std::filesystem::path& input, HWND owner) {
@@ -1437,22 +1340,54 @@ private:
         }
 
         std::filesystem::path inputFolder;
-        if (!chooseMeasurementFolder(inputFolder, hwnd))
+        if (!measurement_ui::chooseFolder(
+                inputFolder, hwnd, lastMeasurementFolder))
             return;
+        lastMeasurementFolder = inputFolder;
+        if (!settingsFilePath.empty()) {
+            WritePrivateProfileStringW(
+                L"Measurement", L"LastFolder",
+                lastMeasurementFolder.c_str(), settingsFilePath.c_str());
+        }
 
+        const auto folderSummary = measurement_ui::inspectFolder(inputFolder);
         std::filesystem::path mapping;
-        const bool hasMapping = findSingleSfzMap(inputFolder, mapping) ||
-                                chooseOptionalMapping(mapping, hwnd);
+        if (folderSummary.rootSfzMaps.size() == 1) {
+            mapping = folderSummary.rootSfzMaps.front();
+        } else if (folderSummary.rootSfzMaps.size() > 1) {
+            // When several root-level SFZ maps exist, ask once which instrument
+            // definition should be applied. SFZ remains the first file filter.
+            if (!measurement_ui::chooseMapping(mapping, hwnd, inputFolder))
+                return;
+        }
+
+        for (;;) {
+            const auto action = measurement_ui::showPreflight(
+                hwnd, inputFolder, folderSummary, mapping);
+            if (action == measurement_ui::PreflightAction::Cancel)
+                return;
+            if (action == measurement_ui::PreflightAction::Start)
+                break;
+            std::filesystem::path selectedMapping;
+            if (measurement_ui::chooseMapping(
+                    selectedMapping, hwnd, inputFolder))
+                mapping = std::move(selectedMapping);
+        }
 
         std::filesystem::path output;
-        if (!choosePresetOutput(output, hwnd))
+        if (!measurement_ui::choosePresetOutput(
+                output, hwnd, inputFolder,
+                measurement_ui::suggestedPresetName(inputFolder)))
             return;
+        const bool hasMapping = !mapping.empty();
 
         if (measurementWorker.joinable())
             measurementWorker.join();
 
         measurementRunning.store(true, std::memory_order_release);
-        setStatus(L"Measurement engine running outside the audio callback...");
+        const std::wstring progress =
+            L"Measuring library: " + inputFolder.filename().wstring();
+        setStatus(progress.c_str());
         const std::filesystem::path folderCopy = inputFolder;
         const std::filesystem::path mappingCopy = mapping;
         const std::filesystem::path outputCopy = output;
@@ -2222,6 +2157,13 @@ private:
         if (settingsFilePath.empty())
             settingsFilePath = L".\\PUREPIANO.ini";
 
+        wchar_t lastFolder[32768] {};
+        GetPrivateProfileStringW(L"Measurement", L"LastFolder",
+            L"", lastFolder, static_cast<DWORD>(std::size(lastFolder)),
+            settingsFilePath.c_str());
+        if (lastFolder[0] != L'\0')
+            lastMeasurementFolder = lastFolder;
+
         wchar_t savedDevice[256] {};
         GetPrivateProfileStringW(L"Audio", L"OutputDevice",
             L"Windows default output", savedDevice,
@@ -2267,6 +2209,10 @@ private:
             return;
         WritePrivateProfileStringW(L"Audio", L"OutputDevice",
             selectedAudioDeviceName.c_str(), settingsFilePath.c_str());
+        if (!lastMeasurementFolder.empty()) {
+            WritePrivateProfileStringW(L"Measurement", L"LastFolder",
+                lastMeasurementFolder.c_str(), settingsFilePath.c_str());
+        }
 
         wchar_t number[24] {};
         swprintf_s(number, L"%d", static_cast<int>(currentAudioDriver));
@@ -4189,6 +4135,7 @@ private:
     std::mutex measurementResultMutex;
     std::filesystem::path measurementOutputPath;
     std::filesystem::path measurementLogPath;
+    std::filesystem::path lastMeasurementFolder;
     DWORD measurementExitCode = 1;
     DWORD measurementLaunchError = ERROR_SUCCESS;
     HBRUSH backgroundBrush = nullptr;

@@ -13,12 +13,14 @@
 
 #include "src/engine/Piano.h"
 #include "src/dsp/Effects.h"
+#include "src/ui/MeasurementPicker.h"
 
 #include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstdint>
 #include <filesystem>
+#include <iterator>
 #include <mutex>
 #include <vector>
 #include <string>
@@ -1128,14 +1130,14 @@ private:
                                  CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
                                  DEFAULT_PITCH, L"Segoe UI");
 
-        presetsButton_ = makeControl(L"BUTTON", L"PRESETS  v",
-                                     BS_PUSHBUTTON | WS_TABSTOP, kPresetsButton);
-        measurementButton_ = makeControl(L"BUTTON", L"MEASUREMENT  v",
-                                          BS_PUSHBUTTON | WS_TABSTOP,
+        presetsButton_ = makeControl(L"BUTTON", L"PRESETS  ▾",
+                                     BS_PUSHBUTTON | BS_OWNERDRAW | WS_TABSTOP, kPresetsButton);
+        measurementButton_ = makeControl(L"BUTTON", L"MEASURE LIBRARY  ▾",
+                                          BS_PUSHBUTTON | BS_OWNERDRAW | WS_TABSTOP,
                                           kMeasurementButton);
         hostLabel_ = makeControl(L"STATIC", L"MIDI INPUT  |  FROM HOST",
                                  SS_LEFT | SS_CENTERIMAGE, 8110);
-        statusLabel_ = makeControl(L"STATIC", L"Factory measured piano active",
+        statusLabel_ = makeControl(L"STATIC", L"Factory piano ready  ·  Select Measure Library to import samples",
                                    SS_LEFT | SS_CENTERIMAGE, kStatusLabel);
         microphoneCombo_ = makeControl(
             L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP,
@@ -1182,7 +1184,7 @@ private:
         place(measurementButton_, 148, 18, 154, 30);
         place(hostLabel_, 330, 18, 250, 30);
         place(microphoneCombo_, 590, 18, 208, 220);
-        place(statusLabel_, 22, 79, 776, 28);
+        place(statusLabel_, 292, 72, 506, 34);
 
         for (auto& slider : sliders_) {
             place(slider.label, slider.x, slider.y, 290, 18);
@@ -1291,7 +1293,7 @@ private:
                         L"Restore factory piano");
         } else {
             AppendMenuW(menu, MF_STRING, kMeasureFolderCommand,
-                        L"Measure lossless audio folder...");
+                        L"Measure sample library...");
         }
         HWND button = presets ? presetsButton_ : measurementButton_;
         RECT bounds {};
@@ -1308,78 +1310,6 @@ private:
             beginMeasurement();
     }
 
-    static bool chooseFolder(std::filesystem::path& folder, HWND owner) {
-        HRESULT ole = OleInitialize(nullptr);
-        if (FAILED(ole))
-            return false;
-        BROWSEINFOW browse {};
-        browse.hwndOwner = owner;
-        browse.lpszTitle = L"Choose a folder containing isolated piano-note lossless audio";
-        browse.ulFlags = BIF_RETURNONLYFSDIRS | BIF_NEWDIALOGSTYLE | BIF_EDITBOX;
-        PIDLIST_ABSOLUTE item = SHBrowseForFolderW(&browse);
-        bool success = false;
-        if (item != nullptr) {
-            wchar_t selected[32768] {};
-            success = SHGetPathFromIDListW(item, selected) != FALSE;
-            if (success)
-                folder = selected;
-            CoTaskMemFree(item);
-        }
-        OleUninitialize();
-        return success;
-    }
-
-
-    static bool findSingleSfzMap(const std::filesystem::path& folder,
-                                 std::filesystem::path& mapping) {
-        std::error_code error;
-        std::filesystem::directory_iterator iterator(
-            folder, std::filesystem::directory_options::skip_permission_denied,
-            error);
-        if (error)
-            return false;
-
-        const std::filesystem::directory_iterator end;
-        size_t matches = 0;
-        while (iterator != end) {
-            std::error_code fileError;
-            if (iterator->is_regular_file(fileError) && !fileError) {
-                const auto extension = iterator->path().extension();
-                if (extension == L".sfz" || extension == L".SFZ") {
-                    mapping = iterator->path();
-                    if (++matches > 1) {
-                        mapping.clear();
-                        return false;
-                    }
-                }
-            }
-            iterator.increment(error);
-            if (error) {
-                mapping.clear();
-                return false;
-            }
-        }
-        return matches == 1;
-    }
-
-    static bool chooseMapping(std::filesystem::path& mapping, HWND owner) {
-        wchar_t fileName[32768] {};
-        OPENFILENAMEW dialog {};
-        dialog.lStructSize = sizeof(dialog);
-        dialog.hwndOwner = owner;
-        dialog.lpstrFilter = L"SFZ sample map (*.sfz)\0*.sfz\0Kontakt zone map (*.nka)\0*.nka\0CSV note mapping (*.csv)\0*.csv\0All files (*.*)\0*.*\0\0";
-        dialog.lpstrFile = fileName;
-        dialog.nMaxFile = static_cast<DWORD>(std::size(fileName));
-        dialog.lpstrTitle = L"Optional map: select an SFZ file directly; CSV is only for filenames without note/velocity labels. Cancel to infer notes from filenames.";
-        dialog.nFilterIndex = 1;
-        dialog.Flags = OFN_EXPLORER | OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST |
-                       OFN_NOCHANGEDIR | OFN_HIDEREADONLY;
-        if (!GetOpenFileNameW(&dialog))
-            return false;
-        mapping = fileName;
-        return true;
-    }
-
     static bool choosePresetInput(std::filesystem::path& path, HWND owner) {
         wchar_t fileName[32768] {};
         OPENFILENAMEW dialog {};
@@ -1392,24 +1322,6 @@ private:
         dialog.Flags = OFN_EXPLORER | OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST |
                        OFN_NOCHANGEDIR | OFN_HIDEREADONLY;
         if (!GetOpenFileNameW(&dialog))
-            return false;
-        path = fileName;
-        return true;
-    }
-
-    static bool choosePresetOutput(std::filesystem::path& path, HWND owner) {
-        wchar_t fileName[32768] = L"Measured Tone.fmpreset";
-        OPENFILENAMEW dialog {};
-        dialog.lStructSize = sizeof(dialog);
-        dialog.hwndOwner = owner;
-        dialog.lpstrFilter = L"PURE PIANO measured tone preset (*.fmpreset)\0*.fmpreset\0\0";
-        dialog.lpstrFile = fileName;
-        dialog.nMaxFile = static_cast<DWORD>(std::size(fileName));
-        dialog.lpstrDefExt = L"fmpreset";
-        dialog.lpstrTitle = L"Save the measured tone as a separate preset";
-        dialog.Flags = OFN_EXPLORER | OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST |
-                       OFN_NOCHANGEDIR | OFN_HIDEREADONLY;
-        if (!GetSaveFileNameW(&dialog))
             return false;
         path = fileName;
         return true;
@@ -1478,14 +1390,41 @@ private:
             return;
         }
         std::filesystem::path inputFolder;
-        if (!chooseFolder(inputFolder, hwnd_))
+        if (!measurement_ui::chooseFolder(
+                inputFolder, hwnd_, lastMeasurementFolder_))
             return;
+        lastMeasurementFolder_ = inputFolder;
+
+        const auto folderSummary = measurement_ui::inspectFolder(inputFolder);
         std::filesystem::path mapping;
-        const bool hasMapping = findSingleSfzMap(inputFolder, mapping) ||
-                                chooseMapping(mapping, hwnd_);
+        if (folderSummary.rootSfzMaps.size() == 1) {
+            mapping = folderSummary.rootSfzMaps.front();
+        } else if (folderSummary.rootSfzMaps.size() > 1) {
+            // Several root-level SFZ maps need an explicit choice. SFZ remains
+            // the first filter, while the picker still permits CSV/NKA override.
+            if (!measurement_ui::chooseMapping(mapping, hwnd_, inputFolder))
+                return;
+        }
+
+        for (;;) {
+            const auto action = measurement_ui::showPreflight(
+                hwnd_, inputFolder, folderSummary, mapping);
+            if (action == measurement_ui::PreflightAction::Cancel)
+                return;
+            if (action == measurement_ui::PreflightAction::Start)
+                break;
+            std::filesystem::path selectedMapping;
+            if (measurement_ui::chooseMapping(
+                    selectedMapping, hwnd_, inputFolder))
+                mapping = std::move(selectedMapping);
+        }
+
         std::filesystem::path output;
-        if (!choosePresetOutput(output, hwnd_))
+        if (!measurement_ui::choosePresetOutput(
+                output, hwnd_, inputFolder,
+                measurement_ui::suggestedPresetName(inputFolder)))
             return;
+        const bool hasMapping = !mapping.empty();
 
         const auto resources = resourcesDirectory();
         const auto script = resources / L"measurement_engine" / L"cli.py";
@@ -1554,7 +1493,9 @@ private:
         CloseHandle(process.hThread);
         measurementProcess_ = process.hProcess;
         measurementExitCode_ = STILL_ACTIVE;
-        setStatus(L"Measurement engine running outside the audio callback...");
+        const std::wstring progress =
+            L"Measuring library: " + inputFolder.filename().wstring();
+        setStatus(progress.c_str());
     }
 
     void pollMeasurement() {
@@ -1727,31 +1668,99 @@ private:
         switch (message) {
             case WM_ERASEBKGND:
                 return 1;
+            case WM_CTLCOLORSTATIC: {
+                HDC dc = reinterpret_cast<HDC>(wParam);
+                const HWND control = reinterpret_cast<HWND>(lParam);
+                SetBkMode(dc, TRANSPARENT);
+                SetTextColor(dc, control == statusLabel_
+                    ? RGB(151, 218, 202) : RGB(198, 211, 224));
+                return reinterpret_cast<LRESULT>(GetStockObject(NULL_BRUSH));
+            }
+            case WM_DRAWITEM: {
+                auto* item = reinterpret_cast<DRAWITEMSTRUCT*>(lParam);
+                if (item == nullptr ||
+                    (item->CtlID != kPresetsButton &&
+                     item->CtlID != kMeasurementButton))
+                    break;
+                const bool primary = item->CtlID == kMeasurementButton;
+                const bool pressed = (item->itemState & ODS_SELECTED) != 0;
+                const bool disabled = (item->itemState & ODS_DISABLED) != 0;
+                const COLORREF fill = disabled ? RGB(31, 39, 49)
+                    : (primary
+                        ? (pressed ? RGB(48, 135, 128) : RGB(55, 157, 145))
+                        : (pressed ? RGB(42, 61, 78) : RGB(31, 46, 62)));
+                const COLORREF outline = primary
+                    ? RGB(105, 220, 194) : RGB(67, 91, 112);
+                HBRUSH brush = CreateSolidBrush(fill);
+                HPEN pen = CreatePen(PS_SOLID, 1, outline);
+                HGDIOBJ oldBrush = SelectObject(item->hDC, brush);
+                HGDIOBJ oldPen = SelectObject(item->hDC, pen);
+                RoundRect(item->hDC, item->rcItem.left, item->rcItem.top,
+                    item->rcItem.right, item->rcItem.bottom, 9, 9);
+                SelectObject(item->hDC, oldBrush);
+                SelectObject(item->hDC, oldPen);
+                DeleteObject(brush);
+                DeleteObject(pen);
+
+                wchar_t caption[96] {};
+                GetWindowTextW(item->hwndItem, caption,
+                               static_cast<int>(std::size(caption)));
+                SetBkMode(item->hDC, TRANSPARENT);
+                SetTextColor(item->hDC, disabled
+                    ? RGB(120, 132, 145) : RGB(241, 247, 250));
+                RECT text = item->rcItem;
+                InflateRect(&text, -7, 0);
+                DrawTextW(item->hDC, caption, -1, &text,
+                    DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+                if ((item->itemState & ODS_FOCUS) != 0)
+                    DrawFocusRect(item->hDC, &text);
+                return TRUE;
+            }
             case WM_PAINT: {
                 PAINTSTRUCT paint {};
                 HDC dc = BeginPaint(hwnd_, &paint);
                 RECT client {};
                 GetClientRect(hwnd_, &client);
-                HBRUSH background = CreateSolidBrush(RGB(16, 23, 33));
+                HBRUSH background = CreateSolidBrush(RGB(13, 19, 29));
                 FillRect(dc, &client, background);
-                DeleteObject(background);
                 RECT header {0, 0, kEditorWidth, 60};
-                HBRUSH panel = CreateSolidBrush(RGB(24, 33, 45));
-                FillRect(dc, &header, panel);
-                DeleteObject(panel);
+                HBRUSH headerBrush = CreateSolidBrush(RGB(21, 30, 43));
+                FillRect(dc, &header, headerBrush);
+
+                HBRUSH accent = CreateSolidBrush(RGB(76, 202, 177));
+                RECT accentLine {0, 0, kEditorWidth, 4};
+                FillRect(dc, &accentLine, accent);
+
+                HBRUSH card = CreateSolidBrush(RGB(21, 31, 44));
+                HPEN border = CreatePen(PS_SOLID, 1, RGB(48, 66, 84));
+                HGDIOBJ oldBrush = SelectObject(dc, card);
+                HGDIOBJ oldPen = SelectObject(dc, border);
+                RoundRect(dc, 16, 64, 804, 132, 12, 12);
+                RoundRect(dc, 16, 138, 400, 438, 10, 10);
+                RoundRect(dc, 406, 138, 804, 438, 10, 10);
+                RoundRect(dc, 16, 444, 804, 584, 10, 10);
+                SelectObject(dc, oldBrush);
+                SelectObject(dc, oldPen);
+
                 SetBkMode(dc, TRANSPARENT);
                 SetTextColor(dc, RGB(242, 246, 250));
                 HGDIOBJ oldFont = titleFont_ != nullptr
                     ? SelectObject(dc, titleFont_) : nullptr;
-                RECT title {330, 66, 798, 100};
+                RECT title {28, 70, 280, 104};
                 DrawTextW(dc, L"PURE PIANO", -1, &title,
-                          DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
+                          DT_LEFT | DT_VCENTER | DT_SINGLELINE);
                 if (oldFont != nullptr)
                     SelectObject(dc, oldFont);
-                SetTextColor(dc, RGB(145, 164, 181));
-                RECT subtitle {22, 112, 798, 132};
-                DrawTextW(dc, L"MEASURED ACOUSTIC MODEL  |  128-VOICE ENGINE",
+                SetTextColor(dc, RGB(145, 173, 190));
+                RECT subtitle {29, 106, 780, 127};
+                DrawTextW(dc, L"MEASURED ACOUSTIC MODEL  ·  128-VOICE ENGINE",
                           -1, &subtitle, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+
+                DeleteObject(border);
+                DeleteObject(card);
+                DeleteObject(accent);
+                DeleteObject(headerBrush);
+                DeleteObject(background);
                 drawKeyboard(dc);
                 EndPaint(hwnd_, &paint);
                 return 0;
@@ -1861,6 +1870,7 @@ private:
     DWORD measurementExitCode_ = STILL_ACTIVE;
     std::filesystem::path measurementOutputPath_;
     std::filesystem::path measurementLogPath_;
+    std::filesystem::path lastMeasurementFolder_;
 };
 
 // The combined VST3 controller and processor share this embedded editor view.

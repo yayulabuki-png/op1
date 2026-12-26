@@ -133,7 +133,7 @@ if(WIN32 AND FMVST_BUILD_STANDALONE)
     UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN
   )
   target_link_libraries(pure_piano_standalone PRIVATE
-    winmm comctl32 comdlg32 shell32 ole32 user32 gdi32 avrt
+    winmm comctl32 comdlg32 shell32 ole32 uuid user32 gdi32 avrt
     ${FMVST_STANDALONE_SIMD_TARGET}
     portaudio
   )
@@ -188,7 +188,7 @@ if(FMVST_BUILD_VST3)
   )
   target_compile_features(pure_piano PRIVATE cxx_std_17)
   target_compile_definitions(pure_piano PRIVATE UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN)
-  target_link_libraries(pure_piano PRIVATE sdk fmvst_simd comctl32 comdlg32 shell32 ole32 user32 gdi32)
+  target_link_libraries(pure_piano PRIVATE sdk fmvst_simd comctl32 comdlg32 shell32 ole32 uuid user32 gdi32)
   if(MSVC)
     target_compile_options(pure_piano PRIVATE /O2)
   endif()
