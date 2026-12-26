@@ -17,7 +17,7 @@ if(WIN32)
     # libsndfile 1.2.2 declares CMake 3.5 without a policy upper bound.
     # CMake 4 removed that legacy compatibility mode, so select its 3.5
     # policy baseline locally while configuring this third-party subproject.
-    set(CMAKE_POLICY_VERSION_MINIMUM 3.5)
+    set(CMAKE_POLICY_VERSION_MINIMUM 3.13)
     set(BUILD_TESTING OFF)
     set(BUILD_SHARED_LIBS OFF)
     set(BUILD_PROGRAMS OFF)
@@ -38,7 +38,7 @@ if(WIN32)
     # Build the native FLAC decoder only. Ogg FLAC and the optional command
     # line tools/C++ wrappers/docs are not needed by the measurement reader.
     function(fmvst_configure_native_flac)
-      set(CMAKE_POLICY_VERSION_MINIMUM 3.5)
+      set(CMAKE_POLICY_VERSION_MINIMUM 3.13)
       # libFLAC uses option() for feature toggles. CMP0077 NEW keeps the
       # normal variables below authoritative so WITH_OGG=OFF does not fall
       # back to FindOgg merely because CMake's legacy policy default is used.
