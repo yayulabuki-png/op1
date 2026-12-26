@@ -1363,7 +1363,7 @@ private:
         dialog.lpstrFilter = L"SFZ sample map (*.sfz)\0*.sfz\0Kontakt zone map (*.nka)\0*.nka\0CSV note mapping (*.csv)\0*.csv\0All files (*.*)\0*.*\0\0";
         dialog.lpstrFile = fileName;
         dialog.nMaxFile = static_cast<DWORD>(std::size(fileName));
-        dialog.lpstrTitle = L"Optional map: select an SFZ file directly; CSV is only for filenames without note/velocity labels. Cancel to auto-select a single SFZ map.";
+        dialog.lpstrTitle = L"Optional map: select an SFZ file directly; CSV is only for filenames without note/velocity labels. Cancel to infer notes from filenames.";
         dialog.nFilterIndex = 1;
         dialog.Flags = OFN_EXPLORER | OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST |
                        OFN_NOCHANGEDIR | OFN_HIDEREADONLY;
