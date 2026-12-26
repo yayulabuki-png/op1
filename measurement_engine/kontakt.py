@@ -184,7 +184,7 @@ def _resolve_sample(root: Path, zone: dict[str, Any]) -> Path:
     candidate = Path(raw)
     suffix = candidate.suffix.lower()
 
-    if candidate.is_absolute() and candidate.is_file() and suffix in SUPPORTED:
+    if candidate.is_absolute() and candidate.is_file() and suffix in KONTAKT_AUDIO_SUPPORTED:
         resolved = candidate.resolve()
         try:
             resolved.relative_to(root.resolve())
