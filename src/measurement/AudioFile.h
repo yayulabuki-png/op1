@@ -8,7 +8,7 @@
 namespace fmvst::measurement {
 
 enum class AudioContainer {
-    Unknown, Wav, WavEx, Rf64, Wave64, Aiff, Au, Caf, Flac
+    Unknown, Wav, WavEx, Rf64, Wave64, Aiff, Au, Caf, Flac, Ncw
 };
 
 enum class AudioEncoding {
