@@ -1,6 +1,8 @@
 #pragma once
 
+#include <atomic>
 #include <cstdint>
+#include <functional>
 #include <filesystem>
 #include <memory>
 #include <string>
@@ -55,7 +57,12 @@ public:
 
     // Performs a separate bounded whole-file pass for container-level checksums.
     // WAV/AIFF/NCW currently have no additional whole-stream checksum contract.
-    bool verifyIntegrity(AudioFileError& error) const;
+    using IntegrityProgressCallback =
+        std::function<void(std::uint64_t processedFrames, std::uint64_t totalFrames)>;
+
+    bool verifyIntegrity(AudioFileError& error,
+                         const std::atomic<bool>* cancel = nullptr,
+                         const IntegrityProgressCallback& progress = {}) const;
 
 private:
     struct Impl;
