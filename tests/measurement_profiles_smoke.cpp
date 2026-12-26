@@ -87,7 +87,7 @@ int main() {
 
     const auto csvRoot = root / L"csv-library";
     const auto csvName = csvRoot / L"sub" / L"keys, left.wav";
-            << std::string(1, '"') + "plain sample.wav" + std::string(1, '"') + ",72,91\r\n";
+    const auto csvOther = csvRoot / L"plain sample.wav";
     if (!touch(csvName) || !touch(csvOther))
         return fail("could not create CSV mapping fixtures");
     const auto csvPath = root / L"mapping.csv";
@@ -98,9 +98,8 @@ int main() {
         csv.write(bom, sizeof(bom));
         csv << "file,midi,velocity\r\n"
             << "\"sub/keys, left.wav\",69,77\r\n"
-            << ""plain sample.wav",72,91\r\n";
+            << "\"plain sample.wav\",72,91\r\n";
     }
-
     ProfileScanOptions csvOptions;
     csvOptions.inputFolder = csvRoot;
     csvOptions.mappingCsv = csvPath;
