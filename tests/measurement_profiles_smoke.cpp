@@ -87,7 +87,7 @@ int main() {
 
     const auto csvRoot = root / L"csv-library";
     const auto csvName = csvRoot / L"sub" / L"keys, left.wav";
-            << "\"plain sample.wav\",72,91\r\n";
+            << std::string(1, '"') + "plain sample.wav" + std::string(1, '"') + ",72,91\r\n";
     if (!touch(csvName) || !touch(csvOther))
         return fail("could not create CSV mapping fixtures");
     const auto csvPath = root / L"mapping.csv";
