@@ -377,15 +377,15 @@ class ArchiveStreamingTests(unittest.TestCase):
         with zipfile.ZipFile(archive_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
             zf.writestr(sample_name, sample_bytes)
             if checksum:
-                manifest = f"{hashlib.sha256(sample_bytes).hexdigest()}  {sample_name}\n"
+                manifest = f"{hashlib.sha256(sample_bytes).hexdigest()}  {sample_name}\\n"
                 zf.writestr("SHA256SUMS", manifest)
         return sample_name
 
-    def test_checksum_verification_streams_zip_members(self):
+    def test_checksum_manifest_does_not_read_wav_payload(self):
         sample_bytes = bytes(range(256)) * 8193
         with tempfile.TemporaryDirectory() as directory:
             archive_path = Path(directory) / "samples.zip"
-            self._write_archive(archive_path, sample_bytes)
+            sample_name = self._write_archive(archive_path, sample_bytes)
             original_read = zipfile.ZipFile.read
 
             def reject_audio_read(archive, name, *args, **kwargs):
@@ -396,33 +396,79 @@ class ArchiveStreamingTests(unittest.TestCase):
 
             with zipfile.ZipFile(archive_path) as zf:
                 with mock.patch.object(zipfile.ZipFile, "read", new=reject_audio_read):
-                    analysis.verify_checksums(zf)
+                    expected = analysis.read_expected_checksums(zf)
 
-    def test_zip_member_is_spooled_to_a_temporary_path_for_analysis(self):
+            self.assertEqual(
+                expected[sample_name], hashlib.sha256(sample_bytes).hexdigest()
+            )
+
+    def test_zip_member_is_spooled_and_hashed_in_one_pass(self):
         sample_bytes = bytes(range(251)) * 5000
+        expected_hash = hashlib.sha256(sample_bytes).hexdigest()
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             archive_path = root / "samples.zip"
             sample_name = self._write_archive(archive_path, sample_bytes)
             analysis_root = root / "analysis-temp"
             seen_paths = []
+            member_open_count = 0
+            original_open = zipfile.ZipFile.open
+            original_read = zipfile.ZipFile.read
 
-            def fake_analyze(name, payload):
+            def count_member_open(archive, name, *args, **kwargs):
+                nonlocal member_open_count
+                filename = name.filename if isinstance(name, zipfile.ZipInfo) else str(name)
+                if filename == sample_name:
+                    member_open_count += 1
+                return original_open(archive, name, *args, **kwargs)
+
+            def reject_audio_read(archive, name, *args, **kwargs):
+                filename = name.filename if isinstance(name, zipfile.ZipInfo) else str(name)
+                if filename.lower().endswith(".wav"):
+                    raise AssertionError("WAV payload must not be loaded with ZipFile.read")
+                return original_read(archive, name, *args, **kwargs)
+
+            def fake_analyze(name, payload, include_source_hash=True):
                 self.assertEqual(name, sample_name)
+                self.assertFalse(include_source_hash)
                 self.assertIsInstance(payload, Path)
                 self.assertTrue(payload.is_file())
                 self.assertEqual(payload.stat().st_size, len(sample_bytes))
                 self.assertEqual(payload.read_bytes(), sample_bytes)
                 seen_paths.append(payload)
-                return {"file": name, "source_bytes": payload.stat().st_size}
+                return {"file": name, "source_bytes": payload.stat().st_size, "sha256": None}
 
             with zipfile.ZipFile(archive_path) as zf:
-                with mock.patch.object(analysis, "analyze_wav", side_effect=fake_analyze):
-                    result = analysis.analyze_zip_member(zf, sample_name, analysis_root)
+                with mock.patch.object(zipfile.ZipFile, "open", new=count_member_open):
+                    with mock.patch.object(zipfile.ZipFile, "read", new=reject_audio_read):
+                        with mock.patch.object(analysis, "analyze_wav", side_effect=fake_analyze):
+                            result = analysis.analyze_zip_member(
+                                zf, sample_name, analysis_root, expected_hash
+                            )
 
             self.assertEqual(result["source_bytes"], len(sample_bytes))
+            self.assertEqual(result["sha256"], expected_hash)
+            self.assertEqual(member_open_count, 1)
             self.assertEqual(len(seen_paths), 1)
             self.assertFalse(seen_paths[0].exists())
+            self.assertEqual(list(analysis_root.iterdir()), [])
+
+    def test_zip_checksum_mismatch_fails_before_analysis_and_cleans_temp_file(self):
+        sample_bytes = bytes(range(251)) * 100
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            archive_path = root / "samples.zip"
+            sample_name = self._write_archive(archive_path, sample_bytes)
+            analysis_root = root / "analysis-temp"
+
+            with zipfile.ZipFile(archive_path) as zf:
+                with mock.patch.object(analysis, "analyze_wav") as analyser:
+                    with self.assertRaisesRegex(ValueError, "source SHA-256 mismatch"):
+                        analysis.analyze_zip_member(
+                            zf, sample_name, analysis_root, "0" * 64
+                        )
+                    analyser.assert_not_called()
+
             self.assertEqual(list(analysis_root.iterdir()), [])
 
     def test_zip_archive_hash_uses_chunked_file_reads(self):
