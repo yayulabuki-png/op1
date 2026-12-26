@@ -289,7 +289,8 @@ bool parseArguments(int argc, char** argv, Arguments& args) {
         else
             return false;
     }
-    if (args.input.empty() || args.output.empty())
+    if (args.input.empty() || args.output.empty() ||
+        (!args.mappingCsv.empty() && !args.sfzMap.empty()))
         return false;
     if (args.progressFile.empty()) {
         args.progressFile = args.output;
