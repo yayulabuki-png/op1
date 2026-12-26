@@ -369,7 +369,10 @@ def expand_sfz_profiles(
     return profiles
 
 
-def _render_profile(region: SfzRegion, target_key: int, output: Path) -> int:
+def _render_profile(
+    region: SfzRegion, target_key: int, output: Path,
+    max_output_bytes: int = SFZ_MAX_PROFILE_BYTES,
+) -> int:
     if region.sample.suffix.lower() == ".ncw":
         raise ValueError(
             f"{region.sample_name}: SFZ pitch-map transformation requires a "
@@ -386,14 +389,14 @@ def _render_profile(region: SfzRegion, target_key: int, output: Path) -> int:
         raise ValueError(
             f"{region.sample_name}: expected mono/stereo audio at 22.05-192 kHz"
         )
-    source_bytes = int(info.frames) * int(info.channels) * 4
+    source_bytes = int(info.frames) * int(info.channels) * np.dtype(np.float64).itemsize
     if source_bytes <= 0 or source_bytes > SFZ_MAX_SOURCE_BYTES:
         raise ValueError(
             f"{region.sample_name}: decoded float32 source size {source_bytes} "
             f"exceeds the {SFZ_MAX_SOURCE_BYTES}-byte SFZ source limit"
         )
     audio, sample_rate = sf.read(
-        str(region.sample), dtype="float32", always_2d=True
+        str(region.sample), dtype="float64", always_2d=True
     )
     if len(audio) != int(info.frames) or not np.isfinite(audio).all():
         raise ValueError(f"{region.sample_name}: source sample is truncated or non-finite")
@@ -411,7 +414,7 @@ def _render_profile(region: SfzRegion, target_key: int, output: Path) -> int:
     if abs(semitones) > 0.001:
         fraction = Fraction(ratio).limit_denominator(8192)
         output_frames = math.ceil(len(audio) * fraction.denominator / fraction.numerator)
-        projected_bytes = output_frames * int(info.channels) * 4
+        projected_bytes = output_frames * int(info.channels) * np.dtype(np.float64).itemsize
         if projected_bytes > SFZ_MAX_PROFILE_BYTES:
             raise ValueError(
                 f"{region.sample_name}: pitch-shifted sample requires "
@@ -420,16 +423,25 @@ def _render_profile(region: SfzRegion, target_key: int, output: Path) -> int:
             )
         audio = resample_poly(
             audio, up=fraction.denominator, down=fraction.numerator, axis=0
-        ).astype(np.float32, copy=False)
+        ).astype(np.float64, copy=False)
     gain = 10.0 ** (region.volume_db / 20.0)
     if not math.isfinite(gain):
         raise ValueError(f"{region.sample_name}: invalid SFZ volume")
     if gain != 1.0:
-        audio *= np.float32(gain)
+        audio *= np.float64(gain)
     if not np.isfinite(audio).all():
         raise ValueError(f"{region.sample_name}: SFZ transform produced non-finite audio")
+    projected_file_bytes = int(audio.nbytes) + 4096
+    if projected_file_bytes > max_output_bytes:
+        raise ValueError(
+            f"{region.sample_name}: transformed WAV requires about "
+            f"{projected_file_bytes} bytes; remaining SFZ temporary-audio budget "
+            f"is {max_output_bytes} bytes"
+        )
     output.parent.mkdir(parents=True, exist_ok=True)
-    sf.write(str(output), audio, int(sample_rate), format="WAV", subtype="FLOAT")
+    # Preserve source precision through the mapping transform; the shared
+    # analyzer then reads this temporary profile as float64 without truncation.
+    sf.write(str(output), audio, int(sample_rate), format="WAV", subtype="DOUBLE")
     return output.stat().st_size
 
 
@@ -452,7 +464,11 @@ def prepare_sfz_profiles(
                     digest.update(chunk)
             source_hashes[relative_name] = digest.hexdigest()
         output = output_root / f"region-{region.region_index:05d}-midi-{midi:03d}-vel-{velocity:03d}.wav"
-        total_bytes += _render_profile(region, midi, output)
+        remaining_bytes = SFZ_MAX_TEMPORARY_BYTES - total_bytes
+        total_bytes += _render_profile(
+            region, midi, output,
+            max_output_bytes=min(SFZ_MAX_PROFILE_BYTES, remaining_bytes),
+        )
         if total_bytes > SFZ_MAX_TEMPORARY_BYTES:
             raise ValueError(
                 f"SFZ temporary transformed audio exceeds the "
