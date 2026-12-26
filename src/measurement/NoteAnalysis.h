@@ -34,6 +34,7 @@ struct StablePartial {
     double beatCents = 0.0;
     double unisonLevel = 0.0;
     double secondaryPhaseRadians = 0.0;
+    double phaseRadians = 0.0;
     double refinedFrequencyHz = 0.0;
     PartialTrajectory trajectory;
 };
