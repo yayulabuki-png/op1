@@ -3,6 +3,7 @@
 #include "src/measurement/SpectralAnalysis.h"
 #include "src/measurement/NoteAnalysis.h"
 #include "src/measurement/PresetWriter.h"
+#include "src/measurement/Sha256.h"
 #include "src/engine/PresetFile.h"
 
 #include <FLAC/stream_encoder.h>
@@ -235,6 +236,13 @@ bool check(bool condition, const std::string& message) {
 
 int main() {
     using namespace fmvst::measurement;
+    Sha256 sha256;
+    const char* knownText = "abc";
+    sha256.update(knownText, 3);
+    if (!check(sha256.finish() ==
+        "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+        "streaming SHA-256 helper failed the standard abc test vector"))
+        return 1;
     using fmvst::measurement::AudioEncoding;
     using fmvst::measurement::AudioFileError;
     using fmvst::measurement::AudioFileReader;
