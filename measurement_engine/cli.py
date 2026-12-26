@@ -64,9 +64,17 @@ def automatic_worker_count(paths: Iterable[Path], requested: int = 0) -> int:
             info = sf.info(str(path))
             decoded_bytes = int(info.frames) * int(info.channels) * 8
         except Exception:
-            # A malformed file is reported by the analyzer worker. Use a
-            # conservative on-disk estimate here so scheduling can continue.
-            decoded_bytes = path.stat().st_size * 12
+            # SoundFile cannot inspect NCW. Read its fixed header to estimate
+            # the decoded float64 mapping, otherwise keep the conservative
+            # on-disk fallback for files that fail format inspection.
+            if path.suffix.lower() == ".ncw":
+                try:
+                    from tools.ncw_stream import estimate_ncw_decoded_bytes
+                    decoded_bytes = estimate_ncw_decoded_bytes(path)
+                except Exception:
+                    decoded_bytes = path.stat().st_size * 12
+            else:
+                decoded_bytes = path.stat().st_size * 12
         largest_decoded_bytes = max(largest_decoded_bytes, decoded_bytes)
 
     # Float64 decode, FFTs, phase searches and trajectories create multiple
