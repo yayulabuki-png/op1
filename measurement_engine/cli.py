@@ -378,7 +378,8 @@ def main(argv=None) -> int:
             report = measure_folder(args.input_dir, args.output, args.name,
                                     args.mapping, body_modes, args.manifest,
                                     workers=args.workers)
-        print(json.dumps(report, ensure_ascii=False, indent=2))
+        json.dump(report, sys.stdout, ensure_ascii=False, indent=2)
+        sys.stdout.write("\\n")
         return 0
     except Exception as exc:
         print(f"Measurement failed: {exc}", file=sys.stderr)
