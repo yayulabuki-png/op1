@@ -596,6 +596,8 @@ bool analyzeStablePianoNote(AudioFileReader& reader, int midi, int velocity,
     result.sampleRate = info.sampleRate;
     result.channels = info.channels;
     result.frames = info.frames;
+    result.container = info.container;
+    result.encoding = info.encoding;
     result.durationSeconds =
         static_cast<double>(info.frames) / info.sampleRate;
     relayProgress(progress, "Summarizing source audio", midi, velocity, 0, 1);
