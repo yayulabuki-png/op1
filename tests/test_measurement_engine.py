@@ -76,6 +76,133 @@ class MeasurementAnalysisTests(unittest.TestCase):
                     "INSPiano_Vel03_C4_01.wav", source, strict_format=False
                 )
 
+class StreamingAudioInputTests(unittest.TestCase):
+    def test_chunked_frame_rms_matches_zero_padded_reference(self):
+        rng = np.random.default_rng(6421)
+        signal = rng.normal(0.0, 0.2, 10_037)
+        sample_rate = 48000
+        frame = max(1, int(round(sample_rate * 2.5 / 1000.0)))
+        count = int(np.ceil(len(signal) / frame))
+        padded = np.zeros(count * frame, dtype=np.float64)
+        padded[:len(signal)] = signal
+        expected = np.sqrt(
+            np.mean(padded.reshape(count, frame) ** 2, axis=1) + 1e-30
+        )
+
+        actual, step = analysis.frame_rms(
+            signal, sample_rate, max_frames_per_chunk=7
+        )
+
+        np.testing.assert_array_equal(actual, expected)
+        self.assertEqual(step, frame / sample_rate)
+        with self.assertRaisesRegex(ValueError, "must be positive"):
+            analysis.frame_rms(signal, sample_rate, max_frames_per_chunk=0)
+
+    def test_file_audio_is_decoded_to_float64_memmap_in_bounded_chunks(self):
+        sample_rate = 48000
+        time = np.arange(20_003, dtype=np.float64) / sample_rate
+        left = 0.4 * np.sin(2.0 * np.pi * 440.0 * time)
+        right = -0.25 * np.sin(2.0 * np.pi * 440.0 * time + 0.2)
+        expected = np.column_stack((left, right))
+
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory) / "C4.wav"
+            sf.write(source, expected, sample_rate, format="WAV", subtype="DOUBLE")
+            info = sf.info(source)
+            mapped = analysis._read_audio_to_memmap(
+                source, info, Path(directory) / "scratch", chunk_frames=997
+            )
+            try:
+                self.assertIsInstance(mapped, np.memmap)
+                self.assertEqual(mapped.dtype, np.float64)
+                np.testing.assert_array_equal(mapped, expected)
+
+                summary = analysis._summarize_audio(
+                    mapped, channels=2, chunk_frames=701
+                )
+                mid = 0.5 * (expected[:, 0] + expected[:, 1])
+                side = 0.5 * (expected[:, 0] - expected[:, 1])
+                expected_rms = {
+                    "mid": float(np.sqrt(np.mean(mid * mid) + 1e-30)),
+                    "left": float(np.sqrt(np.mean(left * left) + 1e-30)),
+                    "right": float(np.sqrt(np.mean(right * right) + 1e-30)),
+                    "side": float(np.sqrt(np.mean(side * side) + 1e-30)),
+                }
+                for name, value in expected_rms.items():
+                    self.assertAlmostEqual(summary["channel_rms"][name], value, places=14)
+                expected_corr = float(np.corrcoef(left, right)[0, 1])
+                self.assertAlmostEqual(
+                    summary["stereo_correlation"], expected_corr, places=12
+                )
+                self.assertAlmostEqual(summary["audio_peak"], float(np.max(np.abs(expected))), places=14)
+            finally:
+                mapped._mmap.close()
+
+    def test_memmap_analysis_channel_preserves_mid_side_selection(self):
+        sample_rate = 48000
+        time = np.arange(4097, dtype=np.float64) / sample_rate
+        anti_phase = np.sin(2.0 * np.pi * 440.0 * time)
+        audio_values = np.column_stack((anti_phase, -anti_phase))
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            path = root / "stereo.bin"
+            audio = np.memmap(
+                path, dtype=np.float64, mode="w+", shape=audio_values.shape
+            )
+            audio[:] = audio_values
+            audio.flush()
+            try:
+                summary = analysis._summarize_audio(audio, channels=2, chunk_frames=127)
+                channel = max(summary["channel_rms"], key=summary["channel_rms"].get)
+                mono = analysis._analysis_channel_view(audio, channel, root)
+                self.assertEqual(channel, "side")
+                np.testing.assert_allclose(mono, anti_phase, rtol=0.0, atol=1e-15)
+                self.assertLess(summary["channel_rms"]["mid"], 1e-14)
+                self.assertAlmostEqual(summary["channel_rms"]["side"], summary["channel_rms"]["left"], places=14)
+            finally:
+                audio._mmap.close()
+
+    def test_path_and_in_memory_analysis_produce_equivalent_metrics(self):
+        sample_rate = 48000
+        time = np.arange(sample_rate * 2, dtype=np.float64) / sample_rate
+        envelope = np.exp(-time * 1.15)
+        left = envelope * (
+            0.55 * np.sin(2.0 * np.pi * 440.0 * time)
+            + 0.16 * np.sin(2.0 * np.pi * 880.0 * time + 0.3)
+        )
+        right = envelope * (
+            0.48 * np.sin(2.0 * np.pi * 440.0 * time + 0.04)
+            + 0.14 * np.sin(2.0 * np.pi * 880.0 * time + 0.5)
+        )
+        stereo = np.column_stack((left, right))
+
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory) / "C4_vel80.wav"
+            sf.write(source, stereo, sample_rate, format="WAV", subtype="DOUBLE")
+            payload = source.read_bytes()
+            from_path = analysis.analyze_wav(
+                "INSPiano_Vel03_A4_01.wav", source, strict_format=False
+            )
+            from_memory = analysis.analyze_wav(
+                "INSPiano_Vel03_A4_01.wav", payload, strict_format=False
+            )
+
+        for key in (
+            "sample_rate", "subtype", "channels", "analysis_channel",
+            "channel_rms", "sample_rms", "clipping_fraction",
+            "stereo_corr", "stereo_width_db", "pitch_cents",
+            "partial_detected_count", "partial_searchable_count",
+            "analysis_signal_peak", "peak_dbfs", "dc_offset",
+        ):
+            if isinstance(from_path[key], dict):
+                self.assertEqual(from_path[key], from_memory[key])
+            elif isinstance(from_path[key], str):
+                self.assertEqual(from_path[key], from_memory[key])
+            else:
+                self.assertAlmostEqual(from_path[key], from_memory[key], places=12)
+
+
 class MeasurementMappingTests(unittest.TestCase):
     def test_meta_style_filename_mapping(self):
         self.assertEqual(infer_mapping(Path("INSPiano_Vel03_C4_01.wav")), (60, 80))
