@@ -376,11 +376,13 @@ def analyze_zip_member(
     archive: zipfile.ZipFile,
     name: str,
     temp_root: Path,
+    expected_sha256: Optional[str] = None,
 ) -> dict:
-    """Spool one compressed WAV member to disk and pass its path to the analyser.
+    """Spool one ZIP member while hashing it, then analyse its temporary path.
 
-    Only one decompressed source file exists at a time. The analyser then
-    decodes that path into its own chunk-filled float64 memory map.
+    The same streamed digest verifies the release manifest and populates the
+    measurement record. The analyser is told not to reread the temporary WAV
+    solely to compute a second copy of its SHA-256.
     """
     temp_root.mkdir(parents=True, exist_ok=True)
     suffix = Path(name).suffix or ".wav"
@@ -388,6 +390,7 @@ def analyze_zip_member(
         prefix="meta-piano-member-", suffix=suffix, dir=temp_root
     )
     temporary_path = Path(temporary_name)
+    digest = hashlib.sha256()
     try:
         copied = 0
         with os.fdopen(descriptor, "wb") as destination:
@@ -397,13 +400,21 @@ def analyze_zip_member(
                     if not chunk:
                         break
                     destination.write(chunk)
+                    digest.update(chunk)
                     copied += len(chunk)
         expected_size = archive.getinfo(name).file_size
         if copied != expected_size:
             raise ValueError(
                 f"{name}: ZIP member size mismatch (expected {expected_size}, copied {copied})"
             )
-        return analyze_wav(name, temporary_path)
+        source_sha256 = digest.hexdigest()
+        if expected_sha256 and source_sha256.lower() != expected_sha256.lower():
+            raise ValueError(f"source SHA-256 mismatch: {Path(name).name}")
+        measurement = analyze_wav(
+            name, temporary_path, include_source_hash=False
+        )
+        measurement["sha256"] = source_sha256
+        return measurement
     finally:
         temporary_path.unlink(missing_ok=True)
 
@@ -1323,21 +1334,18 @@ def download_release(path: Path) -> Path:
     return path
 
 
-def verify_checksums(zf: zipfile.ZipFile):
+def read_expected_checksums(zf: zipfile.ZipFile) -> dict[str, str]:
+    """Read the small release manifest; WAV contents are verified as they are spooled."""
     try:
         manifest = zf.read("SHA256SUMS").decode("utf-8")
     except KeyError:
-        return
+        return {}
     expected = {}
     for line in manifest.splitlines():
         parts = line.strip().split()
         if len(parts) == 2:
             expected[parts[1].lstrip("*")] = parts[0].lower()
-    for name in zf.namelist():
-        base = Path(name).name
-        if base in expected and base.lower().endswith(".wav"):
-            if sha256_zip_member(zf, name).lower() != expected[base]:
-                raise ValueError(f"source SHA-256 mismatch: {base}")
+    return expected
 
 
 def main():
@@ -1365,13 +1373,16 @@ def main():
     measurements = []
     failures = []
     with zipfile.ZipFile(archive) as zf:
-        verify_checksums(zf)
+        expected_checksums = read_expected_checksums(zf)
         wav_names = [name for name in zf.namelist() if name.lower().endswith(".wav")]
         with tempfile.TemporaryDirectory(prefix="meta-piano-zip-") as temporary_directory:
             temp_root = Path(temporary_directory)
             for name in wav_names:
                 try:
-                    measurements.append(analyze_zip_member(zf, name, temp_root))
+                    expected_sha256 = expected_checksums.get(Path(name).name)
+                    measurements.append(
+                        analyze_zip_member(zf, name, temp_root, expected_sha256)
+                    )
                 except Exception as exc:
                     failures.append({"file": name, "error": str(exc)})
     measurements.sort(key=lambda m: (m["midi"], m["layer"]))
