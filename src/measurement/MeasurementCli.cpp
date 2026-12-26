@@ -592,6 +592,8 @@ int runMeasurement(const Arguments& args) {
     done << "Saved " << report.profileCount << " measured profiles across "
          << report.keyCount << " keys (" << report.bytesWritten
          << " bytes). No source PCM audio was copied into the preset.";
+    done << " JSON audit report: " << pathToUtf8(report.auditPath)
+         << " (SHA-256 " << report.sha256 << ").";
     if (!args.kontaktMap.empty())
         done << " An authorized Kontakt playback bank was also written.";
     progress.update("Measurement complete", pathToUtf8(args.output), done.str(),
