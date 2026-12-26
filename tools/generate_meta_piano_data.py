@@ -1291,7 +1291,7 @@ def create_header(measurements, output: Path, archive_name: str):
         "partial_slots_per_note": PARTIAL_COUNT,
         "noise_bands": len(NOISE_EDGES) - 1,
         "output_bytes": output.stat().st_size,
-        "sha256": hashlib.sha256(output.read_bytes()).hexdigest(),
+        "sha256": sha256_audio_source(output),
     }
 
 
@@ -1532,8 +1532,7 @@ def main():
         args.measurements.write_text(payload + "\n", encoding="utf-8")
         result["measurement_details_file"] = args.measurements.name
         result["measurement_details_bytes"] = args.measurements.stat().st_size
-        result["measurement_details_sha256"] = hashlib.sha256(
-            args.measurements.read_bytes()).hexdigest()
+        result["measurement_details_sha256"] = sha256_audio_source(args.measurements)
         if args.report:
             args.report.write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
     print(json.dumps({k: v for k, v in result.items() if k != "sample_sha256"}, indent=2))
