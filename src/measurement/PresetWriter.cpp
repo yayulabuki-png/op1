@@ -531,8 +531,7 @@ bool writeAuditSidecar(const std::vector<StableNoteAnalysis>& measurements,
         jsonNumber(stream, profileMidSideCancellation[index]);
         stream << ",\n"
                << "        \"frequency_bin_spacing_hz\": ";
-        jsonNumber(stream, item.stableWindowSeconds > 0.0
-            ? 1.0 / item.stableWindowSeconds : 0.0);
+        jsonNumber(stream, item.frequencyBinSpacingHz);
         stream << ",\n"
                << "        \"stable_fft_window_seconds\": ";
         jsonNumber(stream, item.stableWindowSeconds);
