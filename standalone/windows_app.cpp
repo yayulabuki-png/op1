@@ -1394,6 +1394,7 @@ private:
         const std::filesystem::path outputCopy = output;
         std::filesystem::path progressPath = outputCopy;
         progressPath += L".progress.json";
+        DeleteFileW(progressPath.c_str());
         const bool useMapping = hasMapping;
         const bool useKontaktMap = useMapping &&
             (mapping.extension() == L".nka" || mapping.extension() == L".NKA");
