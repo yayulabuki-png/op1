@@ -228,7 +228,24 @@ jobs:
                 break
               }
             }
-            if (!$isBlocked -and $full -notmatch '(?i)\\WindowsApps
+            if (!$isBlocked -and [System.IO.Path]::GetFileName($full) -ne 'WindowsApps') {
+              $remaining += $entry
+            }
+          }
+          $env:PATH = $remaining -join ';'
+          "PATH=$env:PATH" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          foreach ($name in @('python.exe', 'py.exe')) {
+            if (Get-Command $name -ErrorAction SilentlyContinue) {
+              throw "$name is still visible on PATH after isolation."
+            }
+          }
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DFMVST_BUILD_VST3=ON
+          if ($LASTEXITCODE -ne 0) {
+            throw 'CMake reconfiguration failed with Python removed from PATH.'
+          }
+          Write-Host 'CMake successfully reconfigured from the restored Meta Piano data artifact without Python.'
+
+      - name: Upload measured Meta Piano parameter bank
         uses: actions/upload-artifact@v4
         with:
           name: meta-piano-measured-parameter-bank
