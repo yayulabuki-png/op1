@@ -236,12 +236,12 @@ int wmain(int argc, wchar_t** argv) {
         std::istreambuf_iterator<char>(sfzProgressStream),
         std::istreambuf_iterator<char>());
     for (const std::string& token : {
-            "\\"stage\\": \\"Measurement complete\\"",
-            "\\"completed\\": 1",
-            "\\"total\\": 1",
-            "\\"successes\\": 1",
-            "\\"failures\\": 0",
-            "\\"cancelled\\": false"}) {
+            "\"stage\": \"Measurement complete\"",
+            "\"completed\": 1",
+            "\"total\": 1",
+            "\"successes\": 1",
+            "\"failures\": 0",
+            "\"cancelled\": false"}) {
         if (sfzSnapshot.find(token) == std::string::npos)
             return fail("native SFZ progress JSON is missing: " + token);
     }
@@ -256,6 +256,6 @@ int wmain(int argc, wchar_t** argv) {
         return fail("runtime loader rejected native SFZ preset: " + sfzLoaderError);
 
     std::filesystem::remove_all(root, ec);
-    std::cout << "Native measurement CLI filename and SFZ end-to-end tests passed.\\n";
+    std::cout << "Native measurement CLI filename and SFZ end-to-end tests passed.\n";
     return 0;
 }
