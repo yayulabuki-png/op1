@@ -498,6 +498,8 @@ KontaktMapResult prepareKontaktProfiles(
             if (!parseUnsigned(fields[1], "group index", group, rowError) ||
                 !parseUnsigned(fields[2], "round-robin cycle class", cycleClass, rowError))
                 return fail(rowError);
+            if (cycleClass >= 4096)
+                return fail("Kontakt round-robin class exceeds the native playback-bank limit.");
             if (!groupClasses.emplace(group, cycleClass).second)
                 return fail("Duplicate Kontakt group metadata: " + std::to_string(group));
         } else if (kind == "LOOP") {
@@ -574,26 +576,51 @@ KontaktMapResult prepareKontaktProfiles(
         return fail("Could not create temporary Kontakt analysis folder: " +
             createError.message());
 
+    std::uint64_t totalProfiles = 0;
+    for (const auto& item : zones) {
+        const KontaktZone& zone = item.second;
+        const std::uint32_t firstKey = std::max(zone.lowKey, kMinimumMidi);
+        const std::uint32_t lastKey = std::min(zone.highKey, kMaximumMidi);
+        if (firstKey <= lastKey)
+            totalProfiles += static_cast<std::uint64_t>(lastKey - firstKey + 1u);
+        if (totalProfiles > options.maximumProfiles)
+            return fail("Expanded Kontakt zone map exceeds the profile-count limit.");
+    }
     std::uint64_t totalTemporaryBytes = 0;
     std::uint64_t completed = 0;
+    if (progress)
+        progress({"Preparing Kontakt zones", "", 0, totalProfiles, 0});
     for (const auto& item : zones) {
         const KontaktZone& zone = item.second;
         const std::uint32_t firstKey = std::max(zone.lowKey, kMinimumMidi);
         const std::uint32_t lastKey = std::min(zone.highKey, kMaximumMidi);
         const std::uint32_t velocity =
             std::clamp((zone.lowVelocity + zone.highVelocity) / 2u, 1u, 127u);
+        std::vector<double> sourceAudio;
+        AudioFileInfo sourceInfo;
+        std::string sourceError;
+        if (!readSourceAudio(zone, options.maximumSourceBytes,
+                             sourceAudio, sourceInfo, sourceError, cancel))
+            return fail(sourceError);
+        if (zone.sampleStart >= sourceInfo.frames ||
+            (zone.sampleEnd != 0 && zone.sampleEnd > sourceInfo.frames))
+            return fail("Kontakt zone " + std::to_string(zone.zoneId) +
+                " sample start/end is outside the source sample frame range.");
+        for (const auto& loop : zone.loops) {
+            if (loop.start >= sourceInfo.frames ||
+                std::uint64_t(loop.start) + loop.length > sourceInfo.frames)
+                return fail("Kontakt zone " + std::to_string(zone.zoneId) +
+                    " loop range is outside the source sample frame range.");
+        }
         for (std::uint32_t midi = firstKey; midi <= lastKey; ++midi) {
             if (cancel != nullptr && cancel->load(std::memory_order_relaxed))
                 return fail("Kontakt zone rendering was cancelled.");
             if (result.profiles.size() >= options.maximumProfiles)
                 return fail("Expanded Kontakt zone map exceeds the profile-count limit.");
 
-            std::vector<double> decoded;
-            AudioFileInfo info;
+            std::vector<double> decoded = sourceAudio;
+            const AudioFileInfo& info = sourceInfo;
             std::string transformError;
-            if (!readSourceAudio(zone, options.maximumSourceBytes,
-                                 decoded, info, transformError, cancel))
-                return fail(transformError);
 
             const double semitones =
                 (static_cast<double>(midi) - zone.rootKey) +
@@ -685,7 +712,7 @@ KontaktMapResult prepareKontaktProfiles(
             ++completed;
             if (progress)
                 progress({"Rendering Kontakt zone map", filename, completed,
-                          0, totalTemporaryBytes});
+                          totalProfiles, totalTemporaryBytes});
         }
         result.zones.push_back(zone);
     }
@@ -743,6 +770,24 @@ bool writeKontaktPlaybackBank(
             info.sampleRate < 22050 || info.sampleRate > 192000) {
             error = pathUtf8(sample) + ": unsupported Kontakt playback sample dimensions.";
             return false;
+        }
+        for (const auto& zone : mapping.zones) {
+            if (zone.resolvedSample != sample)
+                continue;
+            if (zone.sampleStart >= info.frames ||
+                (zone.sampleEnd != 0 && zone.sampleEnd > info.frames)) {
+                error = "Kontakt zone " + std::to_string(zone.zoneId) +
+                    " has sample bounds outside the source PCM payload.";
+                return false;
+            }
+            for (const auto& loop : zone.loops) {
+                if (loop.start >= info.frames ||
+                    std::uint64_t(loop.start) + loop.length > info.frames) {
+                    error = "Kontakt zone " + std::to_string(zone.zoneId) +
+                        " has loop metadata outside the source PCM payload.";
+                    return false;
+                }
+            }
         }
         if (totalFrames > options.maximumTotalPlaybackFrames - info.frames) {
             error = "Kontakt playback bank exceeds the total sample-frame limit.";
