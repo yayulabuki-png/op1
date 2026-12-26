@@ -58,6 +58,11 @@ struct StableNoteAnalysis {
     double clippingFraction = 0.0;
     double stereoCorrelation = 0.0;
     double stereoWidthDb = 0.0;
+    double dcOffset = 0.0;
+    double dcOffsetToRms = 0.0;
+    double midSideCancellationDb = 0.0;
+    double spectralCentroidHz = 0.0;
+    double spectralFlatness = 0.0;
     double onsetSeconds = 0.0;
     double attackSeconds = 0.028;
     double decayT20Seconds = 3.0;
