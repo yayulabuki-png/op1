@@ -183,7 +183,7 @@ cmake --build build-demo --config Release --parallel 2
 
 The VST3 instrument accepts MIDI note-on/note-off for the measured 88-key range (MIDI notes 21–108); notes outside this range are ignored. Sustain pedal (CC64) and soft pedal (CC67) are mapped through VST3 MIDI mapping; corresponding host automation parameters are also available. Direct legacy CC events for all-sound-off (CC120) and all-notes-off (CC123) are handled when a host forwards them. Automatable controls are Brightness, Warmth, String Resonance, Room, Output, Sustain Pedal, and Soft Pedal. Parameter automation is applied at the event's sample offset, and the instrument saves/restores its parameter state.
 
-The first VST3 milestone provides host parameter controls but does not yet include a custom graphical editor. A dedicated piano interface can be added after the plugin is loading and processing reliably in Windows hosts.
+The VST3 instrument includes a native embedded editor with the standalone tone controls, continuous sustain depth, soft pedal, interactive 88-key keyboard, Presets menu, and offline Measurement workflow. Audio-device selection and MIDI routing remain host-controlled.
 
 ## Repository layout
 
