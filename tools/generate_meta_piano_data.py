@@ -556,9 +556,15 @@ def analyze_wav(name: str, payload: bytes | Path, strict_format: bool = True, in
     with tempfile.TemporaryDirectory(prefix="pure-piano-measure-") as temp:
         temp_root = Path(temp)
         audio = _read_audio_to_memmap(payload, info, temp_root)
-        return _analyze_wav_audio(
-            name, payload, info, audio, midi, layer, include_source_hash, temp_root
-        )
+        try:
+            return _analyze_wav_audio(
+                name, payload, info, audio, midi, layer, include_source_hash, temp_root
+            )
+        finally:
+            # Windows will not remove an open mapped file when the temporary
+            # directory exits. Close the mapping before TemporaryDirectory cleanup.
+            audio.flush()
+            audio._mmap.close()
 
 
 def _analyze_wav_audio(
