@@ -1521,7 +1521,7 @@ private:
         const std::wstring progress =
             L"Measuring library: " + inputFolder.filename().wstring();
         setStatus(progress.c_str());
-        measurementProgressWindow_.show(hwnd_, progressPath);
+        measurementProgressWindow_.show(hwnd_, progressPath, useNativeWorker);
     }
 
     void pollMeasurement() {
