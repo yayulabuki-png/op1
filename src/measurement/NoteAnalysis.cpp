@@ -903,6 +903,15 @@ BodyModeBank selectBodyModes(
     BodyModeBank bank;
     bank.frequenciesHz = fallback;
 
+    // The fallback path is also used for notes without residual-body spectra.
+    // Initialize valid decay constants before any early return so the writer
+    // never serializes zero-length mode decays into an FMVSTP3 preset.
+    constexpr double fallbackOverallDecay = 3.0;
+    for (std::size_t i = 0; i < kNativeBodyModeCount; ++i) {
+        bank.decaySeconds[i] = clamp(
+            fallbackOverallDecay * (0.16 - 0.0035 * static_cast<double>(i)),
+            0.08, 0.65);
+    }
 
     std::vector<const StableNoteAnalysis*> preferred;
     std::vector<const StableNoteAnalysis*> middleRegister;
