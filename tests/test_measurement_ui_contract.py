@@ -92,6 +92,33 @@ class MeasurementUiContractTests(unittest.TestCase):
                 self.assertIn(" --progress-file ", source)
                 self.assertIn(".progress.json", source)
 
+    def test_native_progress_window_can_cancel_without_touching_existing_preset(self):
+        progress_ui = PROGRESS_UI.read_text(encoding="utf-8")
+        worker = (ROOT / "src" / "measurement" / "MeasurementCli.cpp").read_text(encoding="utf-8")
+        for token in (
+            "cancelButton_",
+            "L\"Cancel measurement\"",
+            "progressFile_.wstring() + L\".cancel\"",
+            "state.cancelled",
+            "L\"Measurement cancelled\"",
+        ):
+            with self.subTest(token=token):
+                self.assertIn(token, progress_ui)
+        for token in (
+            "class CancellationWatcher",
+            "markerPath_ += L\".cancel\"",
+            "const auto& cancel = cancellation.token()",
+            "analyzeStablePianoNote(",
+            "noteError.code == \"cancelled\"",
+            "No preset was written or replaced.",
+        ):
+            with self.subTest(token=token):
+                self.assertIn(token, worker)
+        for path in UI_SOURCES:
+            with self.subTest(source=path.name):
+                source = path.read_text(encoding="utf-8")
+                self.assertIn("show(hwnd", source) if path.name == "windows_app.cpp" else self.assertIn("show(hwnd_", source)
+
     def test_progress_reporter_publishes_real_profile_results(self):
         cli = (ROOT / "measurement_engine" / "cli.py").read_text(encoding="utf-8")
         self.assertIn('"--progress-file"', cli)
