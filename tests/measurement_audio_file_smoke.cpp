@@ -3,6 +3,7 @@
 #include "src/measurement/SpectralAnalysis.h"
 #include "src/measurement/NoteAnalysis.h"
 #include "src/measurement/PresetWriter.h"
+#include "src/engine/PresetFile.h"
 
 #include <algorithm>
 #include <atomic>
@@ -330,7 +331,7 @@ int main() {
         char magic[8] {};
         preset.read(magic, sizeof(magic));
         const char expectedMagic[8] = {
-            'F', 'M', 'V', 'S', 'T', 'P', '3', '\\0'
+            'F', 'M', 'V', 'S', 'T', 'P', '3', 0
         };
         if (!check(preset.good() &&
                    std::memcmp(magic, expectedMagic, sizeof(magic)) == 0,
