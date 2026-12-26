@@ -21,8 +21,8 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  windows:
-    name: Windows build and test
+  prepare_factory_data:
+    name: Prepare measured Meta Piano factory-data artifact
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -196,58 +196,6 @@ jobs:
             'The generated-data cache is keyed by the measurement sources and installed dependency fingerprint.'
           ) | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY
 
-      - name: Configure
-        run: cmake -B build -DCMAKE_BUILD_TYPE=Release -DFMVST_BUILD_VST3=ON
-
-      - name: Reconfigure with Python removed from PATH
-        shell: pwsh
-        run: |
-          $blockedTrees = @()
-          if ($env:pythonLocation) {
-            $blockedTrees += [System.IO.Path]::GetFullPath($env:pythonLocation).TrimEnd('\')
-          }
-          $blockedExact = @()
-          foreach ($name in @('python.exe', 'py.exe')) {
-            foreach ($command in @(Get-Command $name -All -ErrorAction SilentlyContinue)) {
-              if ($command -and $command.Source) {
-                $directory = [System.IO.Path]::GetDirectoryName($command.Source)
-                if (!$env:pythonLocation -or
-                    !$directory.StartsWith($env:pythonLocation, [System.StringComparison]::OrdinalIgnoreCase)) {
-                  $blockedExact += [System.IO.Path]::GetFullPath($directory).TrimEnd('\')
-                }
-              }
-            }
-          }
-          $blockedExact = @($blockedExact | Select-Object -Unique)
-          $remaining = @()
-          foreach ($entry in ($env:PATH -split ';')) {
-            if ([string]::IsNullOrWhiteSpace($entry)) { continue }
-            $full = [System.IO.Path]::GetFullPath($entry).TrimEnd('\')
-            $isBlocked = $blockedExact -contains $full
-            foreach ($directory in $blockedTrees) {
-              if ($full.Equals($directory, [System.StringComparison]::OrdinalIgnoreCase) -or
-                  $full.StartsWith($directory + '\', [System.StringComparison]::OrdinalIgnoreCase)) {
-                $isBlocked = $true
-                break
-              }
-            }
-            if (!$isBlocked -and [System.IO.Path]::GetFileName($full) -ne 'WindowsApps') {
-              $remaining += $entry
-            }
-          }
-          $env:PATH = $remaining -join ';'
-          "PATH=$env:PATH" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
-          foreach ($name in @('python.exe', 'py.exe')) {
-            if (Get-Command $name -ErrorAction SilentlyContinue) {
-              throw "$name is still visible on PATH after isolation."
-            }
-          }
-          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DFMVST_BUILD_VST3=ON
-          if ($LASTEXITCODE -ne 0) {
-            throw 'CMake reconfiguration failed with Python removed from PATH.'
-          }
-          Write-Host 'CMake successfully reconfigured from the restored Meta Piano data artifact without Python.'
-
       - name: Upload measured Meta Piano parameter bank
         uses: actions/upload-artifact@v4
         with:
@@ -257,6 +205,73 @@ jobs:
             build/generated-data/MetaPianoData.provenance.json
             build/generated-data/MetaPianoMeasurements.json
           retention-days: 30
+
+
+  windows:
+    name: Windows build, tests, and packages (Python-free)
+    needs: [prepare_factory_data]
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download measured Meta Piano parameter bank
+        uses: actions/download-artifact@v4
+        with:
+          name: meta-piano-measured-parameter-bank
+          path: build/generated-data
+
+      - name: Configure with Python removed from PATH
+        shell: pwsh
+        run: |
+          $blockedDirectories = @()
+          foreach ($name in @('python.exe', 'py.exe')) {
+            foreach ($command in @(Get-Command $name -All -ErrorAction SilentlyContinue)) {
+              if ($command -and $command.Source) {
+                $directory = [System.IO.Path]::GetDirectoryName($command.Source)
+                $blockedDirectories += [System.IO.Path]::GetFullPath($directory).TrimEnd('\')
+              }
+            }
+          }
+          $blockedDirectories = @($blockedDirectories | Select-Object -Unique)
+          $remainingPath = @()
+          foreach ($entry in ($env:PATH -split ';')) {
+            if ([string]::IsNullOrWhiteSpace($entry)) { continue }
+            try {
+              $full = [System.IO.Path]::GetFullPath($entry).TrimEnd('\')
+            } catch {
+              continue
+            }
+            $blocked = [System.IO.Path]::GetFileName($full) -eq 'WindowsApps'
+            foreach ($directory in $blockedDirectories) {
+              if ($full.Equals($directory, [System.StringComparison]::OrdinalIgnoreCase) -or
+                  $full.StartsWith($directory + '\', [System.StringComparison]::OrdinalIgnoreCase)) {
+                $blocked = $true
+                break
+              }
+            }
+            if (!$blocked) {
+              $remainingPath += $entry
+            }
+          }
+          $env:PATH = $remainingPath -join ';'
+          "PATH=$env:PATH" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          foreach ($name in @('python.exe', 'py.exe')) {
+            if (Get-Command $name -All -ErrorAction SilentlyContinue) {
+              throw "$name is still visible in the Windows build environment."
+            }
+          }
+          foreach ($required in @('cmake.exe', 'git.exe', 'cl.exe')) {
+            if (!(Get-Command $required -ErrorAction SilentlyContinue)) {
+              if ($required -ne 'cl.exe') {
+                throw "Required native build tool is missing after Python isolation: $required"
+              }
+            }
+          }
+          cmake -B build -DCMAKE_BUILD_TYPE=Release -DFMVST_BUILD_VST3=ON
+          if ($LASTEXITCODE -ne 0) {
+            throw 'CMake configuration failed with Python removed from PATH.'
+          }
+          Write-Host 'CMake configured from the restored factory-data artifact without Python.'
 
       - name: Build Steinberg validator
         run: cmake --build build --config Release --target validator --parallel
