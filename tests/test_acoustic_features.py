@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import io
 import unittest
+from unittest import mock
 import tempfile
 from pathlib import Path
 
@@ -43,7 +44,7 @@ class AcousticFeatureTests(unittest.TestCase):
                 self.assertEqual(mapped_rate, sr)
                 self.assertEqual(mapped.shape, expected.shape)
                 np.testing.assert_array_equal(mapped, expected)
-                with unittest.mock.patch(
+                with mock.patch(
                     "soundfile.read",
                     side_effect=AssertionError("whole-file SoundFile read is forbidden"),
                 ):
@@ -65,7 +66,7 @@ class AcousticFeatureTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "pedal.wav"
             path.write_bytes(payload)
-            with unittest.mock.patch(
+            with mock.patch(
                 "soundfile.read",
                 side_effect=AssertionError("whole-file SoundFile read is forbidden"),
             ):
@@ -141,7 +142,7 @@ class AcousticFeatureTests(unittest.TestCase):
             target_path = Path(directory) / "room.wav"
             reference_path.write_bytes(reference_payload)
             target_path.write_bytes(target_payload)
-            with unittest.mock.patch(
+            with mock.patch(
                 "soundfile.read",
                 side_effect=AssertionError("whole-file SoundFile read is forbidden"),
             ):
