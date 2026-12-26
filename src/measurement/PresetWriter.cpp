@@ -1,5 +1,6 @@
 #include "src/measurement/PresetWriter.h"
 #include "src/measurement/Sha256.h"
+#include "src/measurement/SignalAnalysis.h"
 
 
 #include <algorithm>
