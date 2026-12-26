@@ -1,4 +1,5 @@
 #include "src/measurement/NoteAnalysis.h"
+#include "src/measurement/KontaktMap.h"
 #include "src/measurement/PresetWriter.h"
 #include "src/measurement/Profiles.h"
 #include "src/measurement/Sfz.h"
@@ -216,6 +217,7 @@ struct Arguments {
     std::filesystem::path output;
     std::filesystem::path mappingCsv;
     std::filesystem::path sfzMap;
+    std::filesystem::path kontaktMap;
     std::filesystem::path progressFile;
     std::string presetName = "Measured Tone";
 };
@@ -224,9 +226,9 @@ void printUsage() {
     std::cout
         << "PURE PIANO native measurement worker\n"
         << "Usage: pure_piano_measurement_cli --input <folder> --output <file.fmpreset> "
-           "[--name <preset name>] [--mapping-csv <file.csv> | --sfz-map <file.sfz>] [--progress <file.json>]\n"
+           "[--name <preset name>] [--mapping-csv <file.csv> | --sfz-map <file.sfz> | --kontakt-map <file.nka>] [--progress <file.json>]\n"
         << "Supported input at this stage: lossless PCM/IEEE-float WAV, RF64, Wave64, "
-           "AIFF, AU and CAF with MIDI/velocity filenames, CSV, or static SFZ mapping.\n";
+           "AIFF, AU and CAF with MIDI/velocity filenames, CSV, static SFZ, or KSP-exported Kontakt zones.\n";
 }
 
 bool parseArguments(int argc, wchar_t** argv, Arguments& args) {
@@ -247,6 +249,8 @@ bool parseArguments(int argc, wchar_t** argv, Arguments& args) {
             args.mappingCsv = value;
         else if (option == L"--sfz-map")
             args.sfzMap = value;
+        else if (option == L"--kontakt-map")
+            args.kontaktMap = value;
         else if (option == L"--progress")
             args.progressFile = value;
         else if (option == L"--name")
@@ -255,7 +259,9 @@ bool parseArguments(int argc, wchar_t** argv, Arguments& args) {
             return false;
     }
     if (args.input.empty() || args.output.empty() ||
-        (!args.mappingCsv.empty() && !args.sfzMap.empty()))
+        (static_cast<int>(!args.mappingCsv.empty()) +
+         static_cast<int>(!args.sfzMap.empty()) +
+         static_cast<int>(!args.kontaktMap.empty()) > 1))
         return false;
     if (args.progressFile.empty()) {
         args.progressFile = args.output;
@@ -282,6 +288,8 @@ bool parseArguments(int argc, char** argv, Arguments& args) {
             args.mappingCsv = std::filesystem::u8path(value);
         else if (option == "--sfz-map")
             args.sfzMap = std::filesystem::u8path(value);
+        else if (option == "--kontakt-map")
+            args.kontaktMap = std::filesystem::u8path(value);
         else if (option == "--progress")
             args.progressFile = std::filesystem::u8path(value);
         else if (option == "--name")
@@ -290,7 +298,9 @@ bool parseArguments(int argc, char** argv, Arguments& args) {
             return false;
     }
     if (args.input.empty() || args.output.empty() ||
-        (!args.mappingCsv.empty() && !args.sfzMap.empty()))
+        (static_cast<int>(!args.mappingCsv.empty()) +
+         static_cast<int>(!args.sfzMap.empty()) +
+         static_cast<int>(!args.kontaktMap.empty()) > 1))
         return false;
     if (args.progressFile.empty()) {
         args.progressFile = args.output;
@@ -308,7 +318,52 @@ int runMeasurement(const Arguments& args) {
 
     std::vector<AudioProfile> profiles;
     std::unique_ptr<ScopedDirectory> sfzTemporary;
-    if (!args.sfzMap.empty()) {
+    std::unique_ptr<ScopedDirectory> kontaktTemporary;
+    KontaktMapResult kontaktMapped;
+    KontaktMapOptions kontaktOptions;
+    if (!args.kontaktMap.empty()) {
+        const auto nonce = Clock::now().time_since_epoch().count();
+        const auto temporaryPath = std::filesystem::temp_directory_path() /
+            (L"pure-piano-native-kontakt-" + std::to_wstring(nonce));
+        kontaktTemporary = std::make_unique<ScopedDirectory>(temporaryPath);
+        if (!kontaktTemporary->valid()) {
+            const std::string message =
+                "Could not create temporary Kontakt analysis folder: " +
+                pathToUtf8(temporaryPath);
+            progress.update("Measurement failed", "", message,
+                0, 0, 0, 1, -1, -1, true, true);
+            std::cerr << message << '\\n';
+            return 2;
+        }
+        kontaktOptions.mapPath = args.kontaktMap;
+        kontaktOptions.sampleRoot = args.input;
+        kontaktOptions.temporaryRoot = kontaktTemporary->path();
+        kontaktMapped = prepareKontaktProfiles(
+            kontaktOptions,
+            [&progress](const KontaktMapProgress& update) {
+                progress.update(update.stage, update.currentFile,
+                    "Rendering KSP-exported Kontakt key/velocity zones.",
+                    static_cast<int>(update.completedProfiles),
+                    static_cast<int>(update.totalProfiles),
+                    0, 0, -1, -1);
+            }, &cancel);
+        if (!kontaktMapped.success) {
+            const bool wasCancelled = cancellation.cancelled();
+            std::string message = wasCancelled
+                ? "Kontakt zone mapping was cancelled."
+                : "Kontakt zone mapping failed.";
+            if (!kontaktMapped.errors.empty())
+                message += " " + kontaktMapped.errors.front();
+            progress.update(wasCancelled ? "Measurement cancelled" : "Measurement failed",
+                "", message, 0, static_cast<int>(kontaktMapped.profiles.size()),
+                0, static_cast<int>(kontaktMapped.errors.size()), -1, -1,
+                true, !wasCancelled, wasCancelled);
+            if (!wasCancelled)
+                std::cerr << message << '\\n';
+            return wasCancelled ? 5 : 2;
+        }
+        profiles = kontaktMapped.profiles;
+    } else if (!args.sfzMap.empty()) {
         const auto nonce = Clock::now().time_since_epoch().count();
         const auto temporaryPath = std::filesystem::temp_directory_path() /
             (L"pure-piano-native-sfz-" + std::to_wstring(nonce));
@@ -494,10 +549,24 @@ int runMeasurement(const Arguments& args) {
         return 4;
     }
 
+    if (!args.kontaktMap.empty()) {
+        std::string kontaktBankError;
+        if (!writeKontaktPlaybackBank(
+                kontaktMapped, args.output, kontaktOptions, kontaktBankError)) {
+            progress.update("Kontakt playback bank save failed", "",
+                kontaktBankError, completed, total, successes, failures,
+                -1, -1, true, true);
+            std::cerr << kontaktBankError << '\\n';
+            return 4;
+        }
+    }
+
     std::ostringstream done;
     done << "Saved " << report.profileCount << " measured profiles across "
          << report.keyCount << " keys (" << report.bytesWritten
          << " bytes). No source PCM audio was copied into the preset.";
+    if (!args.kontaktMap.empty())
+        done << " An authorized Kontakt playback bank was also written.";
     progress.update("Measurement complete", pathToUtf8(args.output), done.str(),
         total, total, successes, failures, -1, -1, true, false);
     std::cout << done.str() << '\n';
