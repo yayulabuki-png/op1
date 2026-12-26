@@ -1039,7 +1039,8 @@ std::unique_ptr<AudioFileReader> AudioFileReader::open(
         // init_FILE transfers ownership of the FILE handle to libFLAC.
         impl->file = nullptr;
         if (!FLAC__stream_decoder_process_until_end_of_metadata(
-                impl->flac->decoder)) {
+                impl->flac->decoder) ||
+            !impl->flac->callbackError.empty()) {
             const auto decoderState =
                 FLAC__stream_decoder_get_resolved_state_string(impl->flac->decoder);
             setError(error, "flac-metadata-invalid",
