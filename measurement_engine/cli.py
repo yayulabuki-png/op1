@@ -106,7 +106,9 @@ def bounded_process_map(
         exhausted = False
         limit = max_workers * 2
         while pending or not exhausted:
-            while not exhausted and len(pending) < limit:
+            # Count completed-but-not-yet-yielded results too; otherwise one slow
+            # early task lets the ready buffer grow with the entire input set.
+            while not exhausted and (len(pending) + len(ready)) < limit:
                 try:
                     task = next(iterator)
                 except StopIteration:
