@@ -768,7 +768,8 @@ bool resamplePolyphase(const std::vector<double>& source,
                        std::vector<double>& output,
                        std::string& error,
                        const std::atomic<bool>* cancel) {
-    if (up == 0 || down == 0 || source.size() % channels != 0) {
+    if (channels == 0 || up == 0 || down == 0 ||
+        source.size() % channels != 0) {
         error = "invalid SFZ resampling ratio or channel buffer";
         return false;
     }
