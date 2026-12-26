@@ -395,6 +395,36 @@ bool analyzeStablePianoNote(AudioFileReader& reader, int midi, int velocity,
             analyzeStereoBalance(stableLeft, stableRight,
                                  picked.frequencyHz, partial.stereo);
         }
+
+        const UnisonSpread unison = twoPeakSpread(
+            stableSpectrum, refined, std::max(4.0, refined * 0.025));
+        if (unison.found) {
+            partial.unisonLevel = unison.secondaryRatio;
+            const double secondaryHz =
+                static_cast<double>(unison.secondaryBin) *
+                stableSpectrum.frequencyResolution;
+            double refinedSecondaryHz = secondaryHz;
+            if (!refineFrequencyPeak(
+                    reader, result.analysisChannel, stableSpectrum,
+                    secondaryHz, refinedSecondaryHz,
+                    std::max(2.0 / std::max(stableDuration, 0.03), 0.5),
+                    5, &spectralError, cancel)) {
+                if (spectralError.code == "cancelled") {
+                    setError(error, spectralError.code.c_str(), spectralError.message);
+                    return false;
+                }
+                refinedSecondaryHz = secondaryHz;
+            }
+            partial.beatCents = 1200.0 * std::log2(
+                std::max(refinedSecondaryHz, 1e-6) /
+                std::max(refined, 1e-6));
+            const double secondaryPhase =
+                stableSpectrum.phase[unison.secondaryBin] + 0.5 * kPi -
+                2.0 * kPi * secondaryHz *
+                    (stableSpectrum.startSeconds - result.onsetSeconds);
+            partial.secondaryPhaseRadians = std::atan2(
+                std::sin(secondaryPhase), std::cos(secondaryPhase));
+        }
         ++result.detectedPartialCount;
         relayProgress(progress, "Tracking stable piano partials",
                       midi, velocity, harmonic, kNativePartialCount);
