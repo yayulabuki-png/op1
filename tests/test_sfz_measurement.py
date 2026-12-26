@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import json
 import tempfile
+import sys
+from unittest.mock import patch
 import unittest
 from pathlib import Path
 
@@ -174,6 +176,27 @@ volume=-1
             mapped, _ = sf.read(output, dtype="float64", always_2d=True)
             self.assertEqual(sf.info(output).subtype, "DOUBLE")
             np.testing.assert_array_equal(mapped[:, 0], audio)
+
+    def test_pitch_transform_reports_optional_scipy_dependency(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / "C4.wav"
+            self._write_sample(source)
+            from measurement_engine.sfz import SfzRegion, _render_profile
+            region = SfzRegion(
+                sample=source, sample_name=source.name,
+                root_key=69, low_key=70, high_key=70,
+                low_velocity=1, high_velocity=127,
+                tune_cents=0.0, transpose=0.0, volume_db=0.0,
+                offset=0, region_index=0,
+            )
+            output = root / "mapped.wav"
+            with patch.dict(sys.modules, {"scipy": None, "scipy.signal": None}):
+                with self.assertRaisesRegex(
+                    ValueError, "requires SciPy.*requirements-kontakt.txt"
+                ):
+                    _render_profile(region, 70, output)
+            self.assertFalse(output.exists())
 
     def test_transformed_audio_budget_is_checked_before_writing(self):
         with tempfile.TemporaryDirectory() as directory:
