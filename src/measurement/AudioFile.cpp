@@ -3,12 +3,17 @@
 #include <sndfile.h>
 
 #include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstdint>
 #include <cstdio>
+#include <cstring>
 #include <limits>
 #include <memory>
 #include <string>
 #include <iterator>
 #include <utility>
+#include <vector>
 
 #if !defined(_WIN32)
 #include <sys/types.h>
@@ -113,7 +118,7 @@ bool hasSupportedExtension(const std::filesystem::path& path,
     extension = lowerAscii(path.extension().string());
     static const char* supported[] = {
         ".wav", ".wave", ".rf64", ".w64",
-        ".aif", ".aiff", ".aifc", ".flac", ".caf", ".au"
+        ".aif", ".aiff", ".aifc", ".flac", ".caf", ".au", ".ncw"
     };
     return std::any_of(std::begin(supported), std::end(supported),
         [&extension](const char* item) { return extension == item; });
@@ -169,12 +174,520 @@ std::string pathForMessage(const std::filesystem::path& path) {
     return std::string(value.begin(), value.end());
 }
 
+constexpr std::uint64_t kNcwFramesPerBlock = 512;
+constexpr std::uint64_t kNcwDecodedByteLimit = 4ull * 1024ull * 1024ull * 1024ull;
+constexpr unsigned char kNcwFileSignatures[2][8] = {
+    {0x01, 0xa8, 0x9e, 0xd6, 0x31, 0x01, 0x00, 0x00},
+    {0x01, 0xa8, 0x9e, 0xd6, 0x30, 0x01, 0x00, 0x00}
+};
+constexpr unsigned char kNcwBlockSignature[4] = {0x16, 0x0c, 0x9a, 0x3e};
+
+std::uint16_t ncwU16(const unsigned char* b) noexcept {
+    return static_cast<std::uint16_t>(b[0]) |
+        static_cast<std::uint16_t>(static_cast<std::uint16_t>(b[1]) << 8);
+}
+
+std::uint32_t ncwU32(const unsigned char* b) noexcept {
+    return static_cast<std::uint32_t>(b[0]) |
+        (static_cast<std::uint32_t>(b[1]) << 8) |
+        (static_cast<std::uint32_t>(b[2]) << 16) |
+        (static_cast<std::uint32_t>(b[3]) << 24);
+}
+
+std::int32_t ncwI32(const unsigned char* b) noexcept {
+    const std::uint32_t bits = ncwU32(b);
+    std::int32_t result = 0;
+    std::memcpy(&result, &bits, sizeof(result));
+    return result;
+}
+
+std::int32_t ncwI16(const unsigned char* b) noexcept {
+    const std::uint16_t bits = ncwU16(b);
+    return (bits & 0x8000u) != 0
+        ? static_cast<std::int32_t>(bits) - 65536
+        : static_cast<std::int32_t>(bits);
+}
+
+bool ncwReadAt(FileHandle file, std::uint64_t offset,
+               void* destination, std::size_t size) {
+    if (file == nullptr ||
+        offset > static_cast<std::uint64_t>(
+            std::numeric_limits<sf_count_t>::max()) ||
+        fileSeek(file, static_cast<sf_count_t>(offset), SEEK_SET) < 0)
+        return false;
+    return size == 0 || std::fread(destination, 1, size, file) == size;
+}
+
+struct NcwDecoderState {
+    std::uint16_t channels = 0;
+    std::uint16_t depth = 0;
+    std::uint32_t sampleRate = 0;
+    std::uint32_t frames = 0;
+    std::uint32_t tableOffset = 0;
+    std::uint32_t dataOffset = 0;
+    std::uint32_t dataSize = 0;
+    std::uint32_t blocks = 0;
+    std::uint64_t position = 0;
+    std::uint64_t cachedBlock = std::numeric_limits<std::uint64_t>::max();
+    std::uint32_t cachedFrames = 0;
+    bool formatKnown = false;
+    bool isFloat = false;
+    std::vector<double> cache;
+};
+
+bool decodeNcwBlock(FileHandle file, const std::filesystem::path& path,
+                    NcwDecoderState& state, std::uint64_t blockIndex,
+                    AudioFileError& error) {
+    if (blockIndex >= state.blocks) {
+        setError(error, "ncw-block-out-of-range",
+            "Requested NCW block is outside the declared frame stream: " +
+            pathForMessage(path));
+        return false;
+    }
+
+    unsigned char offsets[8] {};
+    const std::uint64_t tableAt =
+        static_cast<std::uint64_t>(state.tableOffset) + blockIndex * 4u;
+    if (!ncwReadAt(file, tableAt, offsets, sizeof(offsets))) {
+        setError(error, "ncw-offset-table-truncated",
+            "Could not read NCW block offsets: " + pathForMessage(path));
+        return false;
+    }
+    const std::uint32_t start = ncwU32(offsets);
+    const std::uint32_t finish = ncwU32(offsets + 4);
+    if (finish <= start || finish > state.dataSize) {
+        setError(error, "ncw-offset-table-invalid",
+            "NCW block offsets are not strictly increasing.");
+        return false;
+    }
+
+    const std::uint64_t groupStart =
+        static_cast<std::uint64_t>(state.dataOffset) + start;
+    const std::uint64_t groupEnd =
+        static_cast<std::uint64_t>(state.dataOffset) + finish;
+    if (groupStart > static_cast<std::uint64_t>(
+            std::numeric_limits<sf_count_t>::max()) ||
+        fileSeek(file, static_cast<sf_count_t>(groupStart), SEEK_SET) < 0) {
+        setError(error, "ncw-block-seek-failed",
+            "Could not seek to an NCW block: " + pathForMessage(path));
+        return false;
+    }
+
+    std::array<std::array<std::int32_t, kNcwFramesPerBlock>, 2> values {};
+    bool groupFloat = false;
+    bool groupMidSide = false;
+
+    for (std::uint32_t channel = 0; channel < state.channels; ++channel) {
+        unsigned char header[16] {};
+        if (std::fread(header, 1, sizeof(header), file) != sizeof(header)) {
+            setError(error, "ncw-channel-header-truncated",
+                "An NCW channel block header is truncated: " +
+                pathForMessage(path));
+            return false;
+        }
+        if (std::memcmp(header, kNcwBlockSignature,
+                        sizeof(kNcwBlockSignature)) != 0) {
+            setError(error, "ncw-channel-signature-invalid",
+                "An NCW channel block has an invalid signature: " +
+                pathForMessage(path));
+            return false;
+        }
+
+        const std::int32_t base = ncwI32(header + 4);
+        const std::int32_t bits = ncwI16(header + 8);
+        const std::uint16_t flags = ncwU16(header + 10);
+        if ((flags & ~0x3u) != 0) {
+            setError(error, "ncw-channel-flags-unsupported",
+                "An NCW channel uses unsupported flag bits: " +
+                pathForMessage(path));
+            return false;
+        }
+        if (bits == 0 || bits == 1 || bits < -32 || bits > 32) {
+            setError(error, "ncw-block-width-unsupported",
+                "NCW packed bit width is unsupported or unverified: " +
+                std::to_string(bits));
+            return false;
+        }
+        const std::uint32_t width = static_cast<std::uint32_t>(
+            bits < 0 ? -bits : bits);
+        const bool thisFloat = (flags & 0x2u) != 0;
+        const bool thisMidSide = (flags & 0x1u) != 0;
+        if (thisFloat && (state.depth != 32 || width != 32)) {
+            setError(error, "ncw-float-format-invalid",
+                "NCW IEEE float requires 32-bit samples and block width.");
+            return false;
+        }
+        if (bits < 0 && width != state.depth) {
+            setError(error, "ncw-raw-width-mismatch",
+                "NCW raw block width must match the declared sample depth.");
+            return false;
+        }
+        if (channel == 0) {
+            groupFloat = thisFloat;
+            groupMidSide = thisMidSide;
+        } else if (thisFloat != groupFloat || thisMidSide != groupMidSide) {
+            setError(error, "ncw-channel-format-mismatch",
+                "NCW sample format or mid/side flags differ between channel blocks.");
+            return false;
+        }
+
+        const std::size_t packedBytes = static_cast<std::size_t>(
+            kNcwFramesPerBlock * width / 8u);
+        std::vector<unsigned char> packed(packedBytes);
+        if (std::fread(packed.data(), 1, packed.size(), file) != packed.size()) {
+            setError(error, "ncw-channel-payload-truncated",
+                "An NCW packed channel payload is truncated: " +
+                pathForMessage(path));
+            return false;
+        }
+
+        const std::uint64_t mask = (std::uint64_t{1} << width) - 1u;
+        const std::uint64_t sign = std::uint64_t{1} << (width - 1u);
+        std::uint64_t accumulator = 0;
+        unsigned available = 0;
+        std::size_t byteAt = 0;
+        std::int32_t current = base;
+        for (std::uint64_t frame = 0; frame < kNcwFramesPerBlock; ++frame) {
+            while (available < width) {
+                if (byteAt >= packed.size()) {
+                    setError(error, "ncw-packed-payload-short",
+                        "NCW packed payload ended before 512 values.");
+                    return false;
+                }
+                accumulator |= static_cast<std::uint64_t>(packed[byteAt++])
+                    << available;
+                available += 8;
+            }
+            const std::uint64_t raw = accumulator & mask;
+            const std::int64_t decoded = (raw & sign) != 0
+                ? static_cast<std::int64_t>(raw) -
+                    static_cast<std::int64_t>(std::uint64_t{1} << width)
+                : static_cast<std::int64_t>(raw);
+            accumulator >>= width;
+            available -= width;
+
+            if (bits > 0) {
+                values[channel][static_cast<std::size_t>(frame)] = current;
+                const std::uint32_t wrapped = static_cast<std::uint32_t>(
+                    static_cast<std::int64_t>(current) + decoded);
+                std::memcpy(&current, &wrapped, sizeof(current));
+            } else {
+                values[channel][static_cast<std::size_t>(frame)] =
+                    static_cast<std::int32_t>(decoded);
+            }
+        }
+        if (byteAt != packed.size() || available != 0) {
+            setError(error, "ncw-packed-payload-framing-invalid",
+                "NCW packed block has trailing or non-byte-aligned payload data.");
+            return false;
+        }
+
+        if (!thisFloat) {
+            const std::int64_t lower =
+                -(std::int64_t{1} << (state.depth - 1u));
+            const std::int64_t upper =
+                (std::int64_t{1} << (state.depth - 1u)) - 1;
+            for (std::int32_t value : values[channel]) {
+                if (value < lower || value > upper) {
+                    setError(error, "ncw-sample-out-of-range",
+                        "Decoded NCW PCM sample exceeds the declared bit depth.");
+                    return false;
+                }
+            }
+        }
+    }
+
+    const sf_count_t groupEndPosition = fileTell(file);
+    if (groupEndPosition < 0 ||
+        static_cast<std::uint64_t>(groupEndPosition) != groupEnd) {
+        setError(error, "ncw-block-group-size-invalid",
+            "NCW block group has truncated or unconsumed payload bytes: " +
+            pathForMessage(path));
+        return false;
+    }
+
+    if (state.formatKnown && state.isFloat != groupFloat) {
+        setError(error, "ncw-sample-format-changed",
+            "NCW sample format changes between block groups.");
+        return false;
+    }
+    if (!state.formatKnown) {
+        state.formatKnown = true;
+        state.isFloat = groupFloat;
+    }
+
+    if (groupMidSide) {
+        if (state.channels != 2) {
+            setError(error, "ncw-mid-side-mono",
+                "NCW mid/side reconstruction requires exactly two channels.");
+            return false;
+        }
+        if (groupFloat) {
+            setError(error, "ncw-mid-side-float-unsupported",
+                "NCW float mid/side has not been validated.");
+            return false;
+        }
+        if (state.depth != 16 && state.depth != 24) {
+            setError(error, "ncw-mid-side-depth-unsupported",
+                "NCW mid/side is enabled only for validated PCM16/PCM24 data.");
+            return false;
+        }
+        const std::int64_t lower =
+            -(std::int64_t{1} << (state.depth - 1u));
+        const std::int64_t upper =
+            (std::int64_t{1} << (state.depth - 1u)) - 1;
+        for (std::uint64_t frame = 0; frame < kNcwFramesPerBlock; ++frame) {
+            const std::int64_t mid = values[0][static_cast<std::size_t>(frame)];
+            const std::int64_t side = values[1][static_cast<std::size_t>(frame)];
+            const std::int64_t left = mid + side;
+            const std::int64_t right = mid - side;
+            if (left < lower || left > upper || right < lower || right > upper) {
+                setError(error, "ncw-mid-side-out-of-range",
+                    "NCW mid/side reconstruction exceeds the PCM bit depth.");
+                return false;
+            }
+            values[0][static_cast<std::size_t>(frame)] =
+                static_cast<std::int32_t>(left);
+            values[1][static_cast<std::size_t>(frame)] =
+                static_cast<std::int32_t>(right);
+        }
+    }
+
+    const std::uint64_t firstFrame = blockIndex * kNcwFramesPerBlock;
+    const std::uint32_t validFrames = static_cast<std::uint32_t>(
+        std::min<std::uint64_t>(
+            kNcwFramesPerBlock, state.frames - firstFrame));
+    state.cache.resize(static_cast<std::size_t>(validFrames) * state.channels);
+    for (std::uint32_t frame = 0; frame < validFrames; ++frame) {
+        for (std::uint32_t channel = 0; channel < state.channels; ++channel) {
+            const std::int32_t value =
+                values[channel][static_cast<std::size_t>(frame)];
+            double sample = 0.0;
+            if (groupFloat) {
+                const std::uint32_t raw = static_cast<std::uint32_t>(value);
+                float decodedFloat = 0.0f;
+                std::memcpy(&decodedFloat, &raw, sizeof(decodedFloat));
+                sample = static_cast<double>(decodedFloat);
+            } else {
+                sample = static_cast<double>(value) /
+                    static_cast<double>(std::uint64_t{1} << (state.depth - 1u));
+            }
+            if (!std::isfinite(sample)) {
+                setError(error, "ncw-non-finite-sample",
+                    "Decoded NCW audio contains a non-finite sample.");
+                state.cache.clear();
+                return false;
+            }
+            state.cache[static_cast<std::size_t>(frame) * state.channels + channel] =
+                sample;
+        }
+    }
+    state.cachedBlock = blockIndex;
+    state.cachedFrames = validFrames;
+    return true;
+}
+
+bool initializeNcw(FileHandle file, const std::filesystem::path& path,
+                   NcwDecoderState& state, AudioFileInfo& info,
+                   AudioFileError& error) {
+    const sf_count_t fileLength = virtualFileLength(file);
+    if (fileLength < 120) {
+        setError(error, "ncw-header-truncated",
+            "NCW header is truncated: " + pathForMessage(path));
+        return false;
+    }
+
+    std::array<unsigned char, 120> header {};
+    if (!ncwReadAt(file, 0, header.data(), header.size())) {
+        setError(error, "ncw-header-truncated",
+            "Could not read the fixed-size NCW header: " + pathForMessage(path));
+        return false;
+    }
+    if (std::memcmp(header.data(), kNcwFileSignatures[0], 8) != 0 &&
+        std::memcmp(header.data(), kNcwFileSignatures[1], 8) != 0) {
+        setError(error, "ncw-signature-unsupported",
+            "NCW file signature is not in the validated allowlist: " +
+            pathForMessage(path));
+        return false;
+    }
+
+    state.channels = ncwU16(header.data() + 8);
+    state.depth = ncwU16(header.data() + 10);
+    state.sampleRate = ncwU32(header.data() + 12);
+    state.frames = ncwU32(header.data() + 16);
+    state.tableOffset = ncwU32(header.data() + 20);
+    state.dataOffset = ncwU32(header.data() + 24);
+    state.dataSize = ncwU32(header.data() + 28);
+    const std::uint32_t formatWord = ncwU32(header.data() + 32);
+
+    if (state.channels != 1 && state.channels != 2) {
+        setError(error, "ncw-channel-count-unsupported",
+            "Only mono/stereo NCW audio is supported.");
+        return false;
+    }
+    if (state.depth != 16 && state.depth != 24 && state.depth != 32) {
+        setError(error, "ncw-bit-depth-unsupported",
+            "Only validated 16/24/32-bit NCW audio is supported.");
+        return false;
+    }
+    if (state.sampleRate == 0 || state.sampleRate > 768000 || state.frames == 0) {
+        setError(error, "ncw-audio-metadata-invalid",
+            "NCW sample rate or frame count is invalid.");
+        return false;
+    }
+    const std::uint64_t decodedBytes =
+        static_cast<std::uint64_t>(state.frames) * state.channels * sizeof(double);
+    if (decodedBytes > kNcwDecodedByteLimit) {
+        setError(error, "ncw-decoded-size-limit",
+            "NCW decoded audio exceeds the 4 GiB native reader resource limit.");
+        return false;
+    }
+    if (state.tableOffset != 120 || state.dataOffset < state.tableOffset) {
+        setError(error, "ncw-offset-layout-unsupported",
+            "NCW variants with an extension gap before the offset table are not supported.");
+        return false;
+    }
+    state.blocks = static_cast<std::uint32_t>(
+        (static_cast<std::uint64_t>(state.frames) +
+         kNcwFramesPerBlock - 1u) / kNcwFramesPerBlock);
+    const std::uint64_t tableBytes =
+        (static_cast<std::uint64_t>(state.blocks) + 1u) * 4u;
+    if (static_cast<std::uint64_t>(state.dataOffset) - state.tableOffset !=
+        tableBytes) {
+        setError(error, "ncw-offset-table-size-invalid",
+            "NCW offset table length does not match the declared frame count.");
+        return false;
+    }
+    if (static_cast<std::uint64_t>(state.dataOffset) + state.dataSize >
+        static_cast<std::uint64_t>(fileLength)) {
+        setError(error, "ncw-data-region-truncated",
+            "NCW audio data region extends beyond the end of the file.");
+        return false;
+    }
+    if (formatWord != 0 && formatWord != 1) {
+        setError(error, "ncw-sample-format-word-unsupported",
+            "NCW header contains an unrecognized sample-format word.");
+        return false;
+    }
+
+    unsigned char firstOffsetBytes[4] {};
+    if (!ncwReadAt(file, state.tableOffset, firstOffsetBytes,
+                   sizeof(firstOffsetBytes))) {
+        setError(error, "ncw-offset-table-truncated",
+            "NCW offset table is truncated.");
+        return false;
+    }
+    std::uint32_t current = ncwU32(firstOffsetBytes);
+    if (current != 0) {
+        setError(error, "ncw-first-offset-invalid",
+            "The first NCW block offset must be zero.");
+        return false;
+    }
+    const std::uint64_t minimumGroup =
+        static_cast<std::uint64_t>(state.channels) * (16u + 2u * 512u / 8u);
+    for (std::uint32_t index = 0; index < state.blocks; ++index) {
+        unsigned char followingBytes[4] {};
+        const std::uint64_t offsetAt =
+            static_cast<std::uint64_t>(state.tableOffset) +
+            (static_cast<std::uint64_t>(index) + 1u) * 4u;
+        if (!ncwReadAt(file, offsetAt, followingBytes, sizeof(followingBytes))) {
+            setError(error, "ncw-offset-table-truncated",
+                "NCW offset table is truncated.");
+            return false;
+        }
+        const std::uint32_t following = ncwU32(followingBytes);
+        if (following <= current) {
+            setError(error, "ncw-offset-table-nonmonotonic",
+                "NCW block offsets must be strictly increasing.");
+            return false;
+        }
+        if (following > state.dataSize) {
+            setError(error, "ncw-offset-table-out-of-range",
+                "An NCW block offset exceeds the declared audio data size.");
+            return false;
+        }
+        if (static_cast<std::uint64_t>(following - current) < minimumGroup) {
+            setError(error, "ncw-block-group-too-small",
+                "An NCW block group is too short for the validated channel framing.");
+            return false;
+        }
+        current = following;
+    }
+    if (current != state.dataSize) {
+        setError(error, "ncw-terminal-offset-invalid",
+            "Terminal NCW block offset does not match the declared audio data size.");
+        return false;
+    }
+
+    if (!decodeNcwBlock(file, path, state, 0, error))
+        return false;
+    info.frames = state.frames;
+    info.sampleRate = state.sampleRate;
+    info.channels = state.channels;
+    info.bitsPerSample = state.depth;
+    info.container = AudioContainer::Ncw;
+    if (state.isFloat)
+        info.encoding = AudioEncoding::Float32;
+    else if (state.depth == 16)
+        info.encoding = AudioEncoding::Pcm16;
+    else if (state.depth == 24)
+        info.encoding = AudioEncoding::Pcm24;
+    else
+        info.encoding = AudioEncoding::Pcm32;
+    return true;
+}
+
+bool readNcwFrames(FileHandle file, const std::filesystem::path& path,
+                   NcwDecoderState& state, double* destination,
+                   std::uint64_t requestedFrames, std::uint64_t& framesRead,
+                   AudioFileError& error) {
+    framesRead = 0;
+    error = {};
+    if (requestedFrames == 0)
+        return true;
+    if (destination == nullptr) {
+        setError(error, "invalid-read-buffer",
+            "A non-null destination buffer is required for audio decoding.");
+        return false;
+    }
+    while (framesRead < requestedFrames && state.position < state.frames) {
+        const std::uint64_t blockIndex = state.position / kNcwFramesPerBlock;
+        if (state.cachedBlock != blockIndex &&
+            !decodeNcwBlock(file, path, state, blockIndex, error))
+            return false;
+        const std::uint32_t offset = static_cast<std::uint32_t>(
+            state.position % kNcwFramesPerBlock);
+        if (offset >= state.cachedFrames) {
+            setError(error, "ncw-block-cache-invalid",
+                "NCW block cache does not contain the requested frame.");
+            return false;
+        }
+        const std::uint64_t count = std::min<std::uint64_t>({
+            requestedFrames - framesRead,
+            state.cachedFrames - offset,
+            state.frames - state.position
+        });
+        const std::size_t sourceAt =
+            static_cast<std::size_t>(offset) * state.channels;
+        const std::size_t destinationAt =
+            static_cast<std::size_t>(framesRead) * state.channels;
+        const std::size_t countSamples =
+            static_cast<std::size_t>(count) * state.channels;
+        std::copy_n(state.cache.data() + sourceAt, countSamples,
+                    destination + destinationAt);
+        state.position += count;
+        framesRead += count;
+    }
+    return true;
+}
+
 } // namespace
 
 struct AudioFileReader::Impl {
     std::filesystem::path sourcePath;
     FileHandle file = nullptr;
     SNDFILE* decoder = nullptr;
+    std::unique_ptr<NcwDecoderState> ncw;
     AudioFileInfo fileInfo;
     sf_count_t position = 0;
 
@@ -200,6 +713,7 @@ const char* audioContainerName(AudioContainer container) noexcept {
     case AudioContainer::Au: return "AU";
     case AudioContainer::Caf: return "CAF";
     case AudioContainer::Flac: return "FLAC";
+    case AudioContainer::Ncw: return "NCW";
     default: return "unknown container";
     }
 }
@@ -252,6 +766,15 @@ std::unique_ptr<AudioFileReader> AudioFileReader::open(
         setError(error, "file-open-failed",
             "Could not open audio file: " + pathForMessage(path));
         return nullptr;
+    }
+
+    if (extension == ".ncw") {
+        impl->ncw = std::make_unique<NcwDecoderState>();
+        if (!initializeNcw(impl->file, path, *impl->ncw,
+                           impl->fileInfo, error))
+            return nullptr;
+        return std::unique_ptr<AudioFileReader>(
+            new AudioFileReader(std::move(impl)));
     }
 
     SF_INFO decoded {};
@@ -318,7 +841,15 @@ bool AudioFileReader::readFrames(double* interleaved,
                                  AudioFileError& error) {
     framesRead = 0;
     error = {};
-    if (impl_ == nullptr || impl_->decoder == nullptr) {
+    if (impl_ == nullptr) {
+        setError(error, "reader-not-open", "Audio reader is not open.");
+        return false;
+    }
+    if (impl_->ncw != nullptr) {
+        return readNcwFrames(impl_->file, impl_->sourcePath, *impl_->ncw,
+            interleaved, requestedFrames, framesRead, error);
+    }
+    if (impl_->decoder == nullptr) {
         setError(error, "reader-not-open", "Audio reader is not open.");
         return false;
     }
@@ -359,7 +890,20 @@ bool AudioFileReader::readFrames(double* interleaved,
 
 bool AudioFileReader::seekFrame(std::uint64_t frame, AudioFileError& error) {
     error = {};
-    if (impl_ == nullptr || impl_->decoder == nullptr) {
+    if (impl_ == nullptr) {
+        setError(error, "reader-not-open", "Audio reader is not open.");
+        return false;
+    }
+    if (impl_->ncw != nullptr) {
+        if (frame > impl_->fileInfo.frames) {
+            setError(error, "seek-out-of-range",
+                "Requested frame offset is outside the audio file.");
+            return false;
+        }
+        impl_->ncw->position = frame;
+        return true;
+    }
+    if (impl_->decoder == nullptr) {
         setError(error, "reader-not-open", "Audio reader is not open.");
         return false;
     }
@@ -384,7 +928,11 @@ bool AudioFileReader::seekFrame(std::uint64_t frame, AudioFileError& error) {
 }
 
 std::uint64_t AudioFileReader::tellFrame() const noexcept {
-    return impl_ == nullptr || impl_->position < 0
+    if (impl_ == nullptr)
+        return 0;
+    if (impl_->ncw != nullptr)
+        return impl_->ncw->position;
+    return impl_->position < 0
         ? 0 : static_cast<std::uint64_t>(impl_->position);
 }
 
