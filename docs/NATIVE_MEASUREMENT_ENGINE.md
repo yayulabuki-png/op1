@@ -137,5 +137,5 @@ The current implementation branch now contains additional native work, pending t
 - The Windows build workflow separates optional factory-data generation from the Windows build/package job. The latter restores a generated artifact and removes Python launchers from PATH before CMake configuration.
 - Windows package steps no longer copy the Python measurement source or requirements files; release validation requires native worker binaries instead.
 
-These changes are not considered acceptance-complete until the Windows workflow compiles and all native smoke/E2E tests pass. FLAC coverage beyond the validated PCM16/PCM24/PCM32 subset, the complete NKA/KSP semantic parity matrix, golden-corpus comparison, JSON audit sidecars, and the LGPL-2.1 static-link distribution review remain explicit gates.
+These changes are not considered acceptance-complete until the Windows workflow compiles and all native smoke/E2E tests pass. FLAC coverage beyond the validated PCM16/PCM24/PCM32 subset, the complete NKA/KSP semantic parity matrix, golden-corpus comparison and the LGPL-2.1 static-link distribution review remain explicit gates. Native writes now produce a `.fmpreset.json` report with preset/source SHA-256 hashes, velocity/key coverage, measurement-quality summaries, body-mode metadata and runtime provenance.
 
