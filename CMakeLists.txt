@@ -9,6 +9,7 @@ include(CTest)
 if(WIN32)
   enable_language(C)
   include(FetchContent)
+  find_package(Git REQUIRED)
 
   # libsndfile is built as a static C library. Keeping it static avoids a
   # runtime DLL dependency and (unlike its shared-library configuration) does
@@ -47,7 +48,6 @@ option(FMVST_BUILD_STANDALONE "Build the native Windows standalone piano app" ON
 option(FMVST_ENABLE_ASIO "Build standalone with the Steinberg ASIO host API (requires ASIO SDK licensing)" OFF)
 
 if(WIN32 AND FMVST_BUILD_STANDALONE)
-  find_package(Git REQUIRED)
   set(PA_BUILD_SHARED_LIBS OFF CACHE BOOL "" FORCE)
   set(PA_BUILD_TESTS OFF CACHE BOOL "" FORCE)
   set(PA_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
