@@ -66,19 +66,20 @@ bool writeTone(const std::filesystem::path& path, std::uint32_t frames) {
 
 bool writeMap(const std::filesystem::path& path,
               const std::string& sample,
-              const std::string& additional = {}) {
+              const std::string& additional = {},
+              std::uint32_t cycleClass = 7) {
     std::ofstream stream(path, std::ios::binary | std::ios::trunc);
     if (!stream)
         return false;
     stream << "PURE_PIANO_KONTAKT_MAP|1\n"
-           << "GROUP|1|7\n"
-           << "GROUP|2|7\n"
+           << "GROUP|1|" << cycleClass << "\n"
+           << "GROUP|2|" << cycleClass << "\n"
            << "ZONE|1|42|" << sample
-           << "|.wav|60|60|60|1|127|0|0|0|0|25|-150|250|1|0|2048|0|48000\n"
+           << "|.wav|60|60|60|1|127|0|0|0|0|25|-150|250|1|256|1792|0|48000\n"
            << "ZONE|2|43|" << sample
-           << "|.wav|60|60|60|1|127|0|0|0|0|-10|0|-250|2|0|2048|0|48000\n"
+           << "|.wav|60|60|60|1|127|0|0|0|0|-10|0|-250|2|256|1792|0|48000\n"
            << "LOOP|42|0|1|256|512|10000|0|0\n"
-           << "LOOP|43|0|2|512|512|5000|3|5\n";
+           << "LOOP|43|0|2|768|512|5000|3|5\n";
     if (!additional.empty())
         stream << additional << '\n';
     return stream.good();
@@ -138,6 +139,17 @@ int main() {
         mapped.zones[1].loops.size() != 1 ||
         mapped.zones[1].loops[0].mode != 2)
         return fail("Kontakt forward/ping-pong loop metadata was not retained");
+    if (mapped.zones[0].sampleStart != 256 ||
+        mapped.zones[0].sampleEnd != 1792 ||
+        mapped.zones[1].sampleStart != 256 ||
+        mapped.zones[1].sampleEnd != 1792)
+        return fail("Kontakt zone sample start/end values were not retained");
+    AudioFileError mappedAudioError;
+    auto mappedAnalysis = AudioFileReader::open(
+        mapped.profiles[39].sourcePath, mappedAudioError);
+    if (!mappedAnalysis || mappedAnalysis->info().frames >= 2048 ||
+        mappedAnalysis->info().frames == 0)
+        return fail("Kontakt analysis WAV did not honour the zone sample start/end crop");
     if (events.empty() || events.back().completedProfiles != 176 ||
         events.back().totalProfiles != 176)
         return fail("Kontakt progress did not report its actual total and completed profiles");
@@ -175,6 +187,21 @@ int main() {
         bank->samples[0].sampleRate != 48000 ||
         bank->samples[0].channels != 1)
         return fail("Kontakt PCM metadata is incorrect");
+    if (bank->zones[0].sampleStart != 256 ||
+        bank->zones[0].sampleEnd != 1792 ||
+        bank->zones[1].sampleStart != 256 ||
+        bank->zones[1].sampleEnd != 1792)
+        return fail("Runtime Kontakt zone sample bounds are incorrect");
+
+    const auto noCycleMap = parent / L"Kontakt Without Round Robin.nka";
+    if (!writeMap(noCycleMap, "Kontakt Test Tone.wav", "", 0))
+        return fail("could not create no-round-robin KSP zone map");
+    options.mapPath = noCycleMap;
+    const auto noCycle = prepareKontaktProfiles(options);
+    if (!noCycle.success || noCycle.zones.size() != 2 ||
+        noCycle.zones[0].roundRobinClass != 0 ||
+        noCycle.zones[1].roundRobinClass != 0)
+        return fail("Kontakt non-cycling groups were incorrectly assigned round-robin classes");
 
     const auto traversalMap = parent / L"Path Escape.nka";
     const auto outside = parent / L"Outside.wav";
