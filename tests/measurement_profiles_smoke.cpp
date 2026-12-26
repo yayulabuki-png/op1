@@ -1,5 +1,6 @@
 #include "src/measurement/Profiles.h"
 
+#include <algorithm>
 #include <atomic>
 #include <filesystem>
 #include <fstream>
@@ -86,7 +87,7 @@ int main() {
 
     const auto csvRoot = root / L"csv-library";
     const auto csvName = csvRoot / L"sub" / L"keys, left.wav";
-    const auto csvOther = csvRoot / L"plain sample.wav";
+            << "\"plain sample.wav\",72,91\r\n";
     if (!touch(csvName) || !touch(csvOther))
         return fail("could not create CSV mapping fixtures");
     const auto csvPath = root / L"mapping.csv";
@@ -96,7 +97,7 @@ int main() {
                             static_cast<char>(0xbf)};
         csv.write(bom, sizeof(bom));
         csv << "file,midi,velocity\r\n"
-            << ""sub/keys, left.wav",69,77\r\n"
+            << "\"sub/keys, left.wav\",69,77\r\n"
             << ""plain sample.wav",72,91\r\n";
     }
 
@@ -119,8 +120,8 @@ int main() {
     {
         std::ofstream csv(badCsv, std::ios::binary | std::ios::trunc);
         csv << "file,midi,velocity\n"
-            << "sub/keys, left.wav,60,80\n"
-            << "plain sample.wav,60,80\n";
+            << "\"sub/keys, left.wav\",60,80\n"
+            << "\"plain sample.wav\",60,80\n";
     }
     csvOptions.mappingCsv = badCsv;
     const auto duplicateProfiles = discoverAudioProfiles(csvOptions);
