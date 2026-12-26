@@ -245,25 +245,22 @@ bool readMappingCsv(const std::filesystem::path& root,
         if (sourceName.empty())
             continue;
 
-        std::string key;
         std::filesystem::path source(sourceName);
-        if (source.is_absolute()) {
-            std::error_code ec;
-            const auto absolute = std::filesystem::weakly_canonical(source, ec);
-            if (ec) {
-                reason = "Could not resolve mapping path: " + sourceName;
-                return false;
-            }
-            const auto relative = absolute.lexically_relative(rootAbsolute);
-            if (relative.empty() || relative.is_absolute() ||
-                (!relative.empty() && *relative.begin() == "..")) {
-                reason = "Mapping file path is outside input folder: " + sourceName;
-                return false;
-            }
-            key = normalizePathKey(pathUtf8(relative));
-        } else {
-            key = normalizePathKey(sourceName);
+        const auto candidate = source.is_absolute()
+            ? source : rootAbsolute / source;
+        std::error_code pathError;
+        const auto absolute = std::filesystem::weakly_canonical(candidate, pathError);
+        if (pathError) {
+            reason = "Could not resolve mapping path: " + sourceName;
+            return false;
         }
+        const auto relative = absolute.lexically_relative(rootAbsolute);
+        if (relative.empty() || relative.is_absolute() ||
+            (!relative.empty() && *relative.begin() == "..")) {
+            reason = "Mapping file path is outside input folder: " + sourceName;
+            return false;
+        }
+        const std::string key = normalizePathKey(pathUtf8(relative));
 
         int midi = -1;
         if (!parseInteger(fields[midiColumn], midi) || midi < 21 || midi > 108) {
