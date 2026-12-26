@@ -324,6 +324,7 @@ def measure_folder(input_dir: Path, output: Path, preset_name: str,
     started = time.perf_counter()
     tasks = (
         (path, midi, velocity,
+         path.name if profile_list is not None else
          str(path.relative_to(root)).replace("\\", "/"))
         for path, midi, velocity in profiles
     )
