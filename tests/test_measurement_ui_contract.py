@@ -1,7 +1,6 @@
-"""UI contract: lossless-audio measurement is the default; Kontakt maps are optional."""
+"""UI contract: the measurement wizard keeps automatic discovery the easy path."""
 from __future__ import annotations
 
-import re
 import unittest
 from pathlib import Path
 
@@ -11,51 +10,64 @@ UI_SOURCES = (
     ROOT / "standalone" / "windows_app.cpp",
     ROOT / "vst3" / "pure_piano.cpp",
 )
+PICKER = ROOT / "src" / "ui" / "MeasurementPicker.h"
 
 
 class MeasurementUiContractTests(unittest.TestCase):
-    def test_measurement_menu_is_audio_first_in_both_editors(self):
+    def test_both_editors_use_the_same_modern_measurement_wizard(self):
+        picker = PICKER.read_text(encoding="utf-8")
+        self.assertIn("IFileOpenDialog", picker)
+        self.assertIn("FOS_PICKFOLDERS", picker)
+        self.assertIn("SetDefaultFolder", picker)
+        self.assertIn("TaskDialogIndirect", picker)
+        self.assertIn("Start measurement", picker)
+        self.assertIn("Choose a mapping file", picker)
         for path in UI_SOURCES:
             with self.subTest(source=path.name):
                 source = path.read_text(encoding="utf-8")
-                self.assertIn('L"Measure lossless audio folder..."', source)
-                self.assertNotIn("Measure lossless audio or Kontakt-exported folder", source)
+                self.assertIn('L"Measure sample library..."', source)
+                self.assertIn("measurement_ui::chooseFolder", source)
+                self.assertIn("measurement_ui::inspectFolder", source)
+                self.assertIn("measurement_ui::showPreflight", source)
+                self.assertIn("measurement_ui::choosePresetOutput", source)
+                self.assertNotIn("SHBrowseForFolderW", source)
+                self.assertNotIn("findSingleSfzMap", source)
 
-    def test_mapping_picker_explains_sfz_and_csv_are_optional(self):
+    def test_automatic_mapping_is_default_and_advanced_map_is_optional(self):
         for path in UI_SOURCES:
             with self.subTest(source=path.name):
                 source = path.read_text(encoding="utf-8")
-                self.assertIn(
-                    'Optional map: select an SFZ file directly; CSV is only for filenames without note/velocity labels. Cancel to infer notes from filenames.',
-                    source,
-                )
-                self.assertRegex(
-                    source,
-                    re.compile(r"if \(!GetOpenFileNameW\(&dialog\)\)\s*return false;"),
-                )
+                self.assertIn("folderSummary.rootSfzMaps.size() == 1", source)
+                self.assertIn("folderSummary.rootSfzMaps.size() > 1", source)
+                self.assertIn("measurement_ui::chooseMapping", source)
+                self.assertIn("mapping.empty()", source)
+                self.assertIn("measurement_ui::suggestedPresetName(inputFolder)", source)
 
-
-    def test_single_sfz_map_is_auto_selected_without_opening_mapping_picker(self):
-        for path in UI_SOURCES:
-            with self.subTest(source=path.name):
-                source = path.read_text(encoding="utf-8")
-                self.assertIn("findSingleSfzMap", source)
-                self.assertRegex(
-                    source,
-                    re.compile(r"findSingleSfzMap\(inputFolder, mapping\)\s*\|\|\s*choose"),
-                )
-                self.assertIn('SFZ sample map (*.sfz)', source)
-                self.assertIn('dialog.nFilterIndex = 1;', source)
+    def test_folder_picker_scans_supported_audio_and_remembers_location(self):
+        picker = PICKER.read_text(encoding="utf-8")
+        for extension in (
+            ".wav", ".wave", ".rf64", ".w64", ".aif", ".aiff",
+            ".aifc", ".flac", ".caf", ".au", ".ncw",
+        ):
+            with self.subTest(extension=extension):
+                self.assertIn(f'L"{extension}"', picker)
+        standalone = UI_SOURCES[0].read_text(encoding="utf-8")
+        vst3 = UI_SOURCES[1].read_text(encoding="utf-8")
+        self.assertIn('L"LastFolder"', standalone)
+        self.assertIn("lastMeasurementFolder_", vst3)
+        self.assertIn("SetClientGuid", picker)
 
     def test_sfZ_path_uses_dedicated_cli_option_not_csv_mapping(self):
-        standalone = (ROOT / "standalone" / "windows_app.cpp").read_text(encoding="utf-8")
-        vst3 = (ROOT / "vst3" / "pure_piano.cpp").read_text(encoding="utf-8")
+        standalone = UI_SOURCES[0].read_text(encoding="utf-8")
+        vst3 = UI_SOURCES[1].read_text(encoding="utf-8")
         self.assertIn('useSfzMap ? L" --sfz-map "', standalone)
         self.assertIn('L" --sfz-map "', vst3)
+        self.assertIn("The source recordings stay in this folder", PICKER.read_text(encoding="utf-8"))
+        self.assertIn("CSV is only needed", PICKER.read_text(encoding="utf-8"))
 
     def test_kontakt_mode_is_selected_only_for_an_explicit_nka_mapping(self):
-        standalone = (ROOT / "standalone" / "windows_app.cpp").read_text(encoding="utf-8")
-        vst3 = (ROOT / "vst3" / "pure_piano.cpp").read_text(encoding="utf-8")
+        standalone = UI_SOURCES[0].read_text(encoding="utf-8")
+        vst3 = UI_SOURCES[1].read_text(encoding="utf-8")
         self.assertIn("if (useMapping)", standalone)
         self.assertIn('(mapping.extension() == L".nka" || mapping.extension() == L".NKA")', standalone)
         self.assertIn("if (hasMapping)", vst3)
