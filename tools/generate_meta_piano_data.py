@@ -27,6 +27,7 @@ import zipfile
 from collections import Counter
 from pathlib import Path
 from typing import Optional
+from types import SimpleNamespace
 
 import numpy as np
 import soundfile as sf
@@ -570,6 +571,47 @@ def _analysis_channel_view(audio: np.ndarray, channel: str, temp_root: Path):
     return view
 
 
+def _analyze_ncw(
+    name: str,
+    payload: Path,
+    strict_format: bool,
+    include_source_hash: bool,
+):
+    """Decode the verified NCW subset to a float64 memmap and reuse audio analysis."""
+    from tools.ncw_stream import decode_ncw_to_memmap
+
+    with tempfile.TemporaryDirectory(prefix="pure-piano-ncw-") as temporary_directory:
+        temp_root = Path(temporary_directory)
+        decoded_path = temp_root / "decoded-float64.bin"
+        audio, ncw_info = decode_ncw_to_memmap(payload, decoded_path)
+        subtype = (
+            "FLOAT" if ncw_info.sample_format == "float32"
+            else f"PCM_{ncw_info.bits_per_sample}"
+        )
+        info = SimpleNamespace(
+            samplerate=ncw_info.sample_rate,
+            channels=ncw_info.channels,
+            subtype=subtype,
+        )
+        try:
+            if info.subtype not in LOSSLESS_AUDIO_SUBTYPES:
+                raise ValueError(f"{name}: NCW decoder returned unsupported sample format {subtype}")
+            if info.samplerate < 22050 or info.samplerate > 192000:
+                raise ValueError(
+                    f"{name}: supported analysis sample rates are 22050–192000 Hz, "
+                    f"got {info.samplerate} Hz"
+                )
+            return _analyze_wav_audio(
+                name, payload, info, audio, *parse_filename(name),
+                include_source_hash, temp_root
+            )
+        finally:
+            # Decoder maps are caller-owned and must close before temporary
+            # directory cleanup on Windows.
+            audio.flush()
+            audio._mmap.close()
+
+
 def analyze_wav(name: str, payload: bytes | Path, strict_format: bool = True, include_source_hash: bool = True):
     """Measure one isolated note using bounded-memory, file-backed audio input.
 
@@ -578,6 +620,10 @@ def analyze_wav(name: str, payload: bytes | Path, strict_format: bool = True, in
     embedded in the resulting preset.
     """
     midi, layer = parse_filename(name)
+    if isinstance(payload, (str, os.PathLike)) and Path(payload).suffix.lower() == ".ncw":
+        return _analyze_ncw(
+            name, Path(payload), strict_format, include_source_hash
+        )
     info = sf.info(_audio_source(payload))
     if info.subtype not in LOSSLESS_AUDIO_SUBTYPES:
         raise ValueError(
