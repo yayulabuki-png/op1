@@ -8,6 +8,7 @@ contain measured synthesis parameters only (no PCM audio).
 ## Input audio
 
 - Supports lossless WAV/WAVE, RF64, Wave64, AIFF/AIFF-C, FLAC, CAF and AU through SoundFile/libsndfile. Only linear PCM and IEEE float subtypes are accepted; companded U-law/A-law, ADPCM and lossy MP3/AAC/OGG are rejected because their coding can alter phase, transients and decay.
+- Also reads a conservative experimental subset of standalone `.ncw` audio using the bounded-memory block decoder. It is not a general Kontakt library parser; unsupported signatures, block widths, flags or malformed tables are rejected rather than guessed. Real-world compatibility is limited to the exact validated layouts and should be checked against an authorized sample before batch use.
 - Prefer dry, isolated, unlooped single-note recordings with the full attack
   and decay. Stereo is recommended; mono is accepted.
 - Supports 22.05–192 kHz mono/stereo input and preserves the source sample rate. Linear PCM and floating-point sources are converted to float64 for analysis; companded/adaptive codecs are rejected. 44.1 or 48 kHz dry recordings are recommended.
@@ -64,7 +65,7 @@ python -m pip install -r requirements-measurement.txt
 Then:
 
 ```powershell
-python -m measurement_engine.cli --input-dir .\\kontakt-export --mapping .\\sample-map.csv --output .\\Presets\\Warm-Upright.fmpreset --name "Warm Upright" --body-modes .\\MetaPianoBodyModes.json
+python -m measurement_engine.cli --input-dir .\\MyPianoSamples --mapping .\\sample-map.csv --output .\\Presets\\Warm-Upright.fmpreset --name "Warm Upright" --body-modes .\\MetaPianoBodyModes.json
 ```
 
 When the source filenames follow a supported convention, omit `--mapping`.
@@ -166,6 +167,6 @@ Kontakt instruments can be measured using a zone map exported by `kontakt/PURE_P
 
 Each zone's key range is expanded across MIDI 21–108, with the velocity span represented by its midpoint. Root-key pitch and zone tune, volume and pan are applied to a temporary analysis copy before the shared analyzer runs. Overlapping zones (including round-robin alternatives) are measured as separate takes and median-aggregated into one key/velocity profile. The sidecar preserves each take's zone, group, fade, sample marker, loop and source-hash metadata.
 
-The KSP file exports mapping metadata only; it never extracts audio. The measurement worker accepts authorized WAV/AIF/AIFF only and does not decode NCW/NKI/NKM/NKB/NKX or bypass protection. In addition to the parameter-only `.fmpreset`, the Kontakt workflow emits a same-stem `.kontaktbank` containing lossless mono/stereo source PCM and Zone playback data. PURE PIANO's optional Kontakt playback layer supports ordered Cycle Round Robin classes, key/velocity fade blending, sample start/end markers, CC1-controlled Sample Start modulation, loop modes 1–4, loop repeat counts/tuning, and microsecond loop crossfades. The VST3 state serializes both files' contents.
+The KSP file exports mapping metadata only; it never extracts audio. The measurement worker can read authorized WAV/AIF/AIFF and the conservative standalone NCW subset described above. It does not parse NKI/NKM/NKB/NKX instrument/library containers or bypass protection. In addition to the parameter-only `.fmpreset`, the Kontakt workflow emits a same-stem `.kontaktbank` containing lossless mono/stereo source PCM and Zone playback data. PURE PIANO's optional Kontakt playback layer supports ordered Cycle Round Robin classes, key/velocity fade blending, sample start/end markers, CC1-controlled Sample Start modulation, loop modes 1–4, loop repeat counts/tuning, and microsecond loop crossfades. The VST3 state serializes both files' contents.
 
 This is not yet bit-identical Kontakt emulation: the runtime uses its own equal-power fade law, supports the first active loop per zone, and does not import random-cycle or other group-start logic, keyswitch/controller conditions, arbitrary modulation routing, group envelopes/effects, or One Shot. The KSP exporter still needs validation inside a live Kontakt installation. See [Kontakt measurement](../docs/KONTAKT_SAMPLE_MEASUREMENT.md).
