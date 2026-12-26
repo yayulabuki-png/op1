@@ -21,7 +21,7 @@ import soundfile as sf
 from tools import generate_meta_piano_data as analysis
 
 from measurement_engine.cli import (
-    canonical_filename, discover_profiles, infer_mapping, normalize_layer, normalize_velocity, SUPPORTED, bounded_process_map,
+    canonical_filename, discover_profiles, infer_mapping, normalize_layer, normalize_velocity, SUPPORTED, bounded_process_map, main as measurement_main,
 )
 from measurement_engine.preset import MAGIC, write_preset
 
