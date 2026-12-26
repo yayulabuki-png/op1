@@ -145,6 +145,40 @@ class NcwHeaderInspectionTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "terminal block offset"):
                 inspect_ncw_header(path)
 
+    def test_rejects_non_monotonic_block_offsets(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "non-monotonic.ncw"
+            make_ncw(path, frames=1025)
+            with path.open("r+b") as stream:
+                stream.seek(120 + 2 * 4)
+                stream.write(struct.pack("<I", 0))
+            with self.assertRaisesRegex(ValueError, "minimum channel framing"):
+                inspect_ncw_header(path)
+
+    def test_rejects_offset_tables_above_the_configured_limit_before_reading(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "oversized-table.ncw"
+            block_count = (16 * 1024 * 1024 // 4) + 1
+            frame_count = block_count * 512
+            header = bytearray(120)
+            header[:8] = bytes.fromhex("01 A8 9E D6 31 01 00 00")
+            data_offset = 120 + (block_count + 1) * 4
+            struct.pack_into(
+                "<HHIIIII",
+                header,
+                8,
+                2,
+                24,
+                48000,
+                frame_count,
+                120,
+                data_offset,
+                0,
+            )
+            path.write_bytes(header)
+            with self.assertRaisesRegex(ValueError, "inspection limit"):
+                inspect_ncw_header(path)
+
 
 
 class NicntInspectionTests(unittest.TestCase):
