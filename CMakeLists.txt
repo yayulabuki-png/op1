@@ -14,6 +14,10 @@ if(WIN32)
   # Keep dependency-specific CMake options local to this function so they do
   # not leak into PortAudio, the VST3 SDK, or the application targets.
   function(fmvst_configure_native_measurement_audio)
+    # libsndfile 1.2.2 declares CMake 3.5 without a policy upper bound.
+    # CMake 4 removed that legacy compatibility mode, so select its 3.5
+    # policy baseline locally while configuring this third-party subproject.
+    set(CMAKE_POLICY_VERSION_MINIMUM 3.5)
     set(BUILD_TESTING OFF)
     set(BUILD_SHARED_LIBS OFF)
     set(BUILD_PROGRAMS OFF)
