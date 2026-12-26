@@ -463,6 +463,8 @@ jobs:
           New-Item -ItemType Directory -Force -Path (Join-Path $packageRoot 'measurement_engine') | Out-Null
           New-Item -ItemType Directory -Force -Path (Join-Path $packageRoot 'tools') | Out-Null
           Copy-Item -LiteralPath $app.Path -Destination (Join-Path $packageRoot 'PURE PIANO.exe')
+          $nativeMeasurementWorker = Resolve-Path 'build/Release/pure_piano_measurement_cli.exe'
+          Copy-Item -LiteralPath $nativeMeasurementWorker.Path -Destination (Join-Path $packageRoot 'pure_piano_measurement_cli.exe')
           Copy-Item -LiteralPath 'standalone/README.md' -Destination $packageRoot
           Copy-Item -LiteralPath 'standalone/INSTALL.md' -Destination $packageRoot
           # The KSP zone exporter is an optional Kontakt-only workflow. The
@@ -540,6 +542,8 @@ jobs:
           $resourceTools = Join-Path $resources 'tools'
           New-Item -ItemType Directory -Force -Path $measurementEngine | Out-Null
           New-Item -ItemType Directory -Force -Path $resourceTools | Out-Null
+          $nativeMeasurementWorker = Resolve-Path 'build/Release/pure_piano_measurement_cli.exe'
+          Copy-Item -LiteralPath $nativeMeasurementWorker.Path -Destination (Join-Path $resources 'pure_piano_measurement_cli.exe')
           Copy-Item -Path 'measurement_engine/*' -Destination $measurementEngine -Recurse -Force
           Copy-Item -LiteralPath 'requirements-measurement.txt' -Destination $resources
           Copy-Item -LiteralPath 'requirements-kontakt.txt' -Destination $resources
@@ -654,6 +658,7 @@ jobs:
           $vst3Root = 'release-assets/verify-vst3/PURE PIANO.vst3'
           $requiredVst3Files = @(
             "$vst3Root/Contents/x86_64-win/PURE PIANO.vst3",
+            "$vst3Root/Contents/Resources/pure_piano_measurement_cli.exe",
             "$vst3Root/Contents/Resources/measurement_engine/cli.py",
             "$vst3Root/Contents/Resources/measurement_engine/sfz.py",
             "$vst3Root/Contents/Resources/measurement_engine/preset.py",
@@ -676,6 +681,7 @@ jobs:
           }
           foreach ($path in @(
             'release-assets/verify-standalone/PURE PIANO.exe',
+            'release-assets/verify-standalone/pure_piano_measurement_cli.exe',
             'release-assets/verify-standalone/README.md',
             'release-assets/verify-standalone/INSTALL.md',
             'release-assets/verify-standalone/BUILD-INFO.txt',
