@@ -8,6 +8,7 @@
 #include <cmath>
 #include <cctype>
 #include <cstring>
+#include <cwchar>
 #include <fstream>
 #include <iterator>
 #include <limits>
@@ -52,12 +53,21 @@ std::string pathUtf8(const std::filesystem::path& path) {
     return std::string(text.begin(), text.end());
 }
 
+bool samePathComponent(const std::filesystem::path& left,
+                       const std::filesystem::path& right) {
+#if defined(_WIN32)
+    return _wcsicmp(left.c_str(), right.c_str()) == 0;
+#else
+    return left == right;
+#endif
+}
+
 bool pathIsWithin(const std::filesystem::path& child,
                   const std::filesystem::path& parent) {
     auto c = child.begin();
     auto p = parent.begin();
     for (; p != parent.end(); ++p, ++c) {
-        if (c == child.end() || *c != *p)
+        if (c == child.end() || !samePathComponent(*c, *p))
             return false;
     }
     return true;
@@ -301,13 +311,13 @@ bool resolveSample(const std::filesystem::path& root,
     const auto directNormal = direct.lexically_normal();
     if (!pathIsWithin(directNormal, rootCanonical)) {
         error = "Kontakt zone " + std::to_string(zone.zoneId) +
-            ": sample path resolves outside the selected folder: " + raw;
+            ": sample path is not inside the selected folder: " + raw;
         return false;
     }
     const auto directCanonical = std::filesystem::canonical(direct, ec);
     if (!ec && !pathIsWithin(directCanonical, rootCanonical)) {
         error = "Kontakt zone " + std::to_string(zone.zoneId) +
-            ": sample path resolves outside the selected folder: " + raw;
+            ": sample path is not inside the selected folder: " + raw;
         return false;
     }
     ec.clear();
