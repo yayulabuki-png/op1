@@ -112,6 +112,13 @@ Remove Python from normal CMake configure/build/package requirements and Windows
 
 ## Current status
 
-The shared native progress window and its JSON snapshot contract are now implemented for both Standalone and VST3. The existing Python worker currently publishes real per-profile progress snapshots through that contract. The window displays the current stage/file, MIDI note name and velocity, completed/total profiles, success/failure counts, elapsed time, estimated remaining time, and the latest diagnostic.
+The shared native progress window and its JSON snapshot contract are implemented for both Standalone and VST3. During the transition, the existing Python worker publishes real per-profile progress snapshots through that contract. The window displays the current stage/file, MIDI note name and velocity, completed/total profiles, success/failure counts, elapsed time, estimated remaining time, and the latest diagnostic.
 
-This is an intentional transition step, not completion of the Python removal. The Standalone and VST3 application still launch the Python worker, and the CMake factory-data generation path still requires Python when its generated header is not already available. The native C++ measurement library, native audio decoders/analysis, cancellation, Python-free CMake path, and golden-corpus parity gates remain to be implemented before the application can claim to be Python-independent.
+The first native input layer now exists under `src/measurement/`:
+
+- `AudioFileReader` uses a pinned, static libsndfile 1.2.2 target through virtual file I/O, including wide-path opening on Windows and bounded frame-block reads.
+- The reader accepts only linear PCM and IEEE-float subtypes in WAV/WAVEFORMATEX, RF64, Wave64, AIFF/AIFF-C, AU and CAF containers. Companded or compressed subtypes are rejected with a file-specific diagnostic.
+- `discoverAudioProfiles` ports the Meta Piano filename convention, generic note/velocity filename inference, legacy velocity-layer normalization, and CSV mapping with BOM/quoted-field support. It checks duplicate MIDI/velocity assignments, input-folder path containment and cooperative scan cancellation.
+- C++ smoke tests cover real PCM WAV decoding, seek/EOF behavior, invalid encodings, Unicode paths, filename inference, CSV mappings, duplicate assignments and path traversal.
+
+This is still an intermediate port, not a working native measurement backend. The current native decoder build has FLAC codec support disabled; the validated NCW subset, SFZ and NKA parsing, the numerical acoustic-analysis pipeline, preset writer, analysis cancellation, and Python-free factory-data generator remain unported. The app still launches the Python worker, and the normal CMake configure still requires Python for factory data when the generated header is missing. The native library is not yet linked into the released Standalone/VST3 applications. Do not switch the application default until native output passes golden-corpus parity tests and the third-party licensing/relinking distribution gate is resolved.
