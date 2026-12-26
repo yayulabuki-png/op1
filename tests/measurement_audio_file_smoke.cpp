@@ -6,6 +6,7 @@
 #include "src/engine/PresetFile.h"
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <cmath>
 #include <cstdint>
@@ -87,6 +88,72 @@ bool writeWave(const std::filesystem::path& path, std::uint16_t formatTag,
     return stream.good();
 }
 
+bool writeNcwFixture(const std::filesystem::path& path,
+                     const std::vector<std::int16_t>& source) {
+    constexpr std::uint16_t channels = 1;
+    constexpr std::uint16_t depth = 16;
+    constexpr std::uint32_t sampleRate = 48000;
+    constexpr std::uint32_t blockFrames = 512;
+    constexpr std::uint32_t blockBytes = 16 + blockFrames * 2;
+    if (source.empty() || source.size() > 4 * blockFrames)
+        return false;
+    const std::uint32_t frames = static_cast<std::uint32_t>(source.size());
+    const std::uint32_t blocks = (frames + blockFrames - 1) / blockFrames;
+    const std::uint32_t tableOffset = 120;
+    const std::uint32_t dataOffset = tableOffset + (blocks + 1) * 4;
+    const std::uint32_t dataSize = blocks * blockBytes;
+
+    std::array<unsigned char, 120> header {};
+    const unsigned char signature[8] = {
+        0x01, 0xa8, 0x9e, 0xd6, 0x31, 0x01, 0x00, 0x00
+    };
+    std::copy(std::begin(signature), std::end(signature), header.begin());
+    auto put16 = [&header](std::size_t offset, std::uint16_t value) {
+        header[offset] = static_cast<unsigned char>(value & 0xffu);
+        header[offset + 1] = static_cast<unsigned char>((value >> 8) & 0xffu);
+    };
+    auto put32 = [&header](std::size_t offset, std::uint32_t value) {
+        for (unsigned i = 0; i < 4; ++i)
+            header[offset + i] = static_cast<unsigned char>((value >> (8u * i)) & 0xffu);
+    };
+    put16(8, channels);
+    put16(10, depth);
+    put32(12, sampleRate);
+    put32(16, frames);
+    put32(20, tableOffset);
+    put32(24, dataOffset);
+    put32(28, dataSize);
+    put32(32, 0);
+
+    std::ofstream stream(path, std::ios::binary | std::ios::trunc);
+    if (!stream)
+        return false;
+    stream.write(reinterpret_cast<const char*>(header.data()),
+                 static_cast<std::streamsize>(header.size()));
+    for (std::uint32_t i = 0; i <= blocks; ++i)
+        writeLe32(stream, i * blockBytes);
+    for (std::uint32_t block = 0; block < blocks; ++block) {
+        std::array<std::int16_t, blockFrames> samples {};
+        const std::size_t first = static_cast<std::size_t>(block) * blockFrames;
+        const std::size_t count = std::min<std::size_t>(
+            blockFrames, source.size() - first);
+        std::copy_n(source.begin() + static_cast<std::ptrdiff_t>(first),
+                    count, samples.begin());
+
+        const unsigned char blockSignature[4] = {0x16, 0x0c, 0x9a, 0x3e};
+        stream.write(reinterpret_cast<const char*>(blockSignature), 4);
+        writeLe32(stream, static_cast<std::uint32_t>(
+            static_cast<std::int32_t>(samples.front())));
+        writeLe16(stream, static_cast<std::uint16_t>(
+            static_cast<std::int16_t>(-16)));
+        writeLe16(stream, 0);
+        writeLe32(stream, 0);
+        for (std::int16_t sample : samples)
+            writeLe16(stream, static_cast<std::uint16_t>(sample));
+    }
+    return stream.good();
+}
+
 int fail(const std::string& message) {
     std::cerr << "measurement audio test failed: " << message << '\n';
     return 1;
@@ -125,6 +192,12 @@ int main() {
         return fail("could not write μ-law WAV fixture");
     if (!writeWave(fakeMp3Path, 1, 16, 128))
         return fail("could not write extension-validation fixture");
+    std::vector<std::int16_t> ncwSamples(600);
+    for (std::size_t i = 0; i < ncwSamples.size(); ++i)
+        ncwSamples[i] = static_cast<std::int16_t>(
+            static_cast<int>((i * 97u) % 60001u) - 30000);
+    if (!writeNcwFixture(ncwPath, ncwSamples))
+        return fail("could not write validated NCW fixture");
 
     AudioFileError error;
     auto reader = AudioFileReader::open(wavePath, error);
@@ -464,10 +537,45 @@ int main() {
         return 1;
 
     auto ncw = AudioFileReader::open(ncwPath, error);
-    if (!check(ncw == nullptr, "NCW bypassed its dedicated decoder") ||
-        !check(error.code == "native-ncw-not-ported",
-               "NCW limitation was not explicitly diagnosed"))
+    if (!check(ncw != nullptr,
+               "native NCW decoder rejected the validated fixture: " + error.message))
         return 1;
+    if (!check(ncw->info().container == AudioContainer::Ncw &&
+               ncw->info().encoding == AudioEncoding::Pcm16 &&
+               ncw->info().frames == ncwSamples.size() &&
+               ncw->info().channels == 1 &&
+               ncw->info().sampleRate == 48000,
+               "native NCW header metadata is incorrect"))
+        return 1;
+
+    std::vector<double> ncwDecoded(ncwSamples.size());
+    if (!ncw->readFrames(ncwDecoded.data(), ncwDecoded.size(), framesRead, error))
+        return fail("could not decode native NCW stream: " + error.message);
+    if (!check(framesRead == ncwSamples.size() &&
+               ncw->tellFrame() == ncwSamples.size(),
+               "native NCW decoder returned an incorrect total frame count"))
+        return 1;
+    for (std::size_t i : {0u, 257u, 511u, 512u, 599u}) {
+        const double expected = static_cast<double>(ncwSamples[i]) / 32768.0;
+        if (!check(std::abs(ncwDecoded[i] - expected) < 1e-12,
+                   "native NCW PCM normalization or block boundary is incorrect"))
+            return 1;
+    }
+    if (!ncw->seekFrame(511, error))
+        return fail("could not seek across an NCW block boundary: " + error.message);
+    double ncwBoundary[3] {};
+    if (!ncw->readFrames(ncwBoundary, 3, framesRead, error))
+        return fail("could not read across an NCW block boundary: " + error.message);
+    if (!check(framesRead == 3 &&
+               std::abs(ncwBoundary[0] -
+                   static_cast<double>(ncwSamples[511]) / 32768.0) < 1e-12 &&
+               std::abs(ncwBoundary[1] -
+                   static_cast<double>(ncwSamples[512]) / 32768.0) < 1e-12 &&
+               std::abs(ncwBoundary[2] -
+                   static_cast<double>(ncwSamples[513]) / 32768.0) < 1e-12,
+               "native NCW random access across blocks returned wrong samples"))
+        return 1;
+    ncw.reset();
 
     std::filesystem::remove_all(root, filesystemError);
     std::cout << "Native measurement audio reader smoke test passed.\n";
