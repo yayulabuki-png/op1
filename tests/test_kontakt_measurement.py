@@ -180,6 +180,18 @@ class KontaktZoneMapTests(unittest.TestCase):
             }
             self.assertEqual(_resolve_sample(root, zone), audio.resolve())
 
+    def test_contact_zone_map_rejects_direct_ncw_without_wav_export(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            ncw = root / "C4.ncw"
+            ncw.write_bytes(b"NCW fixture is not needed for resolution")
+            zone = {
+                "zone_id": 9, "sample_path": "C4.ncw",
+                "sample_extension": ".ncw",
+            }
+            with self.assertRaisesRegex(ValueError, "ordinary NCW folder-measurement mode"):
+                _resolve_sample(root, zone)
+
     def test_rejects_non_pure_piano_nka(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "other.nka"
