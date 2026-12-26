@@ -108,12 +108,12 @@ int main() {
     if (!check(csvResult.success, "CSV mapping failed: " +
                (csvResult.errors.empty() ? std::string{} : csvResult.errors.front())) ||
         !check(csvResult.profiles.size() == 2, "CSV did not map both explicit files") ||
-        !check(csvResult.profiles[0].midi == 69 &&
-               csvResult.profiles[0].velocity == 77,
-               "quoted CSV path with comma was parsed incorrectly") ||
-        !check(csvResult.profiles[1].midi == 72 &&
-               csvResult.profiles[1].velocity == 91,
-               "CSV velocity value was not preserved"))
+        !check(csvResult.profiles[0].midi == 72 &&
+               csvResult.profiles[0].velocity == 91,
+               "CSV velocity value was not preserved") ||
+        !check(csvResult.profiles[1].midi == 69 &&
+               csvResult.profiles[1].velocity == 77,
+               "quoted CSV path with comma was parsed incorrectly"))
         return 1;
 
     const auto badCsv = root / L"duplicate.csv";
