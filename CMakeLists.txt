@@ -4,12 +4,48 @@ project(PURE_PIANO VERSION 1.0.0 LANGUAGES CXX)
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
+include(CTest)
+
+if(WIN32)
+  enable_language(C)
+  include(FetchContent)
+
+  # libsndfile is built as a static C library. Keeping it static avoids a
+  # runtime DLL dependency and (unlike its shared-library configuration) does
+  # not invoke its optional Python symbol-generation helper.
+  set(_FMVST_SAVED_BUILD_TESTING "${BUILD_TESTING}")
+  set(BUILD_TESTING OFF)
+  set(BUILD_SHARED_LIBS OFF)
+  set(BUILD_PROGRAMS OFF)
+  set(BUILD_EXAMPLES OFF)
+  set(BUILD_REGTEST OFF)
+  set(ENABLE_CPACK OFF)
+  set(INSTALL_PKGCONFIG_MODULE OFF)
+  set(ENABLE_EXTERNAL_LIBS OFF)
+  set(ENABLE_MPEG OFF)
+
+  FetchContent_Declare(libsndfile
+    GIT_REPOSITORY https://github.com/libsndfile/libsndfile.git
+    GIT_TAG 1.2.2
+    GIT_SHALLOW TRUE
+  )
+  FetchContent_MakeAvailable(libsndfile)
+  set(BUILD_TESTING "${_FMVST_SAVED_BUILD_TESTING}")
+
+  add_library(fmvst_measurement_audio STATIC
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/measurement/AudioFile.cpp"
+  )
+  target_compile_features(fmvst_measurement_audio PUBLIC cxx_std_17)
+  target_include_directories(fmvst_measurement_audio PUBLIC
+    "${CMAKE_CURRENT_SOURCE_DIR}"
+  )
+  target_link_libraries(fmvst_measurement_audio PUBLIC SndFile::sndfile)
+endif()
+
 option(FMVST_BUILD_STANDALONE "Build the native Windows standalone piano app" ON)
 option(FMVST_ENABLE_ASIO "Build standalone with the Steinberg ASIO host API (requires ASIO SDK licensing)" OFF)
 
 if(WIN32 AND FMVST_BUILD_STANDALONE)
-  enable_language(C)
-  include(FetchContent)
   find_package(Git REQUIRED)
   set(PA_BUILD_SHARED_LIBS OFF CACHE BOOL "" FORCE)
   set(PA_BUILD_TESTS OFF CACHE BOOL "" FORCE)
@@ -194,7 +230,6 @@ if(FMVST_BUILD_VST3)
   endif()
 endif()
 
-include(CTest)
 if(BUILD_TESTING)
   add_executable(piano_engine_tests tests/engine_smoke.cpp)
   target_include_directories(piano_engine_tests PRIVATE
@@ -234,6 +269,18 @@ if(BUILD_TESTING)
   add_executable(piano_effects_tests tests/effects_smoke.cpp)
   target_include_directories(piano_effects_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
   add_test(NAME piano_effects_smoke COMMAND piano_effects_tests)
+
+  if(WIN32)
+    add_executable(piano_measurement_audio_tests
+      tests/measurement_audio_file_smoke.cpp
+    )
+    target_link_libraries(piano_measurement_audio_tests PRIVATE
+      fmvst_measurement_audio
+    )
+    add_test(NAME piano_measurement_audio_smoke
+      COMMAND piano_measurement_audio_tests
+    )
+  endif()
 
   add_executable(piano_parametric_acoustics_tests tests/parametric_acoustics_smoke.cpp)
   target_include_directories(piano_parametric_acoustics_tests PRIVATE
