@@ -207,10 +207,22 @@ public:
         timeLabel_ = nullptr;
         detailLabel_ = nullptr;
         progressBar_ = nullptr;
+        hasHostOverride_ = false;
+        hostOverride_ = {};
     }
 
     bool visible() const noexcept {
         return window_ != nullptr && IsWindowVisible(window_) != FALSE;
+    }
+
+    void setHostResult(const std::wstring& message, bool failed) {
+        hostOverride_ = readProgressSnapshot(progressFile_);
+        hostOverride_.stage = failed ? L"Measurement failed" : L"Measurement complete";
+        hostOverride_.message = message;
+        hostOverride_.terminal = true;
+        hostOverride_.failed = failed;
+        hasHostOverride_ = true;
+        refresh();
     }
 
 private:
@@ -303,7 +315,8 @@ private:
     void refresh() {
         if (window_ == nullptr)
             return;
-        const ProgressSnapshot state = readProgressSnapshot(progressFile_);
+        const ProgressSnapshot state = hasHostOverride_
+            ? hostOverride_ : readProgressSnapshot(progressFile_);
         if (!state.stage.empty())
             setText(stageLabel_, state.stage);
         if (!state.currentFile.empty())
@@ -389,6 +402,8 @@ private:
     HWND detailLabel_ = nullptr;
     HWND progressBar_ = nullptr;
     std::filesystem::path progressFile_;
+    ProgressSnapshot hostOverride_ {};
+    bool hasHostOverride_ = false;
 };
 
 } // namespace fmvst::measurement_ui
