@@ -351,18 +351,30 @@ def expand_sfz_profiles(
 ) -> list[tuple[Path, int, int, SfzRegion]]:
     """Expand each static region into one sample/key/mid-velocity measurement."""
     profiles: list[tuple[Path, int, int, SfzRegion]] = []
+    velocity_ranges: dict[int, list[tuple[int, int, str]]] = {}
     seen: dict[tuple[int, int], str] = {}
     for region in regions:
         velocity = max(1, min(
             127, (region.low_velocity + region.high_velocity) // 2
         ))
         for midi in range(region.low_key, region.high_key + 1):
+            for low, high, previous_sample in velocity_ranges.get(midi, []):
+                if max(low, region.low_velocity) <= min(high, region.high_velocity):
+                    raise ValueError(
+                        f"Overlapping SFZ velocity ranges at MIDI {midi}: "
+                        f"{previous_sample!r} ({low}-{high}) and "
+                        f"{region.sample_name!r} "
+                        f"({region.low_velocity}-{region.high_velocity}). "
+                        "Flatten or split crossfade/overlapping layers before measurement."
+                    )
+            velocity_ranges.setdefault(midi, []).append((
+                region.low_velocity, region.high_velocity, region.sample_name
+            ))
             key = (midi, velocity)
             if key in seen:
                 raise ValueError(
-                    f"Overlapping SFZ layers map MIDI {midi}, velocity {velocity} "
-                    f"to both {seen[key]!r} and {region.sample_name!r}. "
-                    "This first SFZ importer supports static non-overlapping zones."
+                    f"Duplicate SFZ measurement anchor at MIDI {midi}, velocity {velocity}: "
+                    f"{seen[key]!r} and {region.sample_name!r}."
                 )
             seen[key] = region.sample_name
             profiles.append((region.sample, midi, velocity, region))
