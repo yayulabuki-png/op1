@@ -1,30 +1,30 @@
 # Native C++ Measurement Engine Migration
 
-This document defines the migration from the current Python measurement worker to a native C++ implementation shared by the Windows Standalone and VST3 hosts.
+This document tracks the native C++ measurement path shared by the Windows Standalone and VST3 hosts, including the remaining work needed to retire the legacy Python reference and reach acoustic compatibility.
 
 Tracking issue: #69
 
-## Why this must be a full migration
+## Current implementation and remaining Python dependency map
 
-The current Python dependency is not limited to the failed `soundfile` import:
+The Standalone and VST3 application paths now launch the bundled `pure_piano_measurement_cli.exe` for filename-based, CSV-mapped, static SFZ, and the shipped KSP Kontakt zone-map workflows. Those supported host paths no longer launch Python. The migration is not yet acceptance-complete:
 
-| Area | Current dependency | Native target |
+| Area | Implemented now | Remaining gate |
 |---|---|---|
-| Standalone measurement | `standalone/windows_app.cpp` launches `measurement_engine/cli.py` through `python.exe` or `py.exe` | Call the shared native measurement library from a worker thread |
-| VST3 measurement | `vst3/pure_piano.cpp` launches the same CLI | Call the same native measurement library without an external process |
-| Audio decoding | SoundFile/libsndfile Python binding; an explicitly limited NCW decoder | Native bounded-memory decoders with an explicit codec/subtype allowlist |
-| Analysis | NumPy/SciPy analysis in `tools/generate_meta_piano_data.py`, `measurement_engine/acoustic_features.py`, `measurement_engine/cli.py`, and `measurement_engine/kontakt.py` | C++ analysis kernels and a portable FFT implementation |
-| Preset/report output | Python `measurement_engine/preset.py` writes v3/v4 presets and JSON sidecars | Native writer preserving the existing file format |
-| Factory data configure step | `CMakeLists.txt` requires Python and invokes `tools/generate_meta_piano_data.py` when the generated header is missing | Reproducible, versioned generated data artifact or native generator; normal app builds do not require Python |
-| CI | `.github/workflows/build.yml` installs Python packages and runs Python tests/data generation | C++ unit/integration tests plus a separate optional legacy-reference job during migration |
+| Standalone measurement | Native worker process with progress/cancellation for supported mapping modes | Validate installed package behavior on a real Windows system and complete edge-case coverage |
+| VST3 measurement | Same bundled native worker and shared progress window | Validate host lifecycle, cancellation, and state preservation across supported DAWs |
+| Audio decoding | Bounded-memory WAV/WAVE, RF64, Wave64, AIFF/AIFF-C, AU, CAF, native FLAC PCM16/24/32, and a validated NCW subset | Broader FLAC/NCW coverage must be explicitly tested before being advertised |
+| Analysis | Native onset/envelope, pitch/phase, up to 128 partials, 22-point trajectories, inharmonicity, stereo, residual-noise and body-mode measurements | Golden-corpus numeric parity and manifest-driven multi-microphone/acoustic-event analysis |
+| Preset/report output | Native FMVSTP3 v3 writer and JSON audit sidecar | Native v4 event/microphone serialization and exact legacy compatibility |
+| Factory data configure step | Windows app CI restores a versioned generated-data artifact and configures with Python launchers removed from PATH | A clean developer cache miss still uses the Python generator fallback; decide whether to replace it with a checked-in/versioned artifact or native generator |
+| CI | Native C++ build/tests, no-Python-path Windows app build/package job, and a separate Python reference/data-generation job | Demonstrate repeatable no-Python clean-room build and complete all native parity/release gates |
 
-Removing only `python.exe` launch calls is insufficient. It would leave CMake, packaging, and first-time setup dependent on Python. The native target must remove every Python dependency from normal Windows app build, package, and runtime paths.
+Python remains in the separate factory-data generation and legacy-reference workflow, and as a developer fallback when the generated Meta Piano header is missing. The current package job removes Python measurement scripts and requirements from the Standalone/VST3 artifacts. Do not describe the entire repository or every developer build as Python-free until those remaining paths are retired.
 
 ## Proposed architecture
 
 ### Shared native library
 
-Create a platform-neutral library under `src/measurement/` with no Win32, VST3 SDK, or host UI types in its public API.
+The implementation is currently under `src/measurement/`, with Win32 process launching confined to the CLI/host adapters and UI code kept outside the analysis APIs. Keep the measurement core independent of VST3 SDK and audio-host callback types.
 
 Core API responsibilities:
 
@@ -112,9 +112,9 @@ Remove Python from normal CMake configure/build/package requirements and Windows
 
 ## Current status
 
-The shared native progress window is implemented for both Standalone and VST3. Both applications invoke the bundled `pure_piano_measurement_cli.exe` for filename, CSV, static SFZ, and the shipped KSP Kontakt zone-map workflow; these host paths no longer launch a Python process. The native progress view has a Cancel control for native jobs. Cancellation is polled by the worker during discovery and note analysis, and exits before replacing the destination preset.
+The shared native progress window is implemented for both Standalone and VST3. Both applications invoke the bundled `pure_piano_measurement_cli.exe` for filename, CSV, static SFZ, and the shipped KSP Kontakt zone-map workflow; these host paths no longer launch a Python process. The native progress view has a Cancel control for native jobs. Cancellation is polled during discovery, mapping, and note analysis, and the CLI exits before replacing the destination preset. The startup race where a cancellation marker could be deleted before the watcher began polling is covered by an E2E test that also verifies an existing preset remains unchanged.
 
-The native C++ worker connects filename/CSV discovery, bounded WAV/RF64/Wave64/AIFF/CAF/AU decoding, a validated standalone NCW subset, native FLAC PCM16/24/32 decoding via pinned libFLAC, stable and time-varying acoustic analysis, residual-noise/body-mode aggregation, and the native FMVSTP3 writer. The static SFZ parser handles inherited static zones and contained includes, rendering mapped PCM to bounded float64 WAV temporary files with the native polyphase pitch transform. The KSP importer reads the shipped `PURE_PIANO_KONTAKT_MAP|1` export, resolves only authorized samples inside the selected folder, expands key/velocity zones, preserves sample bounds/loops/round-robin metadata, and writes the runtime-compatible `.kontaktbank`. Unsupported NCW variants, dynamic SFZ opcodes, and out-of-root sample paths are rejected.
+The native C++ worker connects filename/CSV discovery, bounded WAV/RF64/Wave64/AIFF/CAF/AU decoding, a validated standalone NCW subset, native FLAC PCM16/24/32 decoding via pinned libFLAC, stable and time-varying acoustic analysis, residual-noise/body-mode aggregation, and the native FMVSTP3 v3 writer. The static SFZ parser handles inherited static zones and contained includes, rendering mapped PCM to bounded float64 WAV temporary files with the native polyphase pitch transform. The KSP importer reads the shipped `PURE_PIANO_KONTAKT_MAP|1` export, resolves only samples contained by the selected folder, expands key/velocity zones, preserves sample bounds/loops/round-robin metadata, and writes the runtime-compatible `.kontaktbank`. Unsupported NCW variants, dynamic SFZ opcodes, and out-of-root sample paths are rejected.
 
 The first native input layer now exists under `src/measurement/`:
 
@@ -127,15 +127,15 @@ The first native input layer now exists under `src/measurement/`:
 - C++ smoke tests cover real PCM WAV decoding, FLAC PCM16/24/32 normalization and seeking, valid/corrupt FLAC STREAMINFO MD5, raw/delta NCW blocks, invalid encodings, Unicode paths, filename inference, CSV mappings, duplicate assignments, path traversal, streaming acoustic metrics, FFT peak estimation, frequency refinement, phase/unison behavior, SHA-256 audit reports, body modes, preset serialization, runtime parsing and native CLI execution.
 
 This remains a staged migration, not acceptance-complete or proven acoustic parity. The native FLAC reader supports only mono/stereo signed PCM16/PCM24/PCM32 native FLAC; Ogg FLAC and other bit depths are rejected. Before a profile can be saved, the native analyzer performs a separate bounded whole-file pass to verify that the decoded FLAC frames match the STREAMINFO MD5 checksum, even after random-access spectral analysis. The standalone NCW reader supports only the validated PCM/float subset and fails closed on unknown variants. A CMake cache miss for the generated Meta Piano factory-data header still uses a developer-side Python fallback; the Windows app build job restores that artifact and verifies configuration with Python and `py.exe` removed from PATH. Python remains in the separate optional factory-data generation/reference-test job, not in the application build or shipped packages. Static libsndfile distribution retains an LGPL-2.1 relinking/source-offer review gate, and native FLAC/libFLAC notices are included. Native acoustic parity still needs authorized golden-corpus comparison across all keys and velocities before replacing the legacy reference.
-## Native migration implementation update (2026-12-27)
+## Latest implementation and validation notes
 
-The current implementation branch now contains additional native work, pending the next complete Windows CI run:
+The native migration branch now also includes:
 
-- Added a bounded 512-frame NCW block reader for the validated PCM16/24/32 and float32 subset, including seek/read support and per-file diagnostics.
-- Added a native importer for the shipped KSP Kontakt zone-map export, with sample-root containment, MIDI/velocity expansion, pitch resampling, actual progress totals, and an atomic `.kontaktbank` writer compatible with the runtime parser.
-- Standalone and VST3 measurement paths now select the bundled native worker for filename, CSV, SFZ, and KSP Kontakt maps; the Python fallback was removed from those host paths.
-- The Windows build workflow separates optional factory-data generation from the Windows build/package job. The latter restores a generated artifact and removes Python launchers from PATH before CMake configuration.
-- Windows package steps no longer copy the Python measurement source or requirements files; release validation requires native worker binaries instead.
+- A bounded 512-frame NCW block reader for the validated PCM16/24/32 and float32 subset, including seek/read support and per-file diagnostics.
+- A native importer for the shipped KSP Kontakt zone-map export, with sample-root containment, MIDI/velocity expansion, pitch resampling, actual progress totals, and an atomic `.kontaktbank` writer compatible with the runtime parser.
+- Python-free application package contents: the Standalone and VST3 packages carry the native worker and no longer copy Python measurement sources or requirements files.
+- A Windows CI job that restores the versioned Meta Piano factory-data artifact, removes Python launchers from PATH before CMake configuration, then builds, tests, validates, and packages the applications.
+- Startup cancellation-race coverage, existing-preset preservation checks, explicit worker/test stack reservations, a full-range Kontakt fixture, and Windows-safe Standalone process argument quoting.
 
-These changes are not considered acceptance-complete until the Windows workflow compiles and all native smoke/E2E tests pass. FLAC coverage beyond the validated PCM16/PCM24/PCM32 subset, the complete NKA/KSP semantic parity matrix, golden-corpus comparison and the LGPL-2.1 static-link distribution review remain explicit gates. Native writes now produce a `.fmpreset.json` report with preset/source SHA-256 hashes, velocity/key coverage, measurement-quality summaries, body-mode metadata and runtime provenance.
+The native writer currently emits measured preset v3 and a `.fmpreset.json` report with preset/source SHA-256 hashes, velocity/key coverage, measurement-quality summaries, body-mode metadata, and runtime provenance. It does not yet write the v4 manifest event/microphone sections. These changes are not acceptance-complete until the current Windows build/CTest/VST3/package workflow passes, native outputs have been compared against an authorized golden corpus, and the LGPL-2.1 static-link distribution/relinking obligations have been reviewed.
 
