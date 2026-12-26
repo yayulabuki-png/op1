@@ -39,6 +39,10 @@ if(WIN32)
     # line tools/C++ wrappers/docs are not needed by the measurement reader.
     function(fmvst_configure_native_flac)
       set(CMAKE_POLICY_VERSION_MINIMUM 3.5)
+      # libFLAC uses option() for feature toggles. CMP0077 NEW keeps the
+      # normal variables below authoritative so WITH_OGG=OFF does not fall
+      # back to FindOgg merely because CMake's legacy policy default is used.
+      cmake_policy(SET CMP0077 NEW)
       set(BUILD_CXXLIBS OFF)
       set(BUILD_PROGRAMS OFF)
       set(BUILD_EXAMPLES OFF)
