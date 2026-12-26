@@ -291,6 +291,19 @@ bool resolveSample(const std::filesystem::path& root,
     }
 
     const auto direct = rootCanonical / candidate;
+    const auto directNormal = direct.lexically_normal();
+    if (!pathIsWithin(directNormal, rootCanonical)) {
+        error = "Kontakt zone " + std::to_string(zone.zoneId) +
+            ": sample path resolves outside the selected folder: " + raw;
+        return false;
+    }
+    const auto directCanonical = std::filesystem::canonical(direct, ec);
+    if (!ec && !pathIsWithin(directCanonical, rootCanonical)) {
+        error = "Kontakt zone " + std::to_string(zone.zoneId) +
+            ": sample path resolves outside the selected folder: " + raw;
+        return false;
+    }
+    ec.clear();
     if (accept(direct))
         return true;
 
