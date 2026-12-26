@@ -15,6 +15,7 @@ inline constexpr std::size_t kNativePartialCount = 128;
 inline constexpr std::size_t kNativeEnvelopePointCount = 27;
 inline constexpr std::size_t kNativePartialTrackPointCount = 22;
 inline constexpr std::size_t kNativeNoiseBandCount = 10;
+inline constexpr std::size_t kNativeBodyModeCount = 24;
 
 struct PartialTrajectory {
     std::array<double, kNativePartialTrackPointCount> amplitude {};
@@ -70,11 +71,29 @@ struct StableNoteAnalysis {
                kNativeNoiseBandCount> noise {};
     std::array<std::array<double, kNativePartialTrackPointCount>,
                kNativeNoiseBandCount> noiseStereo {};
+    std::vector<float> bodyFrequenciesHz;
+    std::vector<float> bodyResidual;
+    std::vector<float> bodyResidualLeft;
+    std::vector<float> bodyResidualRight;
+    std::array<double, kNativeBodyModeCount> bodyModeAmplitude {};
+    std::array<double, kNativeBodyModeCount> bodyModePan {};
     bool stableAnalysisComplete = false;
     bool timeTrajectoryComplete = false;
     bool noiseAnalysisComplete = false;
+    bool bodySpectrumComplete = false;
     bool bodyAnalysisComplete = false;
 };
+
+struct BodyModeBank {
+    std::array<double, kNativeBodyModeCount> frequenciesHz {};
+    std::array<double, kNativeBodyModeCount> decaySeconds {};
+    bool selectedFromMeasurements = false;
+};
+
+BodyModeBank selectBodyModes(
+    const std::vector<StableNoteAnalysis>& measurements);
+void applyBodyModes(StableNoteAnalysis& measurement,
+                    const BodyModeBank& bank) noexcept;
 
 struct NoteAnalysisError {
     std::string code;
