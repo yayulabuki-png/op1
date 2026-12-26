@@ -52,6 +52,8 @@ install the core worker dependencies (NumPy and SoundFile):
 py -3 -m pip install -r .\\requirements-measurement.txt
 ```
 
+Static SFZ pitch/tune transforms and optional Kontakt zone-map root-key conversion use SciPy. Install the optional extra with `py -3 -m pip install -r .\\requirements-kontakt.txt` before using either workflow. Ordinary WAV/AIFF/FLAC and supported standalone NCW folder measurement do not require SciPy.
+
 The **Measurement** menu creates a separate `.fmpreset` file containing
 measured synthesis parameters only, not the source PCM recordings. The
 **Presets** menu loads that file or restores the built-in factory piano.
@@ -65,8 +67,8 @@ parsed directly. For libraries that permit export, use Kontakt's **Collect
 Samples / Batch Compress** feature and choose **Uncompressed WAV / AIF** as
 the destination format. If extraction is restricted or unavailable, render
 isolated notes from Kontakt to WAV/AIFF in a DAW and provide their MIDI/layer
-mapping. Do not bypass library protection. The separate Kontakt zone-map mode
-additionally uses the optional `requirements-kontakt.txt` dependency file. See
+mapping. Do not bypass library protection. Static SFZ pitch conversion and the separate Kontakt zone-map mode
+additionally use the optional `requirements-kontakt.txt` dependency file. See
 [`measurement_engine/README.md`](measurement_engine/README.md) and
 [`docs/KONTAKT_SAMPLE_MEASUREMENT.md`](docs/KONTAKT_SAMPLE_MEASUREMENT.md).
 
