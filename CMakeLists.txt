@@ -317,6 +317,16 @@ if(BUILD_TESTING)
       COMMAND piano_measurement_profiles_tests
     )
 
+    add_executable(piano_measurement_sfz_tests
+      tests/measurement_sfz_smoke.cpp
+    )
+    target_link_libraries(piano_measurement_sfz_tests PRIVATE
+      fmvst_measurement_audio
+    )
+    add_test(NAME piano_measurement_sfz_smoke
+      COMMAND piano_measurement_sfz_tests
+    )
+
     add_executable(piano_measurement_cli_e2e
       tests/measurement_cli_e2e.cpp
     )
