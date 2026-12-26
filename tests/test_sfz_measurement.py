@@ -137,6 +137,21 @@ volume=-1
             with self.assertRaisesRegex(ValueError, "Overlapping SFZ velocity ranges"):
                 expand_sfz_profiles(regions)
 
+    def test_rejects_unimplemented_audio_altering_opcodes(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            self._write_sample(root / "A4.wav")
+            sfz = root / "effects.sfz"
+            for opcode in ("cutoff=5000", "ampeg_release=0.2", "xfout_lovel=64"):
+                with self.subTest(opcode=opcode):
+                    sfz.write_text(
+                        "<region>\nsample=A4.wav\n"
+                        "pitch_keycenter=69\nkey=69\n" + opcode + "\n",
+                        encoding="utf-8",
+                    )
+                    with self.assertRaisesRegex(ValueError, "unsupported audio/playback opcodes"):
+                        parse_sfz(sfz, root)
+
     def test_transformed_sfZ_audio_preserves_float64_source_precision(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
