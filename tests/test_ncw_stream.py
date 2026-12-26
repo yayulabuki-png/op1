@@ -1,0 +1,222 @@
+"""Synthetic regression tests for the bounded-memory NCW block decoder."""
+from __future__ import annotations
+
+import struct
+import tempfile
+import unittest
+from pathlib import Path
+
+import numpy as np
+
+from tools.ncw_stream import (
+    BLOCK_FRAMES, BLOCK_SIGNATURE, FILE_SIGNATURES, NcwDecodeError,
+    decode_ncw_to_memmap,
+)
+
+
+def _pack_signed(values, width):
+    mask = (1 << width) - 1
+    accumulator = available = 0
+    output = bytearray()
+    for item in values:
+        accumulator |= (int(item) & mask) << available
+        available += width
+        while available >= 8:
+            output.append(accumulator & 0xFF)
+            accumulator >>= 8
+            available -= 8
+    if available:
+        output.append(accumulator & 0xFF)
+    return bytes(output)
+
+
+def _subblock(values, bits, flags=0):
+    values = np.asarray(values, dtype=np.int64)
+    if bits > 0:
+        deltas = np.zeros(BLOCK_FRAMES, dtype=np.int64)
+        deltas[:-1] = np.diff(values)
+        payload = _pack_signed(deltas, bits)
+    else:
+        payload = _pack_signed(values, -bits)
+    base = int(values[0])
+    base = ((base + 2**31) & 0xFFFFFFFF) - 2**31
+    return BLOCK_SIGNATURE + struct.pack("<ihHI", base, bits, flags, 0) + payload
+
+
+def _make_ncw(groups, frames, channels, depth, is_float=False,
+              corrupt_table=None):
+    encoded_groups = [
+        b"".join(_subblock(samples, bits, flags) for samples in channel_arrays)
+        for channel_arrays, bits, flags in groups
+    ]
+    offsets = [0]
+    for group in encoded_groups:
+        offsets.append(offsets[-1] + len(group))
+    data_size = offsets[-1]
+    if corrupt_table == "sentinel":
+        offsets[-1] -= 1
+    if corrupt_table == "nonmonotonic":
+        offsets[1] = offsets[2]
+
+    table = b"".join(struct.pack("<I", value) for value in offsets)
+    data_offset = 120 + len(table)
+    header = bytearray(120)
+    header[:8] = FILE_SIGNATURES[0]
+    struct.pack_into(
+        "<HHIIIII", header, 8,
+        channels, depth, 48000, frames, 120, data_offset, data_size,
+    )
+    struct.pack_into("<I", header, 32, 1 if is_float else 0)
+    return bytes(header) + table + b"".join(encoded_groups)
+
+
+def _padded(values):
+    block = np.zeros(BLOCK_FRAMES, dtype=np.int64)
+    values = np.asarray(values, dtype=np.int64)
+    block[:len(values)] = values
+    return block
+
+
+class NcwStreamTests(unittest.TestCase):
+    def _decode(self, payload):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        root = Path(temp.name)
+        source, output = root / "input.ncw", root / "samples.float64"
+        source.write_bytes(payload)
+        mapped, info = decode_ncw_to_memmap(source, output)
+        self.addCleanup(mapped._mmap.close)
+        return mapped, info
+
+    def test_pcm16_mid_side_and_direct_groups_stream_to_memmap(self):
+        n = np.arange(BLOCK_FRAMES, dtype=np.int64)
+        left, right = 2 * n, 2 * n + 20
+        mid, side = (left + right) // 2, (left - right) // 2
+        second_left = _padded(np.full(88, -200))
+        second_right = _padded(np.full(88, 100))
+        payload = _make_ncw([
+            ([mid, side], 4, 1),
+            ([second_left, second_right], -16, 0),
+        ], frames=600, channels=2, depth=16)
+
+        mapped, info = self._decode(payload)
+        self.assertIsInstance(mapped, np.memmap)
+        self.assertEqual(mapped.shape, (600, 2))
+        self.assertEqual((info.blocks, info.mid_side_blocks), (2, 1))
+        expected_left = np.concatenate((left, np.full(88, -200))) / 32768.0
+        expected_right = np.concatenate((right, np.full(88, 100))) / 32768.0
+        np.testing.assert_array_equal(mapped[:, 0], expected_left)
+        np.testing.assert_array_equal(mapped[:, 1], expected_right)
+
+    def test_sign_extends_packed_pcm24_values(self):
+        values = np.resize(
+            np.array([-8388608, -123456, -1, 0, 1, 123456, 8388607]), 512
+        )
+        mapped, info = self._decode(
+            _make_ncw([([values], -24, 0)], 512, 1, 24)
+        )
+        np.testing.assert_array_equal(mapped[:, 0], values.astype(np.float64) / 8388608.0)
+        self.assertEqual(info.bits_per_sample, 24)
+
+    def test_decodes_float32_raw_blocks(self):
+        samples = np.linspace(-0.8, 0.8, 512, dtype=np.float32)
+        bits = samples.view(np.int32).astype(np.int64)
+        mapped, info = self._decode(
+            _make_ncw([([bits], -32, 2)], 512, 1, 32, is_float=True)
+        )
+        np.testing.assert_array_equal(mapped[:, 0], samples.astype(np.float64))
+        self.assertEqual(info.sample_format, "float32")
+
+    def test_decodes_float32_delta_blocks(self):
+        samples = np.linspace(-0.2, 0.2, 512, dtype=np.float32)
+        raw = samples.view(np.uint32).astype(np.uint64)
+        delta_u = np.zeros(512, dtype=np.uint64)
+        delta_u[:-1] = (raw[1:] - raw[:-1]) & 0xFFFFFFFF
+        delta = ((delta_u.astype(np.int64) + 2**31) & 0xFFFFFFFF) - 2**31
+        base = int(raw[0])
+        base = ((base + 2**31) & 0xFFFFFFFF) - 2**31
+        block = (
+            BLOCK_SIGNATURE + struct.pack("<ihHI", base, 32, 2, 0)
+            + _pack_signed(delta, 32)
+        )
+        header = bytearray(120)
+        header[:8] = FILE_SIGNATURES[0]
+        data_offset = 128
+        struct.pack_into("<HHIIIII", header, 8, 1, 32, 48000, 512, 120, data_offset, len(block))
+        struct.pack_into("<I", header, 32, 1)
+        payload = bytes(header) + struct.pack("<II", 0, len(block)) + block
+        mapped, _ = self._decode(payload)
+        np.testing.assert_array_equal(mapped[:, 0], samples.astype(np.float64))
+
+    def test_rejects_bad_terminal_offset(self):
+        values = np.zeros(512, dtype=np.int64)
+        payload = _make_ncw(
+            [([values], -16, 0)], 512, 1, 16, corrupt_table="sentinel"
+        )
+        with self.assertRaisesRegex(NcwDecodeError, "terminal block offset"):
+            self._decode(payload)
+
+    def test_rejects_nonmonotonic_offsets_before_writing_samples(self):
+        values = np.zeros(1024, dtype=np.int64)
+        payload = _make_ncw([
+            ([_padded(values[:512])], -16, 0),
+            ([_padded(values[512:])], -16, 0),
+        ], 1024, 1, 16, corrupt_table="nonmonotonic")
+        with self.assertRaisesRegex(NcwDecodeError, "strictly increasing"):
+            self._decode(payload)
+
+    def test_rejects_unverified_zero_and_one_bit_blocks(self):
+        for bits in (0, 1):
+            with self.subTest(bits=bits):
+                body = (
+                    BLOCK_SIGNATURE + struct.pack("<ihHI", 0, bits, 0, 0)
+                    + bytes(1024)
+                )
+                header = bytearray(120)
+                header[:8] = FILE_SIGNATURES[0]
+                struct.pack_into("<HHIIIII", header, 8, 1, 16, 48000, 512, 120, 128, len(body))
+                payload = bytes(header) + struct.pack("<II", 0, len(body)) + body
+                with self.assertRaisesRegex(NcwDecodeError, "width"):
+                    self._decode(payload)
+
+    def test_rejects_unknown_flags_and_mono_mid_side(self):
+        values = np.zeros(512, dtype=np.int64)
+        for flags, message in ((4, "flags"), (1, "mid/side")):
+            with self.subTest(flags=flags):
+                body = (
+                    BLOCK_SIGNATURE + struct.pack("<ihHI", 0, -16, flags, 0)
+                    + _pack_signed(values, 16)
+                )
+                header = bytearray(120)
+                header[:8] = FILE_SIGNATURES[0]
+                struct.pack_into("<HHIIIII", header, 8, 1, 16, 48000, 512, 120, 128, len(body))
+                payload = bytes(header) + struct.pack("<II", 0, len(body)) + body
+                with self.assertRaisesRegex(NcwDecodeError, message):
+                    self._decode(payload)
+
+    def test_rejects_extra_bytes_inside_a_block_group(self):
+        values = np.zeros(512, dtype=np.int64)
+        payload = bytearray(_make_ncw([([values], -16, 0)], 512, 1, 16))
+        data_offset = 128
+        payload.append(0x55)
+        terminal = struct.unpack_from("<I", payload, 124)[0] + 1
+        struct.pack_into("<I", payload, 124, terminal)
+        struct.pack_into("<I", payload, 28, terminal)
+        with self.assertRaisesRegex(NcwDecodeError, "unconsumed payload"):
+            self._decode(bytes(payload))
+
+    def test_removes_partial_memmap_after_decode_failure(self):
+        values = np.zeros(512, dtype=np.int64)
+        payload = _make_ncw(
+            [([values], -16, 0)], 512, 1, 16, corrupt_table="sentinel"
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            source, output = Path(directory) / "bad.ncw", Path(directory) / "failed.bin"
+            source.write_bytes(payload)
+            with self.assertRaises(NcwDecodeError):
+                decode_ncw_to_memmap(source, output)
+            self.assertFalse(output.exists())
+
+
+if __name__ == "__main__":
+    unittest.main()
