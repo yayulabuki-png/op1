@@ -365,7 +365,19 @@ class PresetWriterTests(unittest.TestCase):
         }
         with tempfile.TemporaryDirectory() as directory:
             output = Path(directory) / "measured.fmpreset"
-            report = write_preset([item], output, "Test Tone", body_metadata)
+            # Preset hashing and JSON-sidecar serialization must not
+            # materialize complete output files through Path.read_bytes/write_text.
+            with (
+                mock.patch.object(
+                    Path, "read_bytes",
+                    side_effect=AssertionError("whole-file preset reads are forbidden"),
+                ),
+                mock.patch.object(
+                    Path, "write_text",
+                    side_effect=AssertionError("whole-string JSON writes are forbidden"),
+                ),
+            ):
+                report = write_preset([item], output, "Test Tone", body_metadata)
             payload = output.read_bytes()
             self.assertEqual(payload[:8], MAGIC)
             header = struct.unpack_from("<9I", payload, 8)
