@@ -2159,7 +2159,7 @@ private:
         GetPrivateProfileStringW(L"Measurement", L"LastFolder",
             L"", lastFolder, static_cast<DWORD>(std::size(lastFolder)),
             settingsFilePath.c_str());
-        if (lastFolder[0] != L'\\0')
+        if (lastFolder[0] != L'\0')
             lastMeasurementFolder = lastFolder;
 
         wchar_t savedDevice[256] {};
