@@ -410,8 +410,9 @@ def measure_library_manifest(
         "runtime_wavetable_playback": False,
     }
     sidecar_path = output.with_suffix(output.suffix + ".acoustics.json")
-    sidecar_path.write_text(json.dumps(sidecar, ensure_ascii=False, indent=2),
-                            encoding="utf-8")
+    with sidecar_path.open("w", encoding="utf-8") as sidecar_stream:
+        json.dump(sidecar, sidecar_stream, ensure_ascii=False, indent=2)
+        sidecar_stream.write("\\n")
     report["acoustic_sidecar_file"] = sidecar_path.name
     report["microphone_count"] = len(microphone_profiles)
     report["microphone_pair_measurement_count"] = len(microphone_pairs)
@@ -429,12 +430,11 @@ def measure_library_manifest(
         "manifest_audio_preloaded": False,
     }
     report["contains_pcm_audio"] = False
-    report["acoustic_sidecar_sha256"] = hashlib.sha256(
-        sidecar_path.read_bytes()
-    ).hexdigest()
+    report["acoustic_sidecar_sha256"] = sha256_file(sidecar_path)
     report_path = output.with_suffix(output.suffix + ".json")
-    report_path.write_text(json.dumps(report, ensure_ascii=False, indent=2),
-                           encoding="utf-8")
+    with report_path.open("w", encoding="utf-8") as report_stream:
+        json.dump(report, report_stream, ensure_ascii=False, indent=2)
+        report_stream.write("\\n")
     return report
 
 
