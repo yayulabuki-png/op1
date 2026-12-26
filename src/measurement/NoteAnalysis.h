@@ -16,6 +16,15 @@ inline constexpr std::size_t kNativeEnvelopePointCount = 27;
 inline constexpr std::size_t kNativePartialTrackPointCount = 22;
 inline constexpr std::size_t kNativeNoiseBandCount = 10;
 
+struct PartialTrajectory {
+    std::array<double, kNativePartialTrackPointCount> amplitude {};
+    std::array<double, kNativePartialTrackPointCount> frequencyRatio {};
+    std::array<double, kNativePartialTrackPointCount> stereo {};
+    double decayT20Seconds = 3.0;
+    std::size_t decayFitPoints = 0;
+    bool decayT20Fitted = false;
+};
+
 struct StablePartial {
     bool detected = false;
     double stableRatio = 1.0;
@@ -26,6 +35,7 @@ struct StablePartial {
     double unisonLevel = 0.0;
     double secondaryPhaseRadians = 0.0;
     double refinedFrequencyHz = 0.0;
+    PartialTrajectory trajectory;
 };
 
 struct StableNoteAnalysis {
@@ -55,8 +65,14 @@ struct StableNoteAnalysis {
     double partialDetectionRatio = 0.0;
     std::array<double, kNativeEnvelopePointCount> envelope {};
     std::array<StablePartial, kNativePartialCount> partials {};
+    std::array<std::array<double, kNativePartialTrackPointCount>,
+               kNativeNoiseBandCount> noise {};
+    std::array<std::array<double, kNativePartialTrackPointCount>,
+               kNativeNoiseBandCount> noiseStereo {};
     bool stableAnalysisComplete = false;
     bool timeTrajectoryComplete = false;
+    bool noiseAnalysisComplete = false;
+    bool bodyAnalysisComplete = false;
 };
 
 struct NoteAnalysisError {
@@ -78,7 +94,7 @@ using NoteAnalysisProgressCallback =
 
 // Performs the first (stable spectral) stage of the native piano analyzer:
 // onset/envelope, tuning, stiff-string inharmonicity, and up to 128 stable
-// partial profiles. Time-varying partial/noise/body tracks are a later stage.
+// partial profiles and time-varying partial/noise tracks. Body-mode extraction remains a later stage.
 bool analyzeStablePianoNote(AudioFileReader& reader, int midi, int velocity,
                             StableNoteAnalysis& result,
                             NoteAnalysisError& error,
