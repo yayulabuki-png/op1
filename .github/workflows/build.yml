@@ -65,7 +65,7 @@ jobs:
             build/generated-data/MetaPianoData.h
             build/generated-data/MetaPianoData.provenance.json
             build/generated-data/MetaPianoMeasurements.json
-          key: meta-piano-measured-v1.0.1-windows-py312-${{ hashFiles('tools/generate_meta_piano_data.py', 'measurement_engine/**', 'requirements-measurement.txt') }}-${{ steps.measurement-env.outputs.fingerprint }}
+          key: meta-piano-measured-v1.0.1-windows-py312-${{ hashFiles('tools/generate_meta_piano_data.py', 'measurement_engine/*.py', 'measurement_engine/**/*.py', 'requirements-measurement.txt') }}-${{ steps.measurement-env.outputs.fingerprint }}
 
       - name: Verify restored Meta Piano parameter bank
         if: steps.restore-meta-piano-data.outputs.cache-hit == 'true'
@@ -147,7 +147,7 @@ jobs:
             build/generated-data/MetaPianoData.h
             build/generated-data/MetaPianoData.provenance.json
             build/generated-data/MetaPianoMeasurements.json
-          key: meta-piano-measured-v1.0.1-windows-py312-${{ hashFiles('tools/generate_meta_piano_data.py', 'measurement_engine/**', 'requirements-measurement.txt') }}-${{ steps.measurement-env.outputs.fingerprint }}
+          key: meta-piano-measured-v1.0.1-windows-py312-${{ hashFiles('tools/generate_meta_piano_data.py', 'measurement_engine/*.py', 'measurement_engine/**/*.py', 'requirements-measurement.txt') }}-${{ steps.measurement-env.outputs.fingerprint }}
 
       - name: Report Meta Piano cache selection
         if: always()
