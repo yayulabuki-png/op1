@@ -5,6 +5,7 @@ import hashlib
 import struct
 import tempfile
 import unittest
+from unittest import mock
 from pathlib import Path
 
 import numpy as np
@@ -15,7 +16,7 @@ from measurement_engine.cli import discover_profiles, measure_folder
 
 from tools.ncw_stream import (
     BLOCK_FRAMES, BLOCK_SIGNATURE, FILE_SIGNATURES, NcwDecodeError,
-    decode_ncw_to_memmap,
+    decode_ncw_to_memmap, estimate_ncw_decoded_bytes,
 )
 
 
@@ -155,6 +156,36 @@ class NcwStreamTests(unittest.TestCase):
         payload = bytes(header) + struct.pack("<II", 0, len(block)) + block
         mapped, _ = self._decode(payload)
         np.testing.assert_array_equal(mapped[:, 0], samples.astype(np.float64))
+
+    def test_ncw_decoded_size_estimate_uses_frames_and_channels(self):
+        left = np.zeros(BLOCK_FRAMES, dtype=np.int64)
+        right = np.ones(BLOCK_FRAMES, dtype=np.int64)
+        payload = _make_ncw([([left, right], -16, 0)], 512, 2, 16)
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory) / "estimate.ncw"
+            source.write_bytes(payload)
+            self.assertEqual(estimate_ncw_decoded_bytes(source), 512 * 2 * 8)
+            with self.assertRaisesRegex(NcwDecodeError, "exceeding the configured limit"):
+                estimate_ncw_decoded_bytes(source, max_output_bytes=1024)
+
+    def test_auto_worker_count_uses_decoded_ncw_size_not_compressed_size(self):
+        from measurement_engine.cli import automatic_worker_count
+
+        with tempfile.TemporaryDirectory() as directory:
+            paths = []
+            for index in range(8):
+                path = Path(directory) / f"sample-{index}.ncw"
+                path.write_bytes(b"tiny")
+                paths.append(path)
+            with mock.patch(
+                "measurement_engine.cli.sf.info", side_effect=RuntimeError("NCW is not SoundFile")
+            ):
+                with mock.patch(
+                    "tools.ncw_stream.estimate_ncw_decoded_bytes", return_value=1024 ** 3
+                ):
+                    with mock.patch("measurement_engine.cli.os.cpu_count", return_value=8):
+                        workers = automatic_worker_count(paths)
+        self.assertEqual(workers, 1)
 
     def test_rejects_decoded_output_above_configured_limit_before_file_creation(self):
         header = bytearray(120)
