@@ -156,6 +156,51 @@ class NcwStreamTests(unittest.TestCase):
         mapped, _ = self._decode(payload)
         np.testing.assert_array_equal(mapped[:, 0], samples.astype(np.float64))
 
+    def test_rejects_decoded_output_above_configured_limit_before_file_creation(self):
+        header = bytearray(120)
+        header[:8] = FILE_SIGNATURES[0]
+        struct.pack_into("<HHIIIII", header, 8, 1, 16, 48000, 512, 120, 120, 0)
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory) / "large.ncw"
+            output = Path(directory) / "decoded.bin"
+            source.write_bytes(header)
+            with self.assertRaisesRegex(NcwDecodeError, "exceeding the configured limit"):
+                decode_ncw_to_memmap(source, output, max_output_bytes=1024)
+            self.assertFalse(output.exists())
+
+    def test_existing_output_file_is_never_truncated_or_deleted(self):
+        values = np.zeros(BLOCK_FRAMES, dtype=np.int64)
+        payload = bytearray(_make_ncw([([values], -16, 0)], 512, 1, 16))
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / "input.ncw"
+            output = root / "existing.bin"
+            source.write_bytes(payload)
+            output.write_bytes(b"caller-owned output")
+            with self.assertRaises(FileExistsError):
+                decode_ncw_to_memmap(source, output)
+            self.assertEqual(output.read_bytes(), b"caller-owned output")
+
+    def test_header_gap_before_offset_table_is_rejected(self):
+        values = np.zeros(BLOCK_FRAMES, dtype=np.int64)
+        payload = bytearray(_make_ncw([([values], -16, 0)], 512, 1, 16))
+        struct.pack_into("<I", payload, 16, 124)
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory) / "header-gap.ncw"
+            output = Path(directory) / "decoded.bin"
+            source.write_bytes(payload)
+            with self.assertRaisesRegex(NcwDecodeError, "unsupported header/table offsets"):
+                decode_ncw_to_memmap(source, output)
+            self.assertFalse(output.exists())
+
+    def test_rejects_non_finite_float32_samples(self):
+        samples = np.zeros(BLOCK_FRAMES, dtype=np.float32)
+        samples[37] = np.nan
+        bits = samples.view(np.int32).astype(np.int64)
+        payload = _make_ncw([([bits], -32, 2)], 512, 1, 32, is_float=True)
+        with self.assertRaisesRegex(NcwDecodeError, "non-finite samples"):
+            self._decode(payload)
+
     def test_rejects_bad_terminal_offset(self):
         values = np.zeros(512, dtype=np.int64)
         payload = _make_ncw(
@@ -306,13 +351,12 @@ class NcwStreamTests(unittest.TestCase):
 
     def test_removes_partial_memmap_after_decode_failure(self):
         values = np.zeros(512, dtype=np.int64)
-        payload = _make_ncw(
-            [([values], -16, 0)], 512, 1, 16, corrupt_table="sentinel"
-        )
+        payload = bytearray(_make_ncw([([values], -16, 0)], 512, 1, 16))
+        payload[128] ^= 0xFF  # corrupt the first block signature after the map is created
         with tempfile.TemporaryDirectory() as directory:
             source, output = Path(directory) / "bad.ncw", Path(directory) / "failed.bin"
             source.write_bytes(payload)
-            with self.assertRaises(NcwDecodeError):
+            with self.assertRaisesRegex(NcwDecodeError, "channel block signature"):
                 decode_ncw_to_memmap(source, output)
             self.assertFalse(output.exists())
 
