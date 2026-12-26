@@ -534,8 +534,9 @@ def main(argv=None) -> int:
     parser.add_argument("--workers", type=int, default=0, help="measurement worker processes (0=automatic, 1=serial)")
     parser.add_argument("--progress-file", type=Path, help="write atomic JSON progress snapshots for the native host UI")
     args = parser.parse_args(argv)
-    progress = ProgressReporter(args.progress_file) if args.progress_file else None
+    progress = None
     try:
+        progress = ProgressReporter(args.progress_file) if args.progress_file else None
         body_modes = args.body_modes
         if progress is not None:
             progress.update("Scanning library", f"Inspecting {args.input_dir}")
