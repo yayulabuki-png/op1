@@ -18,6 +18,7 @@
 #include "src/engine/Piano.h"
 #include "src/dsp/Effects.h"
 #include "src/ui/MeasurementPicker.h"
+#include "src/ui/MeasurementProgressWindow.h"
 
 #include <algorithm>
 #include <array>
@@ -1391,6 +1392,8 @@ private:
         const std::filesystem::path folderCopy = inputFolder;
         const std::filesystem::path mappingCopy = mapping;
         const std::filesystem::path outputCopy = output;
+        std::filesystem::path progressPath = outputCopy;
+        progressPath += L".progress.json";
         const bool useMapping = hasMapping;
         const bool useKontaktMap = useMapping &&
             (mapping.extension() == L".nka" || mapping.extension() == L".NKA");
@@ -1398,7 +1401,7 @@ private:
             (mapping.extension() == L".sfz" || mapping.extension() == L".SFZ");
 
         measurementWorker = std::thread([this, folderCopy, mappingCopy,
-                                         outputCopy, useMapping, useKontaktMap, useSfzMap] {
+                                         outputCopy, progressPath, useMapping, useKontaktMap, useSfzMap] {
             DWORD exitCode = 1;
             DWORD launchError = ERROR_SUCCESS;
             const std::filesystem::path executablePath = [] {
@@ -1445,6 +1448,7 @@ private:
                 command += L" --input-dir " + quoteProcessArgument(folderCopy.wstring());
                 command += L" --output " + quoteProcessArgument(outputCopy.wstring());
                 command += L" --name " + quoteProcessArgument(outputCopy.stem().wstring());
+                command += L" --progress-file " + quoteProcessArgument(progressPath.wstring());
                 if (useMapping)
                     command += (useKontaktMap ? L" --kontakt-map " :
                                 (useSfzMap ? L" --sfz-map " : L" --mapping ")) +
@@ -1482,9 +1486,11 @@ private:
             if (hwnd != nullptr)
                 PostMessageW(hwnd, kMeasurementCompleteMessage, 0, 0);
         });
+        measurementProgressWindow.show(hwnd, progressPath);
     }
 
     void completeMeasurement() {
+        measurementProgressWindow.close();
         std::filesystem::path output;
         DWORD exitCode = 1;
         DWORD launchError = ERROR_SUCCESS;
@@ -4131,6 +4137,7 @@ private:
     std::unique_ptr<PianoRenderer> renderer;
     HMENU menuBar = nullptr;
     std::thread measurementWorker;
+    measurement_ui::ProgressWindow measurementProgressWindow;
     std::atomic<bool> measurementRunning {false};
     std::mutex measurementResultMutex;
     std::filesystem::path measurementOutputPath;
