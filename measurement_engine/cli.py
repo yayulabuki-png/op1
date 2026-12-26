@@ -379,7 +379,7 @@ def main(argv=None) -> int:
                                     args.mapping, body_modes, args.manifest,
                                     workers=args.workers)
         json.dump(report, sys.stdout, ensure_ascii=False, indent=2)
-        sys.stdout.write("\\n")
+        sys.stdout.write("\n")
         return 0
     except Exception as exc:
         print(f"Measurement failed: {exc}", file=sys.stderr)
