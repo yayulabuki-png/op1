@@ -1251,11 +1251,17 @@ jobs:
           retention-days: 14
 
       - name: Run demo
-        shell: cmd
+        shell: pwsh
         run: |
-          build\Release\piano_demo.exe
-          if not exist piano.wav exit /b 1
-          py -3 tools/validate_wav.py piano.wav
+          & 'build/Release/piano_demo.exe'
+          if ($LASTEXITCODE -ne 0) { throw "piano_demo.exe exited with code $LASTEXITCODE." }
+          $bytes = [System.IO.File]::ReadAllBytes('piano.wav')
+          if ($bytes.Length -lt 44 -or
+              [System.Text.Encoding]::ASCII.GetString($bytes,0,4) -ne 'RIFF' -or
+              [System.Text.Encoding]::ASCII.GetString($bytes,8,4) -ne 'WAVE' -or
+              [System.Text.Encoding]::ASCII.GetString($bytes,12,4) -ne 'fmt ') {
+            throw 'piano.wav is not a valid RIFF/WAVE file.'
+          }
 
       - name: Run Steinberg VST3 validator
         shell: pwsh
