@@ -296,6 +296,9 @@ if(BUILD_TESTING)
     add_executable(piano_measurement_audio_tests
       tests/measurement_audio_file_smoke.cpp
     )
+    target_include_directories(piano_measurement_audio_tests PRIVATE
+      "${FMVST_GENERATED_DATA_DIR}"
+    )
     target_link_libraries(piano_measurement_audio_tests PRIVATE
       fmvst_measurement_audio
     )
