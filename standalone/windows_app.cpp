@@ -1401,7 +1401,8 @@ private:
         const bool useSfzMap = useMapping &&
             (mapping.extension() == L".sfz" || mapping.extension() == L".SFZ");
         const bool nativeMappingSupported = !useMapping ||
-            mapping.extension() == L".csv" || mapping.extension() == L".CSV";
+            mapping.extension() == L".csv" || mapping.extension() == L".CSV" ||
+            useSfzMap;
         std::vector<wchar_t> executableForUi(32768, L'\\0');
         const DWORD executableLengthForUi = GetModuleFileNameW(
             nullptr, executableForUi.data(),
@@ -1439,7 +1440,8 @@ private:
                 appDirectory / L"measurement-engine.log";
             const auto mappingExtension = mappingCopy.extension();
             const bool nativeMappingSupported = !useMapping ||
-                mappingExtension == L".csv" || mappingExtension == L".CSV";
+                mappingExtension == L".csv" || mappingExtension == L".CSV" ||
+                useSfzMap;
             const bool useNativeWorker =
                 std::filesystem::exists(nativeWorker) && nativeMappingSupported;
 
@@ -1452,8 +1454,10 @@ private:
                 command += L" --output " + quoteProcessArgument(outputCopy.wstring());
                 command += L" --name " + quoteProcessArgument(outputCopy.stem().wstring());
                 command += L" --progress " + quoteProcessArgument(progressPath.wstring());
-                if (useMapping)
-                    command += L" --mapping-csv " + quoteProcessArgument(mappingCopy.wstring());
+                if (useMapping) {
+                    command += useSfzMap ? L" --sfz-map " : L" --mapping-csv ";
+                    command += quoteProcessArgument(mappingCopy.wstring());
+                }
             } else {
                 std::wstring python = findExecutableOnPath(L"python.exe");
                 const bool usePythonLauncher = python.empty();
