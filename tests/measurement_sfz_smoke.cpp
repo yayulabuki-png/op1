@@ -166,8 +166,12 @@ int main() {
         !check(upShifted != nullptr, "could not reopen pitch-shifted float64 SFZ WAV") ||
         !check(unshifted->info().encoding == AudioEncoding::Float64,
                "native SFZ transform did not preserve float64 sample precision") ||
-        !check(unshifted->info().frames == 48000,
-               "unshifted sample frame count was changed") ||
+        !check(
+            unshifted->info().frames >= static_cast<std::uint64_t>(
+                std::ceil(48000.0 / std::pow(2.0, 3.0 / 1200.0))) - 1 &&
+            unshifted->info().frames <= static_cast<std::uint64_t>(
+                std::ceil(48000.0 / std::pow(2.0, 3.0 / 1200.0))) + 1,
+            "inherited 3-cent master tune produced an unexpected resampled frame count") ||
         !check(upShifted->info().frames < unshifted->info().frames,
                "upward semitone transform did not shorten playback duration"))
         return 1;
