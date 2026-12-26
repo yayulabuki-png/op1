@@ -204,14 +204,18 @@ def parse_sfz(sfz_path: Path, sample_root: Path) -> tuple[list[SfzRegion], dict[
         sample_name = op.get("sample", "").strip()
         if not sample_name or sample_name.lower() in ("*silence", "*default"):
             return
-        if op.get("trigger", "attack").lower() == "release":
+        trigger = op.get("trigger", "attack").lower()
+        if trigger == "release":
             return
+        if trigger != "attack":
+            raise ValueError(
+                f"SFZ region {sample_name!r} uses unsupported trigger={trigger!r}; "
+                "only static attack regions are measured."
+            )
         dynamic = {
             key for key in op
-            if key in {
-                "seq_length", "seq_position", "lorand", "hirand",
-                "sw_lokey", "sw_hikey", "sw_last", "sw_down", "sw_up",
-            }
+            if key in {"seq_length", "seq_position", "lorand", "hirand"}
+            or key.startswith("sw_")
         }
         if dynamic:
             raise ValueError(
@@ -365,6 +369,12 @@ def expand_sfz_profiles(
 
 
 def _render_profile(region: SfzRegion, target_key: int, output: Path) -> int:
+    if region.sample.suffix.lower() == ".ncw":
+        raise ValueError(
+            f"{region.sample_name}: SFZ pitch-map transformation requires a "
+            "SoundFile-readable WAV/AIFF/FLAC/CAF/AU export; standalone NCW "
+            "measurement is available only without an SFZ/Kontakt zone map."
+        )
     info = sf.info(str(region.sample))
     if info.subtype not in LOSSLESS_AUDIO_SUBTYPES:
         raise ValueError(
