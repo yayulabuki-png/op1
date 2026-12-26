@@ -1415,17 +1415,51 @@ private:
             }();
             const std::filesystem::path appDirectory = executablePath.empty()
                 ? std::filesystem::current_path() : executablePath.parent_path();
+            const std::filesystem::path nativeWorker =
+                appDirectory / L"pure_piano_measurement_cli.exe";
             const std::filesystem::path script =
                 appDirectory / L"measurement_engine" / L"cli.py";
             const std::filesystem::path logPath =
                 appDirectory / L"measurement-engine.log";
+            const auto mappingExtension = mappingCopy.extension();
+            const bool nativeMappingSupported = !useMapping ||
+                mappingExtension == L".csv" || mappingExtension == L".CSV";
+            const bool useNativeWorker =
+                std::filesystem::exists(nativeWorker) && nativeMappingSupported;
 
-            std::wstring python = findExecutableOnPath(L"python.exe");
-            const bool usePythonLauncher = python.empty();
-            if (usePythonLauncher)
-                python = findExecutableOnPath(L"py.exe");
+            std::wstring workerProgram;
+            std::wstring command;
+            if (useNativeWorker) {
+                workerProgram = nativeWorker.wstring();
+                command = quoteProcessArgument(workerProgram);
+                command += L" --input " + quoteProcessArgument(folderCopy.wstring());
+                command += L" --output " + quoteProcessArgument(outputCopy.wstring());
+                command += L" --name " + quoteProcessArgument(outputCopy.stem().wstring());
+                command += L" --progress " + quoteProcessArgument(progressPath.wstring());
+                if (useMapping)
+                    command += L" --mapping-csv " + quoteProcessArgument(mappingCopy.wstring());
+            } else {
+                std::wstring python = findExecutableOnPath(L"python.exe");
+                const bool usePythonLauncher = python.empty();
+                if (usePythonLauncher)
+                    python = findExecutableOnPath(L"py.exe");
+                if (!python.empty() && std::filesystem::exists(script)) {
+                    workerProgram = python;
+                    command = quoteProcessArgument(python);
+                    command += usePythonLauncher ? L" -3 " : L" ";
+                    command += quoteProcessArgument(script.wstring());
+                    command += L" --input-dir " + quoteProcessArgument(folderCopy.wstring());
+                    command += L" --output " + quoteProcessArgument(outputCopy.wstring());
+                    command += L" --name " + quoteProcessArgument(outputCopy.stem().wstring());
+                    command += L" --progress-file " + quoteProcessArgument(progressPath.wstring());
+                    if (useMapping)
+                        command += (useKontaktMap ? L" --kontakt-map " :
+                                    (useSfzMap ? L" --sfz-map " : L" --mapping ")) +
+                                   quoteProcessArgument(mappingCopy.wstring());
+                }
+            }
 
-            if (python.empty() || !std::filesystem::exists(script)) {
+            if (workerProgram.empty()) {
                 launchError = ERROR_FILE_NOT_FOUND;
             } else {
                 SECURITY_ATTRIBUTES security {};
@@ -1438,28 +1472,16 @@ private:
                 startup.cb = sizeof(startup);
                 if (log != INVALID_HANDLE_VALUE) {
                     startup.dwFlags = STARTF_USESTDHANDLES;
-                    startup.hStdInput = log; // Measurement CLI never reads stdin; keep all redirected handles valid.
+                    startup.hStdInput = log;
                     startup.hStdOutput = log;
                     startup.hStdError = log;
                 }
-
-                std::wstring command = quoteProcessArgument(python);
-                command += usePythonLauncher ? L" -3 " : L" ";
-                command += quoteProcessArgument(script.wstring());
-                command += L" --input-dir " + quoteProcessArgument(folderCopy.wstring());
-                command += L" --output " + quoteProcessArgument(outputCopy.wstring());
-                command += L" --name " + quoteProcessArgument(outputCopy.stem().wstring());
-                command += L" --progress-file " + quoteProcessArgument(progressPath.wstring());
-                if (useMapping)
-                    command += (useKontaktMap ? L" --kontakt-map " :
-                                (useSfzMap ? L" --sfz-map " : L" --mapping ")) +
-                               quoteProcessArgument(mappingCopy.wstring());
 
                 std::vector<wchar_t> mutableCommand(command.begin(), command.end());
                 mutableCommand.push_back(L'\0');
                 PROCESS_INFORMATION process {};
                 const BOOL created = CreateProcessW(
-                    python.c_str(), mutableCommand.data(), nullptr, nullptr,
+                    workerProgram.c_str(), mutableCommand.data(), nullptr, nullptr,
                     log != INVALID_HANDLE_VALUE, CREATE_NO_WINDOW, nullptr,
                     appDirectory.c_str(), &startup, &process);
                 if (log != INVALID_HANDLE_VALUE)
@@ -1505,8 +1527,8 @@ private:
             wchar_t message[1024] {};
             if (launchError != ERROR_SUCCESS) {
                 swprintf_s(message,
-                    L"Could not start the offline measurement engine (Windows error %lu).\n"
-                    L"Install Python 3 and run: python -m pip install -r requirements-measurement.txt",
+                    L"Could not start a compatible measurement worker (Windows error %lu).\n"
+                    L"The bundled native C++ worker handles filename/CSV-mapped PCM recordings. SFZ/NKA maps still require the Python fallback in this transition build.",
                     launchError);
             } else {
                 swprintf_s(message,
