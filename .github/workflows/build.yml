@@ -202,26 +202,28 @@ jobs:
       - name: Reconfigure with Python removed from PATH
         shell: pwsh
         run: |
-          $blocked = @()
+          $blockedTrees = @()
+          if ($env:pythonLocation) {
+            $blockedTrees += [System.IO.Path]::GetFullPath($env:pythonLocation).TrimEnd('\')
+          }
+          $blockedExact = @()
           foreach ($name in @('python.exe', 'py.exe')) {
             $command = Get-Command $name -ErrorAction SilentlyContinue
             if ($command -and $command.Source) {
-              $blocked += [System.IO.Path]::GetDirectoryName($command.Source)
+              $directory = [System.IO.Path]::GetDirectoryName($command.Source)
+              if (!$env:pythonLocation -or
+                  !$directory.StartsWith($env:pythonLocation, [System.StringComparison]::OrdinalIgnoreCase)) {
+                $blockedExact += [System.IO.Path]::GetFullPath($directory).TrimEnd('\')
+              }
             }
           }
-          if ($env:pythonLocation) {
-            $blocked += $env:pythonLocation
-            $blocked += (Join-Path $env:pythonLocation 'Scripts')
-          }
-          $blocked = @($blocked | ForEach-Object {
-            [System.IO.Path]::GetFullPath($_).TrimEnd('\')
-          } | Select-Object -Unique)
+          $blockedExact = @($blockedExact | Select-Object -Unique)
           $remaining = @()
           foreach ($entry in ($env:PATH -split ';')) {
             if ([string]::IsNullOrWhiteSpace($entry)) { continue }
             $full = [System.IO.Path]::GetFullPath($entry).TrimEnd('\')
-            $isBlocked = $false
-            foreach ($directory in $blocked) {
+            $isBlocked = $blockedExact -contains $full
+            foreach ($directory in $blockedTrees) {
               if ($full.Equals($directory, [System.StringComparison]::OrdinalIgnoreCase) -or
                   $full.StartsWith($directory + '\', [System.StringComparison]::OrdinalIgnoreCase)) {
                 $isBlocked = $true
