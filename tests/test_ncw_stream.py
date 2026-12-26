@@ -201,6 +201,39 @@ class NcwStreamTests(unittest.TestCase):
         with self.assertRaisesRegex(NcwDecodeError, "non-finite samples"):
             self._decode(payload)
 
+    def test_rejects_truncated_header_and_audio_region(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source, output = root / "short.ncw", root / "decoded.bin"
+            source.write_bytes(bytes(119))
+            with self.assertRaisesRegex(NcwDecodeError, "truncated NCW header"):
+                decode_ncw_to_memmap(source, output)
+            self.assertFalse(output.exists())
+
+            values = np.zeros(BLOCK_FRAMES, dtype=np.int64)
+            payload = _make_ncw([([values], -16, 0)], 512, 1, 16)
+            source.write_bytes(payload[:-1])
+            with self.assertRaisesRegex(NcwDecodeError, "audio data region extends beyond end of file"):
+                decode_ncw_to_memmap(source, output)
+            self.assertFalse(output.exists())
+
+    def test_accepts_second_known_file_signature(self):
+        values = np.resize(np.array([-32768, -1, 0, 1, 32767]), BLOCK_FRAMES)
+        payload = bytearray(_make_ncw([([values], -16, 0)], 512, 1, 16))
+        payload[:8] = FILE_SIGNATURES[1]
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source, output = root / "signature-2.ncw", root / "decoded.bin"
+            source.write_bytes(payload)
+            mapped, info = decode_ncw_to_memmap(source, output)
+            try:
+                self.assertEqual(info.frames, 512)
+                np.testing.assert_array_equal(
+                    mapped[:, 0], values.astype(np.float64) / 32768.0
+                )
+            finally:
+                mapped._mmap.close()
+
     def test_rejects_bad_terminal_offset(self):
         values = np.zeros(512, dtype=np.int64)
         payload = _make_ncw(
@@ -303,6 +336,8 @@ class NcwStreamTests(unittest.TestCase):
             ncw_profile = next(item for item in discovered if item[0].suffix == ".ncw")
             self.assertEqual((ncw_profile[1], ncw_profile[2]), (69, 80))
 
+            with self.assertRaisesRegex(ValueError, "expected 48kHz PCM_24 stereo"):
+                analysis.analyze_wav("INSPiano_Vel03_A4_01.wav", ncw_path)
             measured = analysis.analyze_wav(
                 "INSPiano_Vel03_A4_01.wav", ncw_path, strict_format=False
             )
