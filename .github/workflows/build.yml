@@ -293,7 +293,20 @@ jobs:
         run: cmake --build build --config Release --parallel 2
 
       - name: Run tests
-        run: ctest --test-dir build -C Release --output-on-failure
+        shell: pwsh
+        run: |
+          $testList = ctest --test-dir build -C Release --show-only 2>&1
+          $testList | ForEach-Object { Write-Host $_ }
+          if ($LASTEXITCODE -ne 0) {
+            throw 'Could not enumerate registered CTest tests.'
+          }
+          if (($testList -join "`n") -notmatch 'Total Tests:\s*[1-9][0-9]*') {
+            throw 'The native Windows build registered zero CTest tests.'
+          }
+          ctest --test-dir build -C Release --output-on-failure
+          if ($LASTEXITCODE -ne 0) {
+            throw 'One or more native Windows CTest tests failed.'
+          }
 
       - name: Benchmark DSP noise-band kernel
         shell: pwsh
