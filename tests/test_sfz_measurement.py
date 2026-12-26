@@ -1,0 +1,161 @@
+"""Regression tests for direct SFZ-based sample measurement."""
+from __future__ import annotations
+
+import json
+import tempfile
+import unittest
+from pathlib import Path
+
+import numpy as np
+import soundfile as sf
+
+from measurement_engine.cli import main
+from measurement_engine.sfz import (
+    expand_sfz_profiles,
+    parse_sfz,
+)
+
+
+class SfzMeasurementTests(unittest.TestCase):
+    def _write_sample(self, path: Path, frequency: float = 440.0) -> None:
+        sample_rate = 48000
+        time = np.arange(sample_rate, dtype=np.float64) / sample_rate
+        envelope = np.exp(-time * 1.8)
+        audio = envelope * (
+            0.48 * np.sin(2.0 * np.pi * frequency * time)
+            + 0.20 * np.sin(2.0 * np.pi * frequency * 2.0 * time + 0.2)
+            + 0.08 * np.sin(2.0 * np.pi * frequency * 3.0 * time + 0.5)
+        )
+        path.parent.mkdir(parents=True, exist_ok=True)
+        sf.write(path, audio, sample_rate, format="WAV", subtype="PCM_24")
+
+    def test_parses_inherited_scopes_and_samples_with_spaces(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            self._write_sample(root / "samples" / "Grand Piano low.wav")
+            self._write_sample(root / "samples" / "Grand Piano high.wav", 442.0)
+            sfz = root / "Grand Piano.sfz"
+            sfz.write_text(
+                '''
+<control>
+default_path=samples
+<global>
+volume=-2
+<master>
+tune=3
+<group>
+lokey=C4
+hikey=C#4
+lovel=1
+hivel=63
+<region>
+sample=Grand Piano low.wav
+pitch_keycenter=C4
+<region>
+sample=Grand Piano high.wav
+pitch_keycenter=C#4
+lovel=64
+hivel=127
+volume=-1
+''',
+                encoding="utf-8",
+            )
+
+            regions, control = parse_sfz(sfz, root)
+            profiles = expand_sfz_profiles(regions)
+
+            self.assertEqual(control["default_path"], "samples")
+            self.assertEqual(len(regions), 2)
+            self.assertEqual(
+                [(midi, velocity) for _, midi, velocity, _ in profiles],
+                [(60, 32), (61, 32), (60, 95), (61, 95)],
+            )
+            self.assertAlmostEqual(regions[0].volume_db, -2.0)
+            self.assertAlmostEqual(regions[0].tune_cents, 3.0)
+            self.assertAlmostEqual(regions[1].volume_db, -3.0)
+            self.assertAlmostEqual(regions[1].tune_cents, 3.0)
+
+    def test_includes_are_expanded_without_external_path_escape(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            self._write_sample(root / "A4.wav")
+            (root / "regions.sfz").write_text(
+                "<region>\nsample=A4.wav\npitch_keycenter=69\nkey=69\n",
+                encoding="utf-8",
+            )
+            main_map = root / "main.sfz"
+            main_map.write_text('#include "regions.sfz"\n', encoding="utf-8")
+            regions, _ = parse_sfz(main_map, root)
+            self.assertEqual(len(regions), 1)
+            self.assertEqual(regions[0].root_key, 69)
+
+            outside = Path(directory).parent / "outside-sfz-test.sfz"
+            try:
+                outside.write_text("<region>\n", encoding="utf-8")
+                main_map.write_text('#include "../outside-sfz-test.sfz"\n', encoding="utf-8")
+                with self.assertRaisesRegex(ValueError, "escapes"):
+                    parse_sfz(main_map, root)
+            finally:
+                outside.unlink(missing_ok=True)
+
+    def test_rejects_dynamic_round_robin_and_overlapping_zones(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            self._write_sample(root / "A4.wav")
+            sfz = root / "dynamic.sfz"
+            sfz.write_text(
+                "<region>\nsample=A4.wav\npitch_keycenter=69\nkey=69\n"
+                "seq_length=2\nseq_position=1\n",
+                encoding="utf-8",
+            )
+            with self.assertRaisesRegex(ValueError, "dynamic selection"):
+                parse_sfz(sfz, root)
+
+            sfz.write_text(
+                "<region>\nsample=A4.wav\npitch_keycenter=69\nkey=69\n"
+                "<region>\nsample=A4.wav\npitch_keycenter=69\nkey=69\n",
+                encoding="utf-8",
+            )
+            regions, _ = parse_sfz(sfz, root)
+            with self.assertRaisesRegex(ValueError, "Overlapping SFZ layers"):
+                expand_sfz_profiles(regions)
+
+    def test_cli_measures_directly_from_sfz_without_mapping_csv(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            self._write_sample(root / "Samples" / "A4 recorded.wav")
+            sfz = root / "Grand Piano.sfz"
+            sfz.write_text(
+                "<control>\ndefault_path=Samples\n"
+                "<region>\nsample=A4 recorded.wav\n"
+                "pitch_keycenter=69\nkey=A4\n"
+                "lovel=1\nhivel=127\n",
+                encoding="utf-8",
+            )
+            output = root / "Measured Piano.fmpreset"
+
+            result = main([
+                "--input-dir", str(root),
+                "--sfz-map", str(sfz),
+                "--output", str(output),
+                "--name", "SFZ Direct",
+                "--workers", "1",
+            ])
+
+            self.assertEqual(result, 0)
+            self.assertTrue(output.is_file())
+            self.assertEqual(output.read_bytes()[:8], b"FMVSTP3\0")
+            report = json.loads(
+                output.with_suffix(".fmpreset.json").read_text(encoding="utf-8")
+            )
+            self.assertIsNone(report["mapping_csv"])
+            self.assertEqual(report["sfz_map"], sfz.name)
+            self.assertEqual(report["sfz_region_count"], 1)
+            self.assertEqual(report["sfz_profile_count"], 1)
+            self.assertEqual(report["sfz_sample_count"], 1)
+            self.assertEqual(report["source_audio_profiles"], 1)
+            self.assertIn("A4 recorded.wav", report["sfz_source_sha256"])
+
+
+if __name__ == "__main__":
+    unittest.main()
