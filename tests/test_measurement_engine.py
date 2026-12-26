@@ -233,6 +233,35 @@ class StreamingAudioInputTests(unittest.TestCase):
             self.assertTrue(scratch.is_dir())
             self.assertEqual(list(scratch.iterdir()), [])
 
+    def test_memmap_creation_failure_removes_partial_file(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / "allocation-failure.wav"
+            sf.write(
+                source,
+                np.zeros((1024, 2), dtype=np.float64),
+                48000,
+                format="WAV",
+                subtype="DOUBLE",
+            )
+            scratch = root / "scratch"
+            partial_map = scratch / "source-audio-float64.bin"
+
+            def create_partial_map_then_fail(path, *args, **kwargs):
+                Path(path).touch()
+                raise OSError("simulated memmap allocation failure")
+
+            with mock.patch.object(
+                np, "memmap", new=create_partial_map_then_fail
+            ):
+                with self.assertRaisesRegex(OSError, "allocation failure"):
+                    analysis._read_audio_to_memmap(
+                        source, sf.info(source), scratch, chunk_frames=997
+                    )
+
+            self.assertTrue(scratch.is_dir())
+            self.assertFalse(partial_map.exists())
+
     def test_memmap_analysis_channel_preserves_mid_and_side_views(self):
         sample_rate = 48000
         time = np.arange(4097, dtype=np.float64) / sample_rate
