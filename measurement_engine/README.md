@@ -68,6 +68,18 @@ exported, provided you are authorized to render the instrument.
 
 ## Run
 
+## Host progress reporting
+
+The Windows Standalone and VST3 hosts open a dedicated native measurement progress window. The worker can publish atomic JSON snapshots with `--progress-file PATH`. Snapshots report the current stage and file, MIDI key/velocity, completed and total profiles, success/failure counts, elapsed time, estimated remaining time, and the latest diagnostic. The native window polls this small status file; it does not perform analysis or block the audio callback.
+
+Example:
+
+```powershell
+python -m measurement_engine.cli --input-dir .\\MyPianoSamples --output .\\Presets\\Warm-Upright.fmpreset --progress-file .\\Presets\\Warm-Upright.fmpreset.progress.json
+```
+
+This file-based status contract is a migration bridge. It is designed to be written directly by the future native C++ worker, so the host UI does not depend on Python-specific process output. The current user-library analyzer still runs in Python until the native implementation passes the migration parity tests.
+
 Install the core measurement dependencies once:
 
 ```powershell
