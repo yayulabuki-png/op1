@@ -1,6 +1,7 @@
 #include "src/measurement/AudioFile.h"
 
 #include <sndfile.h>
+#include <FLAC/stream_decoder.h>
 
 #include <algorithm>
 #include <array>
@@ -687,6 +688,189 @@ bool readNcwFrames(FileHandle file, const std::filesystem::path& path,
     return true;
 }
 
+struct FlacDecoderState {
+    FLAC__StreamDecoder* decoder = nullptr;
+    std::uint32_t channels = 0;
+    std::uint32_t bitsPerSample = 0;
+    std::uint32_t sampleRate = 0;
+    std::uint64_t totalFrames = 0;
+    std::uint64_t position = 0;
+    std::vector<double> samples;
+    std::uint32_t cachedFrames = 0;
+    std::uint32_t cacheOffset = 0;
+    bool streamInfoReceived = false;
+    std::string callbackError;
+};
+
+FLAC__StreamDecoderWriteStatus flacWriteCallback(
+    const FLAC__StreamDecoder*, const FLAC__Frame* frame,
+    const FLAC__int32* const channels[], void* clientData) {
+    auto* state = static_cast<FlacDecoderState*>(clientData);
+    if (state == nullptr || frame == nullptr || channels == nullptr)
+        return FLAC__STREAM_DECODER_WRITE_STATUS_ABORT;
+    try {
+        const std::uint32_t frames = frame->header.blocksize;
+        const std::uint32_t channelCount = frame->header.channels;
+        const std::uint32_t depth = frame->header.bits_per_sample;
+        if (frames == 0 || frames > 65536 ||
+            channelCount != state->channels ||
+            depth != state->bitsPerSample ||
+            channelCount == 0 ||
+            frames > std::numeric_limits<std::size_t>::max() / channelCount) {
+            state->callbackError =
+                "FLAC frame dimensions are inconsistent or exceed the bounded decoder block limit.";
+            return FLAC__STREAM_DECODER_WRITE_STATUS_ABORT;
+        }
+        if (state->cachedFrames != state->cacheOffset) {
+            state->callbackError =
+                "FLAC decoder returned a second frame before the previous frame was consumed.";
+            return FLAC__STREAM_DECODER_WRITE_STATUS_ABORT;
+        }
+
+        const std::size_t values =
+            static_cast<std::size_t>(frames) * channelCount;
+        state->samples.resize(values);
+        const double denominator = static_cast<double>(
+            std::uint64_t{1} << (depth - 1u));
+        for (std::uint32_t frameIndex = 0; frameIndex < frames; ++frameIndex) {
+            for (std::uint32_t channel = 0; channel < channelCount; ++channel) {
+                if (channels[channel] == nullptr) {
+                    state->callbackError = "FLAC decoder returned a null channel buffer.";
+                    return FLAC__STREAM_DECODER_WRITE_STATUS_ABORT;
+                }
+                const std::int32_t value = channels[channel][frameIndex];
+                const std::int64_t lower =
+                    -(std::int64_t{1} << (depth - 1u));
+                const std::int64_t upper =
+                    (std::int64_t{1} << (depth - 1u)) - 1;
+                if (value < lower || value > upper) {
+                    state->callbackError =
+                        "FLAC decoder returned a sample outside the declared PCM bit depth.";
+                    return FLAC__STREAM_DECODER_WRITE_STATUS_ABORT;
+                }
+                state->samples[
+                    static_cast<std::size_t>(frameIndex) * channelCount + channel] =
+                        static_cast<double>(value) / denominator;
+            }
+        }
+        state->cachedFrames = frames;
+        state->cacheOffset = 0;
+        return FLAC__STREAM_DECODER_WRITE_STATUS_CONTINUE;
+    } catch (...) {
+        state->callbackError = "Insufficient memory while buffering a FLAC frame.";
+        return FLAC__STREAM_DECODER_WRITE_STATUS_ABORT;
+    }
+}
+
+void flacMetadataCallback(
+    const FLAC__StreamDecoder*, const FLAC__StreamMetadata* metadata,
+    void* clientData) {
+    auto* state = static_cast<FlacDecoderState*>(clientData);
+    if (state == nullptr || metadata == nullptr ||
+        metadata->type != FLAC__METADATA_TYPE_STREAMINFO)
+        return;
+    const auto& streamInfo = metadata->data.stream_info;
+    state->channels = streamInfo.channels;
+    state->bitsPerSample = streamInfo.bits_per_sample;
+    state->sampleRate = streamInfo.sample_rate;
+    state->totalFrames = streamInfo.total_samples;
+    state->streamInfoReceived = true;
+}
+
+void flacErrorCallback(
+    const FLAC__StreamDecoder*, FLAC__StreamDecoderErrorStatus status,
+    void* clientData) {
+    auto* state = static_cast<FlacDecoderState*>(clientData);
+    if (state == nullptr)
+        return;
+    try {
+        const auto index = static_cast<std::size_t>(status);
+        if (index < 5)
+            state->callbackError = FLAC__StreamDecoderErrorStatusString[index];
+        else
+            state->callbackError = "Unknown FLAC stream decoder error.";
+    } catch (...) {
+        state->callbackError = "FLAC stream decoder reported a frame error.";
+    }
+}
+
+bool readFlacFrames(FlacDecoderState& state, double* destination,
+                    std::uint64_t requestedFrames, std::uint64_t& framesRead,
+                    AudioFileError& error) {
+    framesRead = 0;
+    error = {};
+    if (requestedFrames == 0)
+        return true;
+    if (destination == nullptr) {
+        setError(error, "invalid-read-buffer",
+            "A non-null destination buffer is required for audio decoding.");
+        return false;
+    }
+    if (state.channels == 0 ||
+        requestedFrames > std::numeric_limits<std::size_t>::max() / state.channels) {
+        setError(error, "read-size-overflow",
+            "Requested FLAC frame block exceeds the addressable buffer size.");
+        return false;
+    }
+
+    while (framesRead < requestedFrames && state.position < state.totalFrames) {
+        if (state.cacheOffset >= state.cachedFrames) {
+            state.samples.clear();
+            state.cachedFrames = 0;
+            state.cacheOffset = 0;
+            state.callbackError.clear();
+            if (!FLAC__stream_decoder_process_single(state.decoder)) {
+                const auto decoderState =
+                    FLAC__stream_decoder_get_resolved_state_string(state.decoder);
+                setError(error, "flac-decode-failed",
+                    state.callbackError.empty()
+                        ? (decoderState != nullptr
+                            ? std::string("FLAC frame decode failed: ") + decoderState
+                            : "FLAC frame decode failed.")
+                        : std::string("FLAC frame decode failed: ") + state.callbackError);
+                return false;
+            }
+            if (!state.callbackError.empty()) {
+                setError(error, "flac-frame-invalid",
+                    "FLAC frame validation failed: " + state.callbackError);
+                return false;
+            }
+            if (state.cachedFrames == 0) {
+                if (FLAC__stream_decoder_get_state(state.decoder) ==
+                    FLAC__STREAM_DECODER_END_OF_STREAM)
+                    break;
+                const auto decoderState =
+                    FLAC__stream_decoder_get_resolved_state_string(state.decoder);
+                setError(error, "flac-frame-missing",
+                    decoderState != nullptr
+                        ? std::string("FLAC decoder made no frame progress: ") + decoderState
+                        : "FLAC decoder made no frame progress.");
+                return false;
+            }
+        }
+
+        const std::uint64_t remainingInCache =
+            state.cachedFrames - state.cacheOffset;
+        const std::uint64_t remainingInFile =
+            state.totalFrames - state.position;
+        const std::uint64_t count = std::min({
+            requestedFrames - framesRead, remainingInCache, remainingInFile
+        });
+        const std::size_t sourceAt =
+            static_cast<std::size_t>(state.cacheOffset) * state.channels;
+        const std::size_t destinationAt =
+            static_cast<std::size_t>(framesRead) * state.channels;
+        const std::size_t sampleCount =
+            static_cast<std::size_t>(count) * state.channels;
+        std::copy_n(state.samples.data() + sourceAt, sampleCount,
+                    destination + destinationAt);
+        state.cacheOffset += static_cast<std::uint32_t>(count);
+        state.position += count;
+        framesRead += count;
+    }
+    return true;
+}
+
 } // namespace
 
 struct AudioFileReader::Impl {
@@ -694,10 +878,16 @@ struct AudioFileReader::Impl {
     FileHandle file = nullptr;
     SNDFILE* decoder = nullptr;
     std::unique_ptr<NcwDecoderState> ncw;
+    std::unique_ptr<FlacDecoderState> flac;
     AudioFileInfo fileInfo;
     sf_count_t position = 0;
 
     ~Impl() {
+        if (flac != nullptr && flac->decoder != nullptr) {
+            FLAC__stream_decoder_finish(flac->decoder);
+            FLAC__stream_decoder_delete(flac->decoder);
+            flac->decoder = nullptr;
+        }
         if (decoder != nullptr) {
             sf_close(decoder);
             decoder = nullptr;
@@ -751,14 +941,6 @@ std::unique_ptr<AudioFileReader> AudioFileReader::open(
             "Unsupported audio filename extension: " + pathForMessage(path));
         return nullptr;
     }
-    if (extension == ".flac") {
-        setError(error, "native-flac-codec-pending",
-            "FLAC is recognized by the library scanner, but this build has not "
-            "yet enabled the native FLAC codec. Use a linear PCM/IEEE-float "
-            "recording until the codec-enabled native build is available.");
-        return nullptr;
-    }
-
     auto impl = std::make_unique<Impl>();
     impl->sourcePath = path;
     impl->file = openBinaryFile(path);
@@ -773,6 +955,69 @@ std::unique_ptr<AudioFileReader> AudioFileReader::open(
         if (!initializeNcw(impl->file, path, *impl->ncw,
                            impl->fileInfo, error))
             return nullptr;
+        return std::unique_ptr<AudioFileReader>(
+            new AudioFileReader(std::move(impl)));
+    }
+
+    if (extension == ".flac") {
+        impl->flac = std::make_unique<FlacDecoderState>();
+        impl->flac->decoder = FLAC__stream_decoder_new();
+        if (impl->flac->decoder == nullptr) {
+            setError(error, "flac-decoder-allocation-failed",
+                "Could not allocate the native FLAC stream decoder.");
+            return nullptr;
+        }
+        if (!FLAC__stream_decoder_set_md5_checking(
+                impl->flac->decoder, true)) {
+            setError(error, "flac-decoder-config-failed",
+                "Could not enable FLAC stream integrity checking.");
+            return nullptr;
+        }
+        const auto initStatus = FLAC__stream_decoder_init_FILE(
+            impl->flac->decoder, impl->file,
+            &flacWriteCallback, &flacMetadataCallback,
+            &flacErrorCallback, impl->flac.get());
+        if (initStatus != FLAC__STREAM_DECODER_INIT_STATUS_OK) {
+            setError(error, "flac-decoder-init-failed",
+                std::string("Could not initialize native FLAC decoder: ") +
+                    FLAC__StreamDecoderInitStatusString[
+                        static_cast<std::size_t>(initStatus)]);
+            return nullptr;
+        }
+        // init_FILE transfers ownership of the FILE handle to libFLAC.
+        impl->file = nullptr;
+        if (!FLAC__stream_decoder_process_until_end_of_metadata(
+                impl->flac->decoder)) {
+            const auto decoderState =
+                FLAC__stream_decoder_get_resolved_state_string(impl->flac->decoder);
+            setError(error, "flac-metadata-invalid",
+                impl->flac->callbackError.empty()
+                    ? (decoderState != nullptr
+                        ? std::string("Could not read FLAC STREAMINFO metadata: ") + decoderState
+                        : "Could not read FLAC STREAMINFO metadata.")
+                    : impl->flac->callbackError);
+            return nullptr;
+        }
+        const auto& flac = *impl->flac;
+        if (!flac.streamInfoReceived || flac.totalFrames == 0 ||
+            flac.channels == 0 || flac.channels > 2 ||
+            flac.sampleRate < 8000 || flac.sampleRate > 768000 ||
+            (flac.bitsPerSample != 16 && flac.bitsPerSample != 24 &&
+             flac.bitsPerSample != 32)) {
+            setError(error, "unsupported-flac-streaminfo",
+                "FLAC must contain non-empty mono/stereo signed PCM16/PCM24/PCM32 "
+                "at a sample rate between 8 kHz and 768 kHz.");
+            return nullptr;
+        }
+        impl->fileInfo.frames = flac.totalFrames;
+        impl->fileInfo.sampleRate = flac.sampleRate;
+        impl->fileInfo.channels = flac.channels;
+        impl->fileInfo.bitsPerSample = flac.bitsPerSample;
+        impl->fileInfo.container = AudioContainer::Flac;
+        impl->fileInfo.encoding = flac.bitsPerSample == 16
+            ? AudioEncoding::Pcm16
+            : (flac.bitsPerSample == 24
+                ? AudioEncoding::Pcm24 : AudioEncoding::Pcm32);
         return std::unique_ptr<AudioFileReader>(
             new AudioFileReader(std::move(impl)));
     }
@@ -849,6 +1094,10 @@ bool AudioFileReader::readFrames(double* interleaved,
         return readNcwFrames(impl_->file, impl_->sourcePath, *impl_->ncw,
             interleaved, requestedFrames, framesRead, error);
     }
+    if (impl_->flac != nullptr) {
+        return readFlacFrames(*impl_->flac, interleaved,
+            requestedFrames, framesRead, error);
+    }
     if (impl_->decoder == nullptr) {
         setError(error, "reader-not-open", "Audio reader is not open.");
         return false;
@@ -903,6 +1152,41 @@ bool AudioFileReader::seekFrame(std::uint64_t frame, AudioFileError& error) {
         impl_->ncw->position = frame;
         return true;
     }
+    if (impl_->flac != nullptr) {
+        auto& flac = *impl_->flac;
+        if (frame > impl_->fileInfo.frames) {
+            setError(error, "seek-out-of-range",
+                "Requested frame offset is outside the audio file.");
+            return false;
+        }
+        flac.samples.clear();
+        flac.cachedFrames = 0;
+        flac.cacheOffset = 0;
+        flac.callbackError.clear();
+        if (frame == flac.totalFrames) {
+            flac.position = frame;
+            return true;
+        }
+        const std::uint64_t previousPosition = flac.position;
+        flac.position = frame;
+        if (!FLAC__stream_decoder_seek_absolute(flac.decoder, frame) ||
+            !flac.callbackError.empty()) {
+            const auto decoderState =
+                FLAC__stream_decoder_get_resolved_state_string(flac.decoder);
+            setError(error, "flac-seek-failed",
+                !flac.callbackError.empty()
+                    ? std::string("Could not seek in FLAC stream: ") + flac.callbackError
+                    : (decoderState != nullptr
+                        ? std::string("Could not seek in FLAC stream: ") + decoderState
+                        : "Could not seek in FLAC stream."));
+            flac.position = previousPosition;
+            flac.samples.clear();
+            flac.cachedFrames = 0;
+            flac.cacheOffset = 0;
+            return false;
+        }
+        return true;
+    }
     if (impl_->decoder == nullptr) {
         setError(error, "reader-not-open", "Audio reader is not open.");
         return false;
@@ -932,6 +1216,8 @@ std::uint64_t AudioFileReader::tellFrame() const noexcept {
         return 0;
     if (impl_->ncw != nullptr)
         return impl_->ncw->position;
+    if (impl_->flac != nullptr)
+        return impl_->flac->position;
     return impl_->position < 0
         ? 0 : static_cast<std::uint64_t>(impl_->position);
 }
