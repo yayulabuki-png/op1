@@ -112,4 +112,6 @@ Remove Python from normal CMake configure/build/package requirements and Windows
 
 ## Current status
 
-This is the migration specification, not a claim that the C++ engine or progress window has already been implemented. The current release still requires the existing Python worker for user-library measurement. The backend switch must wait for the native implementation and parity gates above.
+The shared native progress window and its JSON snapshot contract are now implemented for both Standalone and VST3. The existing Python worker currently publishes real per-profile progress snapshots through that contract. The window displays the current stage/file, MIDI note name and velocity, completed/total profiles, success/failure counts, elapsed time, estimated remaining time, and the latest diagnostic.
+
+This is an intentional transition step, not completion of the Python removal. The Standalone and VST3 application still launch the Python worker, and the CMake factory-data generation path still requires Python when its generated header is not already available. The native C++ measurement library, native audio decoders/analysis, cancellation, Python-free CMake path, and golden-corpus parity gates remain to be implemented before the application can claim to be Python-independent.
