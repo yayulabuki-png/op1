@@ -24,6 +24,11 @@ import soundfile as sf
 from . import LOSSLESS_AUDIO_SUBTYPES
 from .cli import SUPPORTED, sha256_file
 
+# The standard folder analyser can decode a conservative NCW subset. The
+# Kontakt zone-map transformer still needs libsndfile-readable audio because
+# it pitch-rate converts source PCM and writes a playback bank.
+KONTAKT_AUDIO_SUPPORTED = SUPPORTED - {".ncw"}
+
 MAP_MAGIC = ("PURE_PIANO_KONTAKT_MAP", "1")
 ZONE_FIELDS = 22
 
@@ -191,7 +196,7 @@ def _resolve_sample(root: Path, zone: dict[str, Any]) -> Path:
         return resolved
 
     relative_candidate = (root / candidate).resolve()
-    if relative_candidate.is_file() and relative_candidate.suffix.lower() in SUPPORTED:
+    if relative_candidate.is_file() and relative_candidate.suffix.lower() in KONTAKT_AUDIO_SUPPORTED:
         return relative_candidate
 
     # Kontakt batch conversion can replace an NCW asset with WAV/AIF while
@@ -199,7 +204,7 @@ def _resolve_sample(root: Path, zone: dict[str, Any]) -> Path:
     stem = candidate.stem.casefold()
     matches = [
         item.resolve() for item in root.rglob("*")
-        if item.is_file() and item.suffix.lower() in SUPPORTED
+        if item.is_file() and item.suffix.lower() in KONTAKT_AUDIO_SUPPORTED
         and item.stem.casefold() == stem
     ]
     if len(matches) == 1:
@@ -212,10 +217,12 @@ def _resolve_sample(root: Path, zone: dict[str, Any]) -> Path:
 
     if suffix == ".ncw" or zone["sample_extension"] == ".ncw":
         raise ValueError(
-            f"Zone {zone['zone_id']} references Kontakt NCW audio ({candidate.name}), "
-            "which PURE PIANO does not decode. In Kontakt, use the supported "
-            "Collect Samples / Batch Compress export to WAV/AIF when permitted, "
-            "or render the note through Kontakt to WAV/AIFF. Do not bypass protection."
+            f"Zone {zone['zone_id']} references NCW audio ({candidate.name}). "
+            "The standalone folder analyser supports only a conservative NCW subset, "
+            "but Kontakt zone mapping requires a WAV/AIFF/FLAC/CAF/AU source for "
+            "pitch-rate conversion and playback-bank generation. Place an authorized "
+            "same-basename WAV/AIF export in the selected folder, or use the ordinary "
+            "NCW folder-measurement mode without a Kontakt map. Do not bypass protection."
         )
     raise ValueError(
         f"Zone {zone['zone_id']}: exported audio not found for {candidate}. "
