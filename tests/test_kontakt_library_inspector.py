@@ -257,7 +257,7 @@ class LibraryInventoryTests(unittest.TestCase):
     def test_combines_nicnt_nki_and_extension_inventory(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            make_nicnt(root / "Example.nicnt")
+            make_nicnt(root / "Example.NICNT")
             make_xml_nki(root / "Piano.nki")
             make_ncw(root / "C4.ncw")
             report = inspect_library(root)
@@ -283,7 +283,7 @@ class LibraryInventoryTests(unittest.TestCase):
             instruments.mkdir()
             nicnt = root / "Example.nicnt"
             make_nicnt(nicnt)
-            nki = instruments / "Piano.nki"
+            nki = instruments / "Piano.NKI"
             make_xml_nki(nki)
             (root / "Samples").mkdir()
             make_ncw(root / "Samples" / "C4.ncw")
