@@ -310,6 +310,7 @@ bool parseArguments(int argc, char** argv, Arguments& args) {
 }
 
 int runMeasurement(const Arguments& args) {
+    const auto measurementStarted = Clock::now();
     ProgressWriter progress(args.progressFile);
     CancellationWatcher cancellation(args.progressFile);
     const auto& cancel = cancellation.token();
@@ -317,6 +318,7 @@ int runMeasurement(const Arguments& args) {
                     0, 0, 0, 0, -1, -1);
 
     std::vector<AudioProfile> profiles;
+    std::vector<std::filesystem::path> auditSourceFiles;
     std::unique_ptr<ScopedDirectory> sfzTemporary;
     std::unique_ptr<ScopedDirectory> kontaktTemporary;
     KontaktMapResult kontaktMapped;
@@ -363,6 +365,8 @@ int runMeasurement(const Arguments& args) {
             return wasCancelled ? 5 : 2;
         }
         profiles = kontaktMapped.profiles;
+        for (const auto& zone : kontaktMapped.zones)
+            auditSourceFiles.push_back(zone.resolvedSample);
     } else if (!args.sfzMap.empty()) {
         const auto nonce = Clock::now().time_since_epoch().count();
         const auto temporaryPath = std::filesystem::temp_directory_path() /
@@ -407,6 +411,8 @@ int runMeasurement(const Arguments& args) {
             return wasCancelled ? 5 : 2;
         }
         profiles = mapped.profiles;
+        for (const auto& region : mapped.regions)
+            auditSourceFiles.push_back(region.sample);
     } else {
         ProfileScanOptions scanOptions;
         scanOptions.inputFolder = args.input;
@@ -439,6 +445,14 @@ int runMeasurement(const Arguments& args) {
         }
         profiles = scan.profiles;
     }
+    if (auditSourceFiles.empty()) {
+        for (const auto& profile : profiles)
+            auditSourceFiles.push_back(profile.sourcePath);
+    }
+    std::sort(auditSourceFiles.begin(), auditSourceFiles.end());
+    auditSourceFiles.erase(
+        std::unique(auditSourceFiles.begin(), auditSourceFiles.end()),
+        auditSourceFiles.end());
 
     const int total = static_cast<int>(profiles.size());
     int completed = 0;
@@ -538,6 +552,16 @@ int runMeasurement(const Arguments& args) {
     presetOptions.outputPath = args.output;
     presetOptions.presetName = args.presetName;
     presetOptions.preserveFactoryBodyModes = false;
+    presetOptions.inputFolderName = pathToUtf8(args.input.filename());
+    if (!args.mappingCsv.empty())
+        presetOptions.mappingFile = pathToUtf8(args.mappingCsv.filename());
+    else if (!args.sfzMap.empty())
+        presetOptions.mappingFile = pathToUtf8(args.sfzMap.filename());
+    else if (!args.kontaktMap.empty())
+        presetOptions.mappingFile = pathToUtf8(args.kontaktMap.filename());
+    presetOptions.elapsedSeconds =
+        std::chrono::duration<double>(Clock::now() - measurementStarted).count();
+    presetOptions.sourceFiles = auditSourceFiles;
     PresetWriteReport report;
     PresetWriteError presetError;
     progress.update("Saving measured preset", "",
