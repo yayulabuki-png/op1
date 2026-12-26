@@ -26,6 +26,8 @@ Use a manifest when the source library includes many independent velocity captur
 
 Start from library-manifest-template.json. Each note entry identifies MIDI key, actual velocity, microphone ID, and take ID. Event entries identify the event type, optional MIDI/velocity scope, microphone ID, and take ID. The same take ID across microphones lets the analyzer measure the relative microphone transfer. Multiple takes of the same event/MIDI/velocity scope are retained as distinct parameter variants.
 
+Event and paired-microphone WAV sources are decoded incrementally into temporary float64 memory maps rather than loaded as full in-memory arrays. Onset detection reduces the recording to a compact frame-RMS vector; event spectral windows and microphone-transfer FFTs materialize only the bounded analysis sections, while full-recording stereo statistics are accumulated chunk by chunk. Temporary mappings are closed before their directories are removed, including on Windows. Temporary disk use scales with decoded source duration (approximately 8 bytes per sample value) plus the small analysis windows.
+
 Run the manifest measurement:
 
 ```powershell
@@ -76,8 +78,7 @@ The app's Measurement menu runs this worker outside the real-time render
 callback. The CLI accepts `--workers N` (zero selects a RAM-aware automatic count;
 one forces serial mode). CPU-heavy note analysis uses a bounded process pool
 with at most two queued tasks per worker. Automatic concurrency is capped at
-eight and reduced for large source files. Manifest loading retains paths and
-streaming SHA-256 hashes, not all source PCM payloads. The generated preset is loaded independently; the factory measured
+eight and reduced for large source files. Manifest loading retains paths and streaming SHA-256 hashes, not all source PCM payloads. Note, event and paired-microphone analysis use temporary file-backed float64 maps and chunked statistics rather than retaining complete decoded waveforms in RAM. The generated preset is loaded independently; the factory measured
 piano remains unchanged and can be restored from the same menu.
 
 ## Preset format
