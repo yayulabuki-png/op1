@@ -7,6 +7,8 @@
 
 #include <FLAC/stream_encoder.h>
 
+#include <cstdio>
+
 #include <algorithm>
 #include <array>
 #include <atomic>
