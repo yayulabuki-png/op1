@@ -99,6 +99,7 @@ bool check(bool condition, const std::string& message) {
 } // namespace
 
 int main() {
+    using namespace fmvst::measurement;
     using fmvst::measurement::AudioEncoding;
     using fmvst::measurement::AudioFileError;
     using fmvst::measurement::AudioFileReader;
