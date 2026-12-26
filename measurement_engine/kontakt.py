@@ -287,7 +287,7 @@ def _apply_zone_playback(
     except ImportError as exc:
         raise RuntimeError(
             "Kontakt zone pitch mapping requires SciPy. Install the measurement "
-            "requirements with: python -m pip install -r requirements-measurement.txt"
+            "requirements with: python -m pip install -r requirements-kontakt.txt"
         ) from exc
 
     if decoded_sample is None:
