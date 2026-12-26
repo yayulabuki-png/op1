@@ -96,7 +96,7 @@ class MeasurementUiContractTests(unittest.TestCase):
                 self.assertIn('L" --kontakt-map "', source)
                 self.assertIn("nativeMappingSupported", source)
                 self.assertIn("std::filesystem::exists(nativeWorker)", source)
-                self.assertNotIn("findExecutableOnPath(L\\"python.exe\\")", source)
+                self.assertNotIn('findExecutableOnPath(L"python.exe")', source)
                 self.assertNotIn('findExecutable(L"python.exe")', source)
         self.assertIn('option == L"--kontakt-map"', cli)
         self.assertIn('option == "--kontakt-map"', cli)
