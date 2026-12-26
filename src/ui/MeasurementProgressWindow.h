@@ -11,6 +11,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cwchar>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
