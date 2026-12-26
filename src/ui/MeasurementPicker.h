@@ -11,6 +11,7 @@
 #include <algorithm>
 #include <cwctype>
 #include <filesystem>
+#include <iterator>
 #include <string>
 #include <vector>
 
