@@ -62,11 +62,16 @@ exported, provided you are authorized to render the instrument.
 
 ## Run
 
-Install the measurement dependencies once:
+Install the core measurement dependencies once:
 
 ```powershell
 python -m pip install -r requirements-measurement.txt
 ```
+
+This core file contains NumPy and SoundFile only. Ordinary WAV/AIFF/FLAC folder
+measurement and JSON-manifest measurement do not need Kontakt, KSP, NKA, or
+SciPy. SciPy is isolated in the optional `requirements-kontakt.txt` file and is
+needed only for pitch-rate conversion when `--kontakt-map` is explicitly used.
 
 Then:
 
