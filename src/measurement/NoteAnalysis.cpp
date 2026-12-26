@@ -123,22 +123,6 @@ double interpolateEnvelope(
     return values[left] * (1.0 - fraction) + values[right] * fraction;
 }
 
-void fitPartialDecay(PartialTrajectory& trajectory,
-                     double fallbackSeconds) noexcept {
-    double peak = 0.0;
-    std::array<double, kNativePartialTrackPointCount> absolute {};
-    for (std::size_t i = 0; i < kNativePartialTrackPointCount; ++i) {
-        const double noteEnvelope = interpolateEnvelope(
-            std::array<double, kNativeEnvelopePointCount>{}, kPartialTimes[i]);
-        (void)noteEnvelope;
-        peak = std::max(peak, trajectory.amplitude[i]);
-    }
-    trajectory.decayT20Seconds = fallbackSeconds;
-    trajectory.decayFitPoints = 0;
-    trajectory.decayT20Fitted = false;
-    (void)absolute;
-}
-
 bool analyzePartialTrajectories(
     AudioFileReader& reader, StableNoteAnalysis& result,
     double fundamentalHz, const std::atomic<bool>* cancel,
@@ -249,9 +233,6 @@ bool analyzePartialTrajectories(
             residualRight = rightSpectrum.amplitude;
         }
         const double envelopeAtTime = interpolateEnvelope(envelope, relativeTime);
-        std::array<double, kNativePartialCount> currentPeakHz {};
-        std::array<bool, kNativePartialCount> currentPeakFound {};
-
         for (std::size_t h = 0; h < kNativePartialCount; ++h) {
             const StablePartial& stable = result.partials[h];
             if (!stable.detected) {
@@ -274,8 +255,6 @@ bool analyzePartialTrajectories(
                 continue;
             }
 
-            currentPeakHz[h] = picked.frequencyHz;
-            currentPeakFound[h] = true;
             amplitudes[h][timeIndex] = picked.amplitude /
                 std::max(result.sampleRms * envelopeAtTime, 1e-12);
 
@@ -846,11 +825,13 @@ bool analyzeStablePianoNote(AudioFileReader& reader, int midi, int velocity,
         static_cast<double>(std::max<std::size_t>(
             result.searchablePartialCount, 1));
     result.stableAnalysisComplete = true;
-    result.timeTrajectoryComplete = false;
     relayProgress(progress, "Stable spectral analysis complete",
                   midi, velocity, result.detectedPartialCount,
-                  result.searchablePartialCount,
-                  "Time-varying partial/noise/body analysis remains separate");
+                  result.searchablePartialCount);
+
+    if (!analyzePartialTrajectories(
+            reader, result, fundamentalHz, cancel, progress, error))
+        return false;
     return true;
 }
 
