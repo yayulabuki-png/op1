@@ -7,6 +7,8 @@
 #include <map>
 #include <regex>
 #include <set>
+#include <iterator>
+#include <stdexcept>
 #include <system_error>
 #include <unordered_map>
 #include <utility>
