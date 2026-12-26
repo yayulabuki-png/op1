@@ -166,22 +166,40 @@ def inspect_ncw_header(
         if len(table) != table_bytes:
             raise ValueError("NCW block-offset table is truncated.")
 
-    entries = struct.unpack(f"<{block_count + 1}I", table)
-    offsets = entries[:-1]
-    sentinel = entries[-1]
-    if sentinel != data_size:
-        raise ValueError("NCW terminal block offset differs from the declared data size.")
-    if not offsets:
-        if data_size != 0:
-            raise ValueError("Empty NCW audio has a non-empty data region.")
-    else:
-        if offsets[0] != 0:
-            raise ValueError("NCW first block offset is not zero.")
-        minimum_group_bytes = channels * 80
-        for index, start in enumerate(offsets):
-            end = offsets[index + 1] if index + 1 < len(offsets) else data_size
-            if end > data_size or end <= start or end - start < minimum_group_bytes:
-                raise ValueError("NCW block offsets or minimum channel framing are invalid.")
+    # Iterate over the table instead of unpacking it into a tuple containing
+    # millions of Python integers. The table itself is bounded above, and this
+    # keeps validation memory close to the table size rather than multiplying it.
+    minimum_group_bytes = channels * 80
+    previous_start: int | None = None
+    for index, (entry,) in enumerate(struct.iter_unpack("<I", table)):
+        if index == block_count:
+            if entry != data_size:
+                raise ValueError(
+                    "NCW terminal block offset differs from the declared data size."
+                )
+            if previous_start is None:
+                if data_size != 0:
+                    raise ValueError("Empty NCW audio has a non-empty data region.")
+            elif data_size - previous_start < minimum_group_bytes:
+                raise ValueError(
+                    "NCW block offsets or minimum channel framing are invalid."
+                )
+            continue
+
+        if index == 0:
+            if entry != 0:
+                raise ValueError("NCW first block offset is not zero.")
+        else:
+            if (
+                previous_start is None
+                or entry <= previous_start
+                or entry > data_size
+                or entry - previous_start < minimum_group_bytes
+            ):
+                raise ValueError(
+                    "NCW block offsets or minimum channel framing are invalid."
+                )
+        previous_start = entry
 
     duration = frame_count / sample_rate
     return {
