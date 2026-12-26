@@ -1,0 +1,87 @@
+#pragma once
+
+#include "src/measurement/SpectralAnalysis.h"
+
+#include <array>
+#include <atomic>
+#include <cstdint>
+#include <string>
+
+namespace fmvst::measurement {
+
+inline constexpr std::size_t kNativePartialCount = 128;
+inline constexpr std::size_t kNativeEnvelopePointCount = 27;
+inline constexpr std::size_t kNativePartialTrackPointCount = 22;
+inline constexpr std::size_t kNativeNoiseBandCount = 10;
+
+struct StablePartial {
+    bool detected = false;
+    double stableRatio = 1.0;
+    double frequencyCorrection = 1.0;
+    double amplitude = 0.0;
+    double stereo = 0.0;
+    double refinedFrequencyHz = 0.0;
+};
+
+struct StableNoteAnalysis {
+    int midi = -1;
+    int velocity = -1;
+    std::uint32_t sampleRate = 0;
+    std::uint32_t channels = 0;
+    std::uint64_t frames = 0;
+    AnalysisChannel analysisChannel = AnalysisChannel::Mono;
+    double durationSeconds = 0.0;
+    double sampleRms = 0.0;
+    double signalPeak = 0.0;
+    double audioPeak = 0.0;
+    double clippingFraction = 0.0;
+    double stereoCorrelation = 0.0;
+    double stereoWidthDb = 0.0;
+    double onsetSeconds = 0.0;
+    double attackSeconds = 0.028;
+    double decayT20Seconds = 3.0;
+    double pitchCents = 0.0;
+    double inharmonicity = 0.0002;
+    double stableWindowSeconds = 0.0;
+    double partialWindowSeconds = 0.0;
+    double frequencyWindowSeconds = 0.0;
+    std::size_t detectedPartialCount = 0;
+    std::size_t searchablePartialCount = 0;
+    double partialDetectionRatio = 0.0;
+    std::array<double, kNativeEnvelopePointCount> envelope {};
+    std::array<StablePartial, kNativePartialCount> partials {};
+    bool stableAnalysisComplete = false;
+    bool timeTrajectoryComplete = false;
+};
+
+struct NoteAnalysisError {
+    std::string code;
+    std::string message;
+};
+
+struct NoteAnalysisProgress {
+    std::string stage;
+    int midi = -1;
+    int velocity = -1;
+    std::uint64_t processedUnits = 0;
+    std::uint64_t totalUnits = 0;
+    std::string detail;
+};
+
+using NoteAnalysisProgressCallback =
+    std::function<void(const NoteAnalysisProgress&)>;
+
+// Performs the first (stable spectral) stage of the native piano analyzer:
+// onset/envelope, tuning, stiff-string inharmonicity, and up to 128 stable
+// partial profiles. Time-varying partial/noise/body tracks are a later stage.
+bool analyzeStablePianoNote(AudioFileReader& reader, int midi, int velocity,
+                            StableNoteAnalysis& result,
+                            NoteAnalysisError& error,
+                            const std::atomic<bool>* cancel = nullptr,
+                            const NoteAnalysisProgressCallback& progress = {});
+
+double expectedPianoFrequency(int midi) noexcept;
+double predictedPianoPartialFrequency(int harmonic, double fundamentalHz,
+                                     double inharmonicity) noexcept;
+
+} // namespace fmvst::measurement
