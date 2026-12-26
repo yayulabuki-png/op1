@@ -260,10 +260,10 @@ volume=-1
             self._write_sample(root / "Samples" / "A4 recorded.wav")
             sfz = root / "Grand Piano.sfz"
             sfz.write_text(
-                "<control>\\ndefault_path=Samples\\n"
-                "<region>\\nsample=A4 recorded.wav\\n"
-                "pitch_keycenter=69\\nkey=A4\\n"
-                "lovel=1\\nhivel=127\\n",
+                "<control>\ndefault_path=Samples\n"
+                "<region>\nsample=A4 recorded.wav\n"
+                "pitch_keycenter=69\nkey=A4\n"
+                "lovel=1\nhivel=127\n",
                 encoding="utf-8",
             )
             output = root / "Auto Detected.fmpreset"
@@ -290,7 +290,7 @@ volume=-1
             root = Path(directory)
             for name in ("Grand Piano.sfz", "Upright Piano.sfz"):
                 (root / name).write_text(
-                    "<region>\\nsample=missing.wav\\npitch_keycenter=69\\nkey=69\\n",
+                    "<region>\nsample=missing.wav\npitch_keycenter=69\nkey=69\n",
                     encoding="utf-8",
                 )
             output = root / "Ambiguous.fmpreset"
