@@ -136,36 +136,60 @@ def _mono_window(signal: np.ndarray, start: int, length: int) -> np.ndarray:
 
 
 def _stereo_statistics(audio: np.ndarray, chunk_frames: int = 262144):
-    """Accumulate full-recording level and correlation without full-size copies."""
+    """Accumulate stable full-recording levels/correlation in bounded chunks."""
     if chunk_frames <= 0:
         raise ValueError("chunk_frames must be positive")
     count = 0
-    sum_left = sum_right = 0.0
+    mean_left = mean_right = 0.0
     square_left = square_right = cross = 0.0
     stereo = audio.ndim == 2 and audio.shape[1] > 1
     for start in range(0, len(audio), chunk_frames):
         block = audio[start:start + chunk_frames]
-        left = np.asarray(block[:, 0], dtype=np.float64) if block.ndim == 2 else np.asarray(block, dtype=np.float64)
+        left = (
+            np.asarray(block[:, 0], dtype=np.float64)
+            if block.ndim == 2 else np.asarray(block, dtype=np.float64)
+        )
         right = (
             np.asarray(block[:, 1], dtype=np.float64)
             if stereo else left
         )
-        count += len(left)
-        sum_left += float(np.sum(left, dtype=np.float64))
-        sum_right += float(np.sum(right, dtype=np.float64))
-        square_left += float(np.dot(left, left))
-        square_right += float(np.dot(right, right))
-        cross += float(np.dot(left, right))
+        chunk_count = len(left)
+        if not chunk_count:
+            continue
+        chunk_mean_left = float(np.mean(left, dtype=np.float64))
+        chunk_mean_right = float(np.mean(right, dtype=np.float64))
+        centered_left = left - chunk_mean_left
+        centered_right = right - chunk_mean_right
+        chunk_square_left = float(np.dot(centered_left, centered_left))
+        chunk_square_right = float(np.dot(centered_right, centered_right))
+        chunk_cross = float(np.dot(centered_left, centered_right))
+
+        combined_count = count + chunk_count
+        if count:
+            delta_left = chunk_mean_left - mean_left
+            delta_right = chunk_mean_right - mean_right
+            correction = count * chunk_count / combined_count
+            square_left += chunk_square_left + delta_left * delta_left * correction
+            square_right += chunk_square_right + delta_right * delta_right * correction
+            cross += chunk_cross + delta_left * delta_right * correction
+            mean_left += delta_left * chunk_count / combined_count
+            mean_right += delta_right * chunk_count / combined_count
+        else:
+            square_left = chunk_square_left
+            square_right = chunk_square_right
+            cross = chunk_cross
+            mean_left = chunk_mean_left
+            mean_right = chunk_mean_right
+        count = combined_count
+
     if count <= 0:
         raise ValueError("event recording contains no samples")
-    mean_left, mean_right = sum_left / count, sum_right / count
-    variance_left = max(0.0, square_left / count - mean_left * mean_left)
-    variance_right = max(0.0, square_right / count - mean_right * mean_right)
-    covariance = cross / count - mean_left * mean_right
+    variance_left = max(0.0, square_left / count)
+    variance_right = max(0.0, square_right / count)
     denominator = math.sqrt(variance_left * variance_right)
-    correlation = covariance / denominator if denominator > 1e-20 else 0.0
-    rms_left = math.sqrt(max(0.0, square_left / count))
-    rms_right = math.sqrt(max(0.0, square_right / count))
+    correlation = cross / math.sqrt(square_left * square_right) if square_left > 0.0 and square_right > 0.0 else 0.0
+    rms_left = math.sqrt(max(0.0, variance_left + mean_left * mean_left))
+    rms_right = math.sqrt(max(0.0, variance_right + mean_right * mean_right))
     return rms_left, rms_right, float(np.clip(correlation, -1.0, 1.0)) if stereo else 1.0
 
 
