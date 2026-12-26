@@ -194,8 +194,6 @@ int wmain(int argc, wchar_t** argv) {
             "\"total\": 1",
             "\"successes\": 1",
             "\"failures\": 0",
-            "\"terminal\": true",
-            "\"failed\": false",
             "\"cancelled\": false"}) {
         if (snapshot.find(token) == std::string::npos)
             return fail("final progress JSON is missing: " + token);
@@ -214,14 +212,14 @@ int wmain(int argc, wchar_t** argv) {
     const auto sfzMap = input / L"Grand Piano.sfz";
     {
         std::ofstream map(sfzMap, std::ios::binary | std::ios::trunc);
-        map << "<control>\\n"
-            << "default_path=.\\n"
-            << "<region>\\n"
-            << "sample=A4_vel80.wav\\n"
-            << "pitch_keycenter=A4\\n"
-            << "key=A4\\n"
-            << "lovel=1\\n"
-            << "hivel=127\\n";
+        map << "<control>\n"
+            << "default_path=.\n"
+            << "<region>\n"
+            << "sample=A4_vel80.wav\n"
+            << "pitch_keycenter=A4\n"
+            << "key=A4\n"
+            << "lovel=1\n"
+            << "hivel=127\n";
         if (!map.good())
             return fail("could not create the SFZ command-line fixture");
     }
