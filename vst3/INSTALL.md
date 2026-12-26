@@ -9,20 +9,26 @@ Sustain Depth, Soft Pedal, and an on-screen 88-key playing surface. MIDI input
 and audio-device selection remain owned by the DAW host.
 
 The **Presets** menu loads a measured `.fmpreset` or restores the factory
-piano. The **Measurement** menu analyzes authorized lossless WAV/WAVE, AIFF/AIFC, FLAC, CAF and AU recordings
-outside the real-time audio callback. The measurement worker and its Python
+piano. The **Measurement** menu analyzes authorized lossless WAV/WAVE, AIFF/AIFC, FLAC, CAF and AU recordings, a conservative experimental subset of standalone NCW audio, and static SFZ sample maps selected directly (no CSV mapping file required), outside the real-time audio callback. The measurement worker and its Python
 requirements are bundled under `PURE PIANO.vst3/Contents/Resources`.
 
-To enable measurement, install Python 3.10+ and all measurement dependencies from that
-folder:
+To enable standard lossless-audio and supported standalone NCW measurement, install Python 3.10+ and the core NumPy/SoundFile dependencies from that folder:
 
 ```powershell
 py -3 -m pip install -r ".\\PURE PIANO.vst3\\Contents\\Resources\\requirements-measurement.txt"
 ```
 
-A Kontakt .nki or .ncw container is not imported or decrypted. Standard WAV/AIFF/FLAC folder measurement works without Kontakt, KSP, an NKA map, or SciPy. For the separate optional Kontakt zone-map workflow, install the extra dependency with `python -m pip install -r "PURE PIANO.vst3/Contents/Resources/requirements-kontakt.txt"`, then use the KSP zone exporter at `kontakt/PURE_PIANO_KONTAKT_ZONE_EXPORTER.ksp` in the extracted VST3 ZIP to create the .nka metadata map. Provide the authorized lossless audio folder separately. See the Kontakt measurement guide.
-Measured preset data is embedded in the VST3 component state so DAW projects
-retain the selected tone independently of the original preset file.
+Static SFZ pitch/tune transforms and optional Kontakt zone-map root-key conversion use SciPy. Install the optional dependency from the VST3 resources folder before using either workflow:
+
+```powershell
+py -3 -m pip install -r ".\\PURE PIANO.vst3\\Contents\\Resources\\requirements-kontakt.txt"
+```
+
+Ordinary lossless-audio and supported standalone NCW folder measurement do not require SciPy, Kontakt, KSP or an NKA map.
+
+Static SFZ maps supply their own sample paths, key ranges and velocity ranges, so a separate CSV is not needed. SFZ round-robin, sequence, random-selection and switch maps are not emulated; flatten them to static regions before measurement. NKI/NKM/NKB/NKX instrument and library containers are not imported or decrypted. Standalone NCW audio is supported only when it matches the reader's limited validated signatures and block layouts; unsupported variants are rejected. NCW decoding uses a 4 GiB default output limit and rejects extended header layouts that have not been validated. A Kontakt `.nka` zone map is optional and imports metadata only; it does not extract audio. Load `kontakt/PURE_PIANO_KONTAKT_ZONE_EXPORTER.ksp` inside Kontakt to export the zone map, then provide authorized lossless WAV/AIFF/FLAC/CAF/AU sources for the mapped zones. An `.nka` reference to NCW must resolve to a unique same-basename audio export; direct NCW support applies only to the separate no-map folder workflow.
+
+The measurement worker writes a parameter-only `.fmpreset` and a same-stem `.kontaktbank` containing the authorized source PCM and zone mappings. When both files are present, loading the `.fmpreset` automatically loads its companion bank. The optional runtime playback layer supports ordered Cycle Round Robin classes, root-key/tuning playback, key/velocity fades, sample start/end markers, normalized MIDI CC1 Sample Start offset, loop modes 1–4, repeat counts/tuning, and microsecond loop crossfades. It uses PURE PIANO's equal-power fades and linear PCM interpolation rather than Kontakt's proprietary implementation, and renders only the first active loop per zone. Random Cycle and other group-start conditions, keyswitch/controller logic, arbitrary modulation routing, group envelopes/effects, and One Shot are not imported. The KSP exporter still needs validation inside the target Kontakt installation. The VST3 component state embeds both preset and companion-bank contents so DAW projects retain the selected tone and mapped samples without relying on the original files.
 
 ## Install
 

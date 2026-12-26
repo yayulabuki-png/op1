@@ -34,8 +34,8 @@ jobs:
       - name: Install Meta Piano measurement tools
         run: python -m pip install -r requirements-measurement.txt
 
-      # Only optional Kontakt zone pitch conversion uses SciPy.
-      - name: Install optional Kontakt measurement test dependency
+      # Only optional SFZ/Kontakt pitch-transform workflows use SciPy.
+      - name: Install optional pitch-transform test dependency
         run: python -m pip install -r requirements-kontakt.txt
 
       - name: Test measurement analysis and pure-synthesis contract
@@ -482,6 +482,7 @@ jobs:
           Copy-Item -Path 'measurement_engine/*' -Destination (Join-Path $packageRoot 'measurement_engine') -Recurse -Force
           Copy-Item -LiteralPath 'tools/__init__.py' -Destination (Join-Path $packageRoot 'tools')
           Copy-Item -LiteralPath 'tools/generate_meta_piano_data.py' -Destination (Join-Path $packageRoot 'tools')
+          Copy-Item -LiteralPath 'tools/ncw_stream.py' -Destination (Join-Path $packageRoot 'tools')
           Copy-Item -LiteralPath 'BUILD-INFO.txt' -Destination (Join-Path $packageRoot 'BUILD-INFO.txt')
           Compress-Archive -Path "$packageRoot/*" -DestinationPath 'PURE-PIANO-Standalone-Windows-x64.zip' -Force
 
@@ -544,6 +545,7 @@ jobs:
           Copy-Item -LiteralPath 'requirements-kontakt.txt' -Destination $resources
           Copy-Item -LiteralPath 'tools/__init__.py' -Destination $resourceTools
           Copy-Item -LiteralPath 'tools/generate_meta_piano_data.py' -Destination $resourceTools
+          Copy-Item -LiteralPath 'tools/ncw_stream.py' -Destination $resourceTools
 
           & tools/test_install_vst3.ps1 -BundlePath $bundle.FullName
 
@@ -653,11 +655,13 @@ jobs:
           $requiredVst3Files = @(
             "$vst3Root/Contents/x86_64-win/PURE PIANO.vst3",
             "$vst3Root/Contents/Resources/measurement_engine/cli.py",
+            "$vst3Root/Contents/Resources/measurement_engine/sfz.py",
             "$vst3Root/Contents/Resources/measurement_engine/preset.py",
             "$vst3Root/Contents/Resources/measurement_engine/sample-map-template.csv",
             "$vst3Root/Contents/Resources/requirements-measurement.txt",
             "$vst3Root/Contents/Resources/requirements-kontakt.txt",
             "$vst3Root/Contents/Resources/tools/generate_meta_piano_data.py",
+            "$vst3Root/Contents/Resources/tools/ncw_stream.py",
             "$vst3Root/THIRD_PARTY_NOTICES.md",
             'release-assets/verify-vst3/install_vst3.ps1',
             'release-assets/verify-vst3/uninstall_vst3.ps1',
@@ -679,11 +683,13 @@ jobs:
             'release-assets/verify-standalone/requirements-measurement.txt',
             'release-assets/verify-standalone/requirements-kontakt.txt',
             'release-assets/verify-standalone/measurement_engine/cli.py',
+            'release-assets/verify-standalone/measurement_engine/sfz.py',
             'release-assets/verify-standalone/measurement_engine/preset.py',
             'release-assets/verify-standalone/measurement_engine/README.md',
             'release-assets/verify-standalone/measurement_engine/sample-map-template.csv',
             'release-assets/verify-standalone/tools/__init__.py',
-            'release-assets/verify-standalone/tools/generate_meta_piano_data.py'
+            'release-assets/verify-standalone/tools/generate_meta_piano_data.py',
+            'release-assets/verify-standalone/tools/ncw_stream.py'
           )) {
             if (!(Test-Path -LiteralPath $path)) {
               throw "Standalone package is missing required content: $path"

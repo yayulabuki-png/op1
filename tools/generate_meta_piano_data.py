@@ -21,11 +21,13 @@ import os
 import re
 import statistics
 import sys
+import tempfile
 import urllib.request
 import zipfile
 from collections import Counter
 from pathlib import Path
 from typing import Optional
+from types import SimpleNamespace
 
 import numpy as np
 import soundfile as sf
@@ -105,13 +107,33 @@ def db(value: float, floor: float = 1e-15) -> float:
     return 20.0 * math.log10(max(float(value), floor))
 
 
-def frame_rms(signal: np.ndarray, sr: int, frame_ms: float = 2.5):
+def frame_rms(
+    signal: np.ndarray,
+    sr: int,
+    frame_ms: float = 2.5,
+    max_frames_per_chunk: int = 4096,
+):
+    """Compute frame RMS with a bounded working set, including zero-padded tail."""
+    if max_frames_per_chunk <= 0:
+        raise ValueError("max_frames_per_chunk must be positive")
     frame = max(1, int(round(sr * frame_ms / 1000.0)))
     count = int(math.ceil(len(signal) / frame))
-    padded = np.zeros(count * frame, dtype=np.float64)
-    padded[:len(signal)] = signal
-    blocks = padded.reshape(count, frame)
-    return np.sqrt(np.mean(blocks * blocks, axis=1) + 1e-30), frame / sr
+    envelope = np.empty(count, dtype=np.float64)
+    for first_frame in range(0, count, max_frames_per_chunk):
+        frame_count = min(max_frames_per_chunk, count - first_frame)
+        sample_start = first_frame * frame
+        sample_stop = min(len(signal), (first_frame + frame_count) * frame)
+        chunk = np.asarray(signal[sample_start:sample_stop], dtype=np.float64)
+        required = frame_count * frame
+        if len(chunk) < required:
+            padded = np.zeros(required, dtype=np.float64)
+            padded[:len(chunk)] = chunk
+            chunk = padded
+        blocks = chunk.reshape(frame_count, frame)
+        envelope[first_frame:first_frame + frame_count] = np.sqrt(
+            np.mean(blocks * blocks, axis=1) + 1e-30
+        )
+    return envelope, frame / sr
 
 
 def sample_curve(env: np.ndarray, step: float, onset_s: float, times):
@@ -336,16 +358,288 @@ def sha256_audio_source(payload: bytes | str | os.PathLike, chunk_bytes: int = 1
     return digest.hexdigest()
 
 
-def analyze_wav(name: str, payload: bytes | Path, strict_format: bool = True, include_source_hash: bool = True):
-    """Measure one isolated note. Strict Meta Piano validation stays enabled by default.
+def analyze_zip_member(
+    archive: zipfile.ZipFile,
+    name: str,
+    temp_root: Path,
+    expected_sha256: Optional[str] = None,
+) -> dict:
+    """Spool one ZIP member while hashing it, then analyse its temporary path.
 
-    User-imported WAV/AIFF files may be mono/stereo and use common PCM/float
-    formats and rates. The analysis math uses the file's native sample rate;
-    source audio is never resampled or embedded in the resulting preset.
+    The same streamed digest verifies the release manifest and populates the
+    measurement record. The analyser is told not to reread the temporary WAV
+    solely to compute a second copy of its SHA-256.
+    """
+    temp_root.mkdir(parents=True, exist_ok=True)
+    suffix = Path(name).suffix or ".wav"
+    descriptor, temporary_name = tempfile.mkstemp(
+        prefix="meta-piano-member-", suffix=suffix, dir=temp_root
+    )
+    temporary_path = Path(temporary_name)
+    digest = hashlib.sha256()
+    try:
+        copied = 0
+        with os.fdopen(descriptor, "wb") as destination:
+            with archive.open(name, "r") as source:
+                while True:
+                    chunk = source.read(1024 * 1024)
+                    if not chunk:
+                        break
+                    destination.write(chunk)
+                    digest.update(chunk)
+                    copied += len(chunk)
+        expected_size = archive.getinfo(name).file_size
+        if copied != expected_size:
+            raise ValueError(
+                f"{name}: ZIP member size mismatch (expected {expected_size}, copied {copied})"
+            )
+        source_sha256 = digest.hexdigest()
+        if expected_sha256 and source_sha256.lower() != expected_sha256.lower():
+            raise ValueError(f"source SHA-256 mismatch: {Path(name).name}")
+        measurement = analyze_wav(
+            name, temporary_path, include_source_hash=False
+        )
+        measurement["sha256"] = source_sha256
+        return measurement
+    finally:
+        temporary_path.unlink(missing_ok=True)
+
+
+def _audio_source(payload: bytes | str | os.PathLike):
+    return os.fspath(payload) if isinstance(payload, (str, os.PathLike)) else io.BytesIO(payload)
+
+
+def _read_audio_to_memmap(
+    payload: bytes | str | os.PathLike,
+    info,
+    temp_root: Path,
+    chunk_frames: int = 262144,
+) -> np.memmap:
+    """Decode a supported source incrementally into a temporary float64 memmap."""
+    if chunk_frames <= 0:
+        raise ValueError("chunk_frames must be positive")
+    frames = int(info.frames)
+    channels = int(info.channels)
+    if frames <= 0:
+        raise ValueError("audio source contains no frames")
+    if channels < 1 or channels > 2:
+        raise ValueError(f"only mono or stereo audio is supported, got {channels} channels")
+
+    temp_root.mkdir(parents=True, exist_ok=True)
+    path = temp_root / "source-audio-float64.bin"
+    audio = None
+    try:
+        audio = np.memmap(path, dtype=np.float64, mode="w+", shape=(frames, channels))
+        with sf.SoundFile(_audio_source(payload), mode="r") as reader:
+            if (
+                int(reader.frames) != frames
+                or int(reader.channels) != channels
+                or int(reader.samplerate) != int(info.samplerate)
+            ):
+                raise ValueError("audio source metadata changed between inspection and decode")
+            offset = 0
+            while offset < frames:
+                request = min(chunk_frames, frames - offset)
+                chunk = reader.read(
+                    frames=request, dtype="float64", always_2d=True
+                )
+                if len(chunk) != request:
+                    raise ValueError(
+                        f"audio source ended early: expected {frames} frames, read {offset + len(chunk)}"
+                    )
+                if not np.isfinite(chunk).all():
+                    raise ValueError("audio source contains non-finite sample values")
+                audio[offset:offset + request] = chunk
+                offset += request
+        audio.flush()
+        return audio
+    except BaseException:
+        if audio is not None:
+            try:
+                audio._mmap.close()
+            except Exception:
+                pass
+        try:
+            path.unlink()
+        except OSError:
+            pass
+        raise
+
+
+def _summarize_audio(audio: np.ndarray, channels: int, chunk_frames: int = 262144):
+    """Calculate source/channel statistics without materializing full-length mixes."""
+    if chunk_frames <= 0:
+        raise ValueError("chunk_frames must be positive")
+    if audio.ndim != 2 or audio.shape[1] != channels or channels not in (1, 2):
+        raise ValueError("audio buffer shape does not match its channel metadata")
+
+    names = ("mono",) if channels == 1 else ("mid", "left", "right", "side")
+    sums = {name: 0.0 for name in names}
+    sumsquares = {name: 0.0 for name in names}
+    peaks = {name: 0.0 for name in names}
+    cross_sum = 0.0
+    left_sum = right_sum = left_squares = right_squares = 0.0
+    clipped_samples = 0
+    audio_peak = 0.0
+    frames = int(audio.shape[0])
+    clipping_threshold = 1.0 - 2.0 ** -20
+
+    for start in range(0, frames, chunk_frames):
+        stop = min(frames, start + chunk_frames)
+        block = np.asarray(audio[start:stop], dtype=np.float64)
+        left = block[:, 0]
+        if channels == 1:
+            candidates = {"mono": left}
+            right = left
+        else:
+            right = block[:, 1]
+            candidates = {
+                "mid": 0.5 * (left + right),
+                "left": left,
+                "right": right,
+                "side": 0.5 * (left - right),
+            }
+        for name, values in candidates.items():
+            sums[name] += float(np.sum(values, dtype=np.float64))
+            sumsquares[name] += float(np.dot(values, values))
+            peaks[name] = max(peaks[name], float(np.max(np.abs(values))))
+        left_sum += float(np.sum(left, dtype=np.float64))
+        right_sum += float(np.sum(right, dtype=np.float64))
+        left_squares += float(np.dot(left, left))
+        right_squares += float(np.dot(right, right))
+        cross_sum += float(np.dot(left, right))
+        clipped_samples += int(np.count_nonzero(np.abs(block) >= clipping_threshold))
+        audio_peak = max(audio_peak, float(np.max(np.abs(block))))
+
+    means = {name: value / frames for name, value in sums.items()}
+    rms = {
+        name: math.sqrt(max(sumsquares[name] / frames, 0.0) + 1e-30)
+        for name in names
+    }
+    if channels == 1:
+        mid_rms = rms["mono"]
+        side_rms = 0.0
+        stereo_correlation = 1.0 if rms["mono"] > 1e-12 else 0.0
+        channel_rms = {"mono": rms["mono"]}
+        channel_mean = {"mono": means["mono"]}
+        channel_peak = {"mono": peaks["mono"]}
+    else:
+        mid_rms = rms["mid"]
+        side_rms = rms["side"]
+        left_mean = left_sum / frames
+        right_mean = right_sum / frames
+        left_variance = max(left_squares / frames - left_mean * left_mean, 0.0)
+        right_variance = max(right_squares / frames - right_mean * right_mean, 0.0)
+        covariance = cross_sum / frames - left_mean * right_mean
+        left_std = math.sqrt(left_variance)
+        right_std = math.sqrt(right_variance)
+        stereo_correlation = (
+            float(np.clip(covariance / (left_std * right_std), -1.0, 1.0))
+            if left_std > 1e-12 and right_std > 1e-12 else 0.0
+        )
+        channel_rms = {name: rms[name] for name in ("mid", "left", "right", "side")}
+        channel_mean = means
+        channel_peak = peaks
+
+    return {
+        "channel_rms": channel_rms,
+        "channel_mean": channel_mean,
+        "channel_peak": channel_peak,
+        "mid_rms": mid_rms,
+        "side_rms": side_rms,
+        "stereo_correlation": stereo_correlation,
+        "clipping_fraction": clipped_samples / max(frames * channels, 1),
+        "audio_peak": audio_peak,
+    }
+
+
+def _analysis_channel_view(audio: np.ndarray, channel: str, temp_root: Path):
+    if audio.shape[1] == 1:
+        return audio[:, 0]
+    if channel == "left":
+        return audio[:, 0]
+    if channel == "right":
+        return audio[:, 1]
+    if channel not in ("mid", "side"):
+        raise ValueError(f"unsupported analysis channel: {channel}")
+    path = temp_root / f"analysis-channel-{channel}-float64.bin"
+    view = np.memmap(path, dtype=np.float64, mode="w+", shape=(audio.shape[0],))
+    for start in range(0, audio.shape[0], 262144):
+        stop = min(audio.shape[0], start + 262144)
+        left = audio[start:stop, 0]
+        right = audio[start:stop, 1]
+        view[start:stop] = (
+            0.5 * (left + right) if channel == "mid"
+            else 0.5 * (left - right)
+        )
+    view.flush()
+    return view
+
+
+def _analyze_ncw(
+    name: str,
+    payload: Path,
+    midi: int,
+    layer: int,
+    strict_format: bool,
+    include_source_hash: bool,
+):
+    """Decode the verified NCW subset to a float64 memmap and reuse audio analysis."""
+    from tools.ncw_stream import decode_ncw_to_memmap
+
+    with tempfile.TemporaryDirectory(prefix="pure-piano-ncw-") as temporary_directory:
+        temp_root = Path(temporary_directory)
+        decoded_path = temp_root / "decoded-float64.bin"
+        audio, ncw_info = decode_ncw_to_memmap(payload, decoded_path)
+        subtype = (
+            "FLOAT" if ncw_info.sample_format == "float32"
+            else f"PCM_{ncw_info.bits_per_sample}"
+        )
+        info = SimpleNamespace(
+            samplerate=ncw_info.sample_rate,
+            channels=ncw_info.channels,
+            subtype=subtype,
+        )
+        try:
+            if info.subtype not in LOSSLESS_AUDIO_SUBTYPES:
+                raise ValueError(f"{name}: NCW decoder returned unsupported sample format {subtype}")
+            if strict_format and (
+                info.samplerate != 48000 or info.subtype != "PCM_24" or info.channels != 2
+            ):
+                raise ValueError(
+                    f"{name}: expected 48kHz PCM_24 stereo, got "
+                    f"{info.samplerate}Hz {info.subtype} {info.channels}ch"
+                )
+            if info.samplerate < 22050 or info.samplerate > 192000:
+                raise ValueError(
+                    f"{name}: supported analysis sample rates are 22050–192000 Hz, "
+                    f"got {info.samplerate} Hz"
+                )
+            return _analyze_wav_audio(
+                name, payload, info, audio, midi, layer,
+                include_source_hash, temp_root
+            )
+        finally:
+            # Decoder maps are caller-owned and must close before temporary
+            # directory cleanup on Windows.
+            audio.flush()
+            audio._mmap.close()
+
+
+def analyze_wav(name: str, payload: bytes | Path, strict_format: bool = True, include_source_hash: bool = True):
+    """Measure one isolated note using bounded-memory, file-backed audio input.
+
+    SoundFile paths are decoded in chunks into a temporary float64 memory map.
+    Standalone .ncw paths use the conservative block decoder to create the same
+    file-backed representation. FFT and time-domain analysis read only the
+    windows they need; source audio is never embedded in the resulting preset.
     """
     midi, layer = parse_filename(name)
-    source = os.fspath(payload) if isinstance(payload, (str, os.PathLike)) else io.BytesIO(payload)
-    info = sf.info(source)
+    if isinstance(payload, (str, os.PathLike)) and Path(payload).suffix.lower() == ".ncw":
+        return _analyze_ncw(
+            name, Path(payload), midi, layer, strict_format, include_source_hash
+        )
+    info = sf.info(_audio_source(payload))
     if info.subtype not in LOSSLESS_AUDIO_SUBTYPES:
         raise ValueError(
             f"{name}: precision analysis requires linear PCM or IEEE float; "
@@ -367,33 +661,37 @@ def analyze_wav(name: str, payload: bytes | Path, strict_format: bool = True, in
         raise ValueError(
             f"{name}: only mono or stereo audio is supported, got {info.channels} channels"
         )
-    # Read at float64 precision. A float32 read silently discards useful mantissa
-    # bits from 32-bit floating-point and double-precision source recordings.
-    audio_source = os.fspath(payload) if isinstance(payload, (str, os.PathLike)) else io.BytesIO(payload)
-    audio, sr = sf.read(audio_source, dtype="float64", always_2d=True)
-    audio = np.asarray(audio, dtype=np.float64)
+    with tempfile.TemporaryDirectory(prefix="pure-piano-measure-") as temp:
+        temp_root = Path(temp)
+        audio = _read_audio_to_memmap(payload, info, temp_root)
+        try:
+            return _analyze_wav_audio(
+                name, payload, info, audio, midi, layer, include_source_hash, temp_root
+            )
+        finally:
+            # Windows will not remove an open mapped file when the temporary
+            # directory exits. Close the mapping before TemporaryDirectory cleanup.
+            audio.flush()
+            audio._mmap.close()
+
+
+def _analyze_wav_audio(
+    name: str, payload: bytes | Path, info, audio: np.ndarray,
+    midi: int, layer: int, include_source_hash: bool, temp_root: Path,
+):
+    sr = int(info.samplerate)
     left = audio[:, 0]
-    right = audio[:, 1] if audio.shape[1] >= 2 else left
-    mid = 0.5 * (left + right)
-    side = 0.5 * (left - right)
-    channel_candidates = {
-        "mid": mid,
-        "left": left,
-        "right": right,
-        "side": side,
-    } if info.channels == 2 else {"mono": left}
-    channel_rms = {
-        key: float(np.sqrt(np.mean(value * value) + 1e-30))
-        for key, value in channel_candidates.items()
-    }
+    right = audio[:, 1] if info.channels >= 2 else left
+    summary = _summarize_audio(audio, int(info.channels))
+    channel_rms = summary["channel_rms"]
     analysis_channel = max(channel_rms, key=channel_rms.get)
     # Mid-only analysis can erase a perfectly valid anti-phase stereo sample.
-    # Use the strongest non-clipped representation for pitch/envelope analysis,
-    # while retaining L/R independently for stereo and residual measurements.
-    mono = channel_candidates[analysis_channel]
+    # Use the strongest representation for pitch/envelope analysis while
+    # keeping both original channels file-backed for stereo measurements.
     sample_rms = channel_rms[analysis_channel]
     if sample_rms <= 1e-7:
         raise ValueError(f"{name}: silent or near-silent source")
+    mono = _analysis_channel_view(audio, analysis_channel, temp_root)
 
     env, env_step = frame_rms(mono, sr)
     onset_s = onset_from_envelope(env, env_step)
@@ -791,15 +1089,11 @@ def analyze_wav(name: str, payload: bytes | Path, strict_format: bool = True, in
         residual_stable_left = np.zeros_like(residual_stable)
         residual_stable_right = np.zeros_like(residual_stable)
         residual_freqs = np.fft.rfftfreq(FFT_SIZE, 1.0 / sr).astype(np.float32)
-    stereo_corr = 0.0
-    if np.std(left) > 1e-12 and np.std(right) > 1e-12:
-        stereo_corr = float(np.corrcoef(left, right)[0, 1])
-    mid_rms = float(np.sqrt(np.mean(mid * mid) + 1e-30))
-    side_rms = float(np.sqrt(np.mean(side * side) + 1e-30))
+    stereo_corr = summary["stereo_correlation"]
+    mid_rms = summary["mid_rms"]
+    side_rms = summary["side_rms"]
     stereo_width_db = db(side_rms / max(mid_rms, 1e-15))
-    clipping_fraction = float(np.count_nonzero(
-        np.abs(audio) >= (1.0 - 2.0 ** -20)
-    ) / max(audio.size, 1))
+    clipping_fraction = summary["clipping_fraction"]
     spectral_power = np.maximum(amp, 1e-30)
     spectral_centroid = float(np.sum(freqs * spectral_power) /
                               max(float(np.sum(spectral_power)), 1e-30))
@@ -815,7 +1109,7 @@ def analyze_wav(name: str, payload: bytes | Path, strict_format: bool = True, in
         "analysis_channel": analysis_channel,
         "channel_rms": channel_rms,
         "mid_side_cancellation_db": db(mid_rms / max(sample_rms, 1e-15)),
-        "dc_offset": float(np.mean(mono)),
+        "dc_offset": summary["channel_mean"][analysis_channel],
         "clipping_fraction": clipping_fraction,
         "spectral_centroid_hz": spectral_centroid,
         "spectral_flatness": spectral_flatness,
@@ -826,8 +1120,8 @@ def analyze_wav(name: str, payload: bytes | Path, strict_format: bool = True, in
         "onset_seconds": onset_s,
         "onset_frame": int(round(onset_s * sr)),
         "duration": len(mono) / float(sr), "sample_rms": sample_rms,
-        "analysis_signal_peak": float(np.max(np.abs(mono))),
-        "peak_dbfs": db(float(np.max(np.abs(audio)))),
+        "analysis_signal_peak": summary["channel_peak"][analysis_channel],
+        "peak_dbfs": db(summary["audio_peak"]),
         "pitch_cents": 1200.0 * math.log2(f0 / f0_expected),
         "partial_detected_count": detected_partial_count,
         "partial_searchable_count": searchable_partial_count,
@@ -1058,7 +1352,7 @@ def create_header(measurements, output: Path, archive_name: str):
         "partial_slots_per_note": PARTIAL_COUNT,
         "noise_bands": len(NOISE_EDGES) - 1,
         "output_bytes": output.stat().st_size,
-        "sha256": hashlib.sha256(output.read_bytes()).hexdigest(),
+        "sha256": sha256_audio_source(output),
     }
 
 
@@ -1086,21 +1380,117 @@ def download_release(path: Path) -> Path:
     return path
 
 
-def verify_checksums(zf: zipfile.ZipFile):
+def read_expected_checksums(zf: zipfile.ZipFile) -> dict[str, str]:
+    """Read the small release manifest; WAV contents are verified as they are spooled."""
     try:
         manifest = zf.read("SHA256SUMS").decode("utf-8")
     except KeyError:
-        return
+        return {}
     expected = {}
     for line in manifest.splitlines():
         parts = line.strip().split()
         if len(parts) == 2:
             expected[parts[1].lstrip("*")] = parts[0].lower()
-    for name in zf.namelist():
-        base = Path(name).name
-        if base in expected and base.lower().endswith(".wav"):
-            if hashlib.sha256(zf.read(name)).hexdigest().lower() != expected[base]:
-                raise ValueError(f"source SHA-256 mismatch: {base}")
+    return expected
+
+
+def measurement_detail_record(item: dict) -> dict:
+    """Build one JSON record for a measured note without copying its data arrays."""
+    return {
+        "file": item["file"],
+        "midi": item["midi"],
+        "velocity_layer": item["layer"],
+        "sha256": item["sha256"],
+        "sample_rate": item["sample_rate"],
+        "subtype": item["subtype"],
+        "channels": item["channels"],
+        "stable_fft_window_seconds": item["stable_fft_window_seconds"],
+        "partial_amplitude_window_seconds": item["partial_amplitude_window_seconds"],
+        "frequency_tracking_window_seconds": item["frequency_tracking_window_seconds"],
+        "onset_seconds": item["onset_seconds"],
+        "onset_frame": item["onset_frame"],
+        "duration_seconds": item["duration"],
+        "peak_dbfs": item["peak_dbfs"],
+        "sample_rms": item["sample_rms"],
+        "pitch_cents": item["pitch_cents"],
+        "partial_detected_count": item["partial_detected_count"],
+        "partial_searchable_count": item["partial_searchable_count"],
+        "partial_detection_ratio": item["partial_detection_ratio"],
+        "sustain_gain": item["sustain_gain"],
+        "inharmonicity": item["inharmonicity"],
+        "attack_seconds": item["attack"],
+        "decay_t20_seconds": item["decay_t20"],
+        "stereo_correlation": item["stereo_corr"],
+        "stereo_width_db": item["stereo_width_db"],
+        "envelope_rms_relative_to_sample_rms": item["envelope"],
+        "partials": item["partials"],
+        "partial_decay_fit_points": [
+            partial["decay_fit_points"] if partial is not None else 0
+            for partial in item["partials"]
+        ],
+        "partial_decay_t20_fitted": [
+            partial["decay_t20_fitted"] if partial is not None else False
+            for partial in item["partials"]
+        ],
+        "noise_band_rms_relative_to_sample_rms": item["noise"],
+        "noise_band_stereo_balance": item["noise_stereo"],
+        "body_mode_excitation": item["body_modes"],
+        "body_mode_stereo_balance": item["body_pan"],
+    }
+
+
+def write_measurement_details(
+    measurements: list[dict],
+    output: Path,
+    archive_name: str,
+    source_zip_sha256: str,
+    body_mode_frequencies_hz,
+) -> None:
+    """Write the detailed dataset record-by-record to avoid one giant JSON string."""
+    output.parent.mkdir(parents=True, exist_ok=True)
+    metadata = {
+        "source_release": RELEASE_TAG,
+        "source_archive": archive_name,
+        "source_zip_sha256": source_zip_sha256,
+        "measurement_schema": {
+            "partial_count": PARTIAL_COUNT,
+            "sustain_gain_calibration_time_seconds": 0.33,
+            "partial_decay_t20_fit": {
+                "start_seconds": 0.20,
+                "end_seconds": 10.5,
+                "minimum_peak_relative_level": 0.015,
+                "minimum_points": 4,
+                "fallback": "note_decay_t20",
+            },
+            "exponential_t20_to_t60_factor": 3.0,
+            "partial_amplitude_window_range_seconds": [
+                MIN_PARTIAL_WINDOW_SECONDS, TRACK_WINDOW_SECONDS
+            ],
+            "partial_time_seconds": PARTIAL_TIMES,
+            "envelope_time_seconds": ENVELOPE_TIMES,
+            "noise_band_edges_hz": NOISE_EDGES,
+            "body_mode_frequencies_hz": body_mode_frequencies_hz,
+        },
+    }
+    encoder_options = {
+        "separators": (",", ":"),
+        "ensure_ascii": False,
+        "allow_nan": False,
+    }
+    with output.open("w", encoding="utf-8") as stream:
+        stream.write("{")
+        for index, (key, value) in enumerate(metadata.items()):
+            if index:
+                stream.write(",")
+            json.dump(key, stream, ensure_ascii=False)
+            stream.write(":")
+            json.dump(value, stream, **encoder_options)
+        stream.write(',"samples":[')
+        for index, item in enumerate(measurements):
+            if index:
+                stream.write(",")
+            json.dump(measurement_detail_record(item), stream, **encoder_options)
+        stream.write("]}\n")
 
 
 def main():
@@ -1128,13 +1518,18 @@ def main():
     measurements = []
     failures = []
     with zipfile.ZipFile(archive) as zf:
-        verify_checksums(zf)
+        expected_checksums = read_expected_checksums(zf)
         wav_names = [name for name in zf.namelist() if name.lower().endswith(".wav")]
-        for name in wav_names:
-            try:
-                measurements.append(analyze_wav(name, zf.read(name)))
-            except Exception as exc:
-                failures.append({"file": name, "error": str(exc)})
+        with tempfile.TemporaryDirectory(prefix="meta-piano-zip-") as temporary_directory:
+            temp_root = Path(temporary_directory)
+            for name in wav_names:
+                try:
+                    expected_sha256 = expected_checksums.get(Path(name).name)
+                    measurements.append(
+                        analyze_zip_member(zf, name, temp_root, expected_sha256)
+                    )
+                except Exception as exc:
+                    failures.append({"file": name, "error": str(exc)})
     measurements.sort(key=lambda m: (m["midi"], m["layer"]))
     if failures:
         raise RuntimeError(json.dumps(failures[:20], indent=2))
@@ -1150,7 +1545,7 @@ def main():
         args.body_modes.parent.mkdir(parents=True, exist_ok=True)
         args.body_modes.write_text(
             json.dumps(body_metadata, indent=2), encoding="utf-8")
-    result["source_zip_sha256"] = hashlib.sha256(archive.read_bytes()).hexdigest()
+    result["source_zip_sha256"] = sha256_audio_source(archive)
     result["sample_sha256"] = {
         f"{m['midi']}-{m['layer']}": m["sha256"] for m in measurements
     }
@@ -1227,78 +1622,16 @@ def main():
         args.report.parent.mkdir(parents=True, exist_ok=True)
         args.report.write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
     if args.measurements:
-        args.measurements.parent.mkdir(parents=True, exist_ok=True)
-        details = {
-            "source_release": RELEASE_TAG,
-            "source_archive": archive.name,
-            "source_zip_sha256": result["source_zip_sha256"],
-            "measurement_schema": {
-                "partial_count": PARTIAL_COUNT,
-                "sustain_gain_calibration_time_seconds": 0.33,
-                "partial_decay_t20_fit": {
-                    "start_seconds": 0.20,
-                    "end_seconds": 10.5,
-                    "minimum_peak_relative_level": 0.015,
-                    "minimum_points": 4,
-                    "fallback": "note_decay_t20",
-                },
-                "exponential_t20_to_t60_factor": 3.0,
-                "partial_amplitude_window_range_seconds": [MIN_PARTIAL_WINDOW_SECONDS, TRACK_WINDOW_SECONDS],
-                "partial_time_seconds": PARTIAL_TIMES,
-                "envelope_time_seconds": ENVELOPE_TIMES,
-                "noise_band_edges_hz": NOISE_EDGES,
-                "body_mode_frequencies_hz": result["body_modes_hz"],
-            },
-            "samples": [],
-        }
-        for item in measurements:
-            details["samples"].append({
-                "file": item["file"],
-                "midi": item["midi"],
-                "velocity_layer": item["layer"],
-                "sha256": item["sha256"],
-                "sample_rate": item["sample_rate"],
-                "subtype": item["subtype"],
-                "channels": item["channels"],
-                "stable_fft_window_seconds": item["stable_fft_window_seconds"],
-                "partial_amplitude_window_seconds": item["partial_amplitude_window_seconds"],
-                "frequency_tracking_window_seconds": item["frequency_tracking_window_seconds"],
-                "onset_seconds": item["onset_seconds"],
-                "onset_frame": item["onset_frame"],
-                "duration_seconds": item["duration"],
-                "peak_dbfs": item["peak_dbfs"],
-                "sample_rms": item["sample_rms"],
-                "pitch_cents": item["pitch_cents"],
-                "partial_detected_count": item["partial_detected_count"],
-                "partial_searchable_count": item["partial_searchable_count"],
-                "partial_detection_ratio": item["partial_detection_ratio"],
-                "sustain_gain": item["sustain_gain"],
-                "inharmonicity": item["inharmonicity"],
-                "attack_seconds": item["attack"],
-                "decay_t20_seconds": item["decay_t20"],
-                "stereo_correlation": item["stereo_corr"],
-                "stereo_width_db": item["stereo_width_db"],
-                "envelope_rms_relative_to_sample_rms": item["envelope"],
-                "partials": item["partials"],
-                "partial_decay_fit_points": [
-                    p["decay_fit_points"] if p is not None else 0
-                    for p in item["partials"]
-                ],
-                "partial_decay_t20_fitted": [
-                    p["decay_t20_fitted"] if p is not None else False
-                    for p in item["partials"]
-                ],
-                "noise_band_rms_relative_to_sample_rms": item["noise"],
-                "noise_band_stereo_balance": item["noise_stereo"],
-                "body_mode_excitation": item["body_modes"],
-                "body_mode_stereo_balance": item["body_pan"],
-            })
-        payload = json.dumps(details, separators=(",", ":"), ensure_ascii=False, allow_nan=False)
-        args.measurements.write_text(payload + "\n", encoding="utf-8")
+        write_measurement_details(
+            measurements,
+            args.measurements,
+            archive.name,
+            result["source_zip_sha256"],
+            result["body_modes_hz"],
+        )
         result["measurement_details_file"] = args.measurements.name
         result["measurement_details_bytes"] = args.measurements.stat().st_size
-        result["measurement_details_sha256"] = hashlib.sha256(
-            args.measurements.read_bytes()).hexdigest()
+        result["measurement_details_sha256"] = sha256_audio_source(args.measurements)
         if args.report:
             args.report.write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
     print(json.dumps({k: v for k, v in result.items() if k != "sample_sha256"}, indent=2))

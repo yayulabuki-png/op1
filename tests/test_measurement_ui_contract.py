@@ -26,7 +26,7 @@ class MeasurementUiContractTests(unittest.TestCase):
             with self.subTest(source=path.name):
                 source = path.read_text(encoding="utf-8")
                 self.assertIn(
-                    'Optional: select a CSV mapping or Kontakt KSP zone map (.nka)',
+                    'Optional: select a CSV mapping, SFZ map (.sfz), or Kontakt KSP zone map (.nka)',
                     source,
                 )
                 self.assertRegex(
