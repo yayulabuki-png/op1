@@ -51,6 +51,17 @@ if(WIN32)
   endfunction()
 
   fmvst_configure_native_measurement_audio()
+
+  add_executable(pure_piano_measurement_cli
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/measurement/MeasurementCli.cpp"
+  )
+  target_compile_features(pure_piano_measurement_cli PRIVATE cxx_std_17)
+  target_include_directories(pure_piano_measurement_cli PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}"
+  )
+  target_link_libraries(pure_piano_measurement_cli PRIVATE
+    fmvst_measurement_audio
+  )
 endif()
 
 
