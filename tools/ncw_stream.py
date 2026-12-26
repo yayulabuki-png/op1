@@ -196,9 +196,10 @@ def decode_ncw_to_memmap(source_path: str | os.PathLike,
                     base, bits, flags = _read_subblock_header(stream)
                     block_float = bool(flags & 0x2)
                     if detected_float is None:
+                        # Header word 0x20 is not fully understood. Accept only
+                        # observed values in the header parser, but use the
+                        # per-block flag to determine PCM versus IEEE float.
                         detected_float = block_float
-                        if h["format_word"] != (1 if detected_float else 0):
-                            raise NcwDecodeError("header sample format disagrees with block flags")
                     elif block_float != detected_float:
                         raise NcwDecodeError("sample format changes between channel blocks")
                     if channel_index == 0:
