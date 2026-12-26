@@ -278,12 +278,18 @@ def decode_ncw_to_memmap(
             sample_format="float32" if detected_float else "pcm",
             blocks=h["blocks"], mid_side_blocks=mid_side_count,
         )
-    except Exception:
+    except BaseException:
         if mapped is not None:
+            # A failed flush (for example, a full disk) must not prevent
+            # closing the mapping and deleting the partial file we created.
             try:
                 mapped.flush()
-            finally:
+            except Exception:
+                pass
+            try:
                 mapped._mmap.close()
+            except Exception:
+                pass
         if output_created:
             try:
                 target.unlink()
