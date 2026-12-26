@@ -1400,6 +1400,22 @@ private:
             (mapping.extension() == L".nka" || mapping.extension() == L".NKA");
         const bool useSfzMap = useMapping &&
             (mapping.extension() == L".sfz" || mapping.extension() == L".SFZ");
+        const bool nativeMappingSupported = !useMapping ||
+            mapping.extension() == L".csv" || mapping.extension() == L".CSV";
+        std::vector<wchar_t> executableForUi(32768, L'\\0');
+        const DWORD executableLengthForUi = GetModuleFileNameW(
+            nullptr, executableForUi.data(),
+            static_cast<DWORD>(executableForUi.size()));
+        const std::filesystem::path appDirectoryForUi =
+            executableLengthForUi == 0 ||
+            executableLengthForUi >= executableForUi.size()
+                ? std::filesystem::current_path()
+                : std::filesystem::path(
+                    std::wstring(executableForUi.data(), executableLengthForUi)).parent_path();
+        const bool canCancelMeasurement =
+            nativeMappingSupported &&
+            std::filesystem::exists(
+                appDirectoryForUi / L"pure_piano_measurement_cli.exe");
 
         measurementWorker = std::thread([this, folderCopy, mappingCopy,
                                          outputCopy, progressPath, useMapping, useKontaktMap, useSfzMap] {
@@ -1509,7 +1525,7 @@ private:
             if (hwnd != nullptr)
                 PostMessageW(hwnd, kMeasurementCompleteMessage, 0, 0);
         });
-        measurementProgressWindow.show(hwnd, progressPath);
+        measurementProgressWindow.show(hwnd, progressPath, canCancelMeasurement);
     }
 
     void completeMeasurement() {
