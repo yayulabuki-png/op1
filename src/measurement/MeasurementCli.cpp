@@ -1,6 +1,7 @@
 #include "src/measurement/NoteAnalysis.h"
 #include "src/measurement/PresetWriter.h"
 #include "src/measurement/Profiles.h"
+#include "src/measurement/Sfz.h"
 
 #include <algorithm>
 #include <atomic>
@@ -10,6 +11,7 @@
 #include <fstream>
 #include <iomanip>
 #include <iostream>
+#include <memory>
 #include <sstream>
 #include <string>
 #include <thread>
@@ -186,10 +188,34 @@ private:
     std::thread watcher_;
 };
 
+class ScopedDirectory {
+public:
+    explicit ScopedDirectory(std::filesystem::path path)
+        : path_(std::move(path)) {
+        std::error_code ec;
+        std::filesystem::create_directories(path_, ec);
+        valid_ = !ec && std::filesystem::is_directory(path_, ec) && !ec;
+    }
+    ~ScopedDirectory() {
+        if (valid_) {
+            std::error_code ec;
+            std::filesystem::remove_all(path_, ec);
+        }
+    }
+    ScopedDirectory(const ScopedDirectory&) = delete;
+    ScopedDirectory& operator=(const ScopedDirectory&) = delete;
+    bool valid() const noexcept { return valid_; }
+    const std::filesystem::path& path() const noexcept { return path_; }
+private:
+    std::filesystem::path path_;
+    bool valid_ = false;
+};
+
 struct Arguments {
     std::filesystem::path input;
     std::filesystem::path output;
     std::filesystem::path mappingCsv;
+    std::filesystem::path sfzMap;
     std::filesystem::path progressFile;
     std::string presetName = "Measured Tone";
 };
@@ -198,9 +224,9 @@ void printUsage() {
     std::cout
         << "PURE PIANO native measurement worker\n"
         << "Usage: pure_piano_measurement_cli --input <folder> --output <file.fmpreset> "
-           "[--name <preset name>] [--mapping-csv <file.csv>] [--progress <file.json>]\n"
+           "[--name <preset name>] [--mapping-csv <file.csv> | --sfz-map <file.sfz>] [--progress <file.json>]\n"
         << "Supported input at this stage: lossless PCM/IEEE-float WAV, RF64, Wave64, "
-           "AIFF, AU and CAF with MIDI/velocity filenames or CSV mapping.\n";
+           "AIFF, AU and CAF with MIDI/velocity filenames, CSV, or static SFZ mapping.\n";
 }
 
 bool parseArguments(int argc, wchar_t** argv, Arguments& args) {
@@ -219,6 +245,8 @@ bool parseArguments(int argc, wchar_t** argv, Arguments& args) {
             args.output = value;
         else if (option == L"--mapping-csv")
             args.mappingCsv = value;
+        else if (option == L"--sfz-map")
+            args.sfzMap = value;
         else if (option == L"--progress")
             args.progressFile = value;
         else if (option == L"--name")
@@ -226,7 +254,8 @@ bool parseArguments(int argc, wchar_t** argv, Arguments& args) {
         else
             return false;
     }
-    if (args.input.empty() || args.output.empty())
+    if (args.input.empty() || args.output.empty() ||
+        (!args.mappingCsv.empty() && !args.sfzMap.empty()))
         return false;
     if (args.progressFile.empty()) {
         args.progressFile = args.output;
@@ -251,6 +280,8 @@ bool parseArguments(int argc, char** argv, Arguments& args) {
             args.output = std::filesystem::u8path(value);
         else if (option == "--mapping-csv")
             args.mappingCsv = std::filesystem::u8path(value);
+        else if (option == "--sfz-map")
+            args.sfzMap = std::filesystem::u8path(value);
         else if (option == "--progress")
             args.progressFile = std::filesystem::u8path(value);
         else if (option == "--name")
@@ -274,47 +305,95 @@ int runMeasurement(const Arguments& args) {
     progress.update("Preparing native measurement", "", "Scanning the selected audio library.",
                     0, 0, 0, 0, -1, -1);
 
-    ProfileScanOptions scanOptions;
-    scanOptions.inputFolder = args.input;
-    if (!args.mappingCsv.empty())
-        scanOptions.mappingCsv = args.mappingCsv;
+    std::vector<AudioProfile> profiles;
+    std::unique_ptr<ScopedDirectory> sfzTemporary;
+    if (!args.sfzMap.empty()) {
+        const auto nonce = Clock::now().time_since_epoch().count();
+        const auto temporaryPath = std::filesystem::temp_directory_path() /
+            (L"pure-piano-native-sfz-" + std::to_wstring(nonce));
+        sfzTemporary = std::make_unique<ScopedDirectory>(temporaryPath);
+        if (!sfzTemporary->valid()) {
+            const std::string message =
+                "Could not create temporary SFZ sample directory: " +
+                pathToUtf8(temporaryPath);
+            progress.update("Measurement failed", "", message,
+                0, 0, 0, 1, -1, -1, true, true);
+            std::cerr << message << '\n';
+            return 2;
+        }
 
-    const auto scan = discoverAudioProfiles(
-        scanOptions,
-        [&progress](const ProfileScanProgress& update) {
-            progress.update(update.stage, update.currentFile, "",
-                static_cast<int>(update.completedFiles),
-                static_cast<int>(update.totalFiles),
-                static_cast<int>(update.mappedProfiles),
-                static_cast<int>(update.failedFiles), -1, -1);
-        }, &cancel);
+        SfzMapOptions sfzOptions;
+        sfzOptions.sfzPath = args.sfzMap;
+        sfzOptions.sampleRoot = args.input;
+        sfzOptions.temporaryRoot = sfzTemporary->path();
+        const auto mapped = prepareSfzProfiles(
+            sfzOptions,
+            [&progress](const SfzMapProgress& update) {
+                progress.update(update.stage, update.currentFile,
+                    "Rendering lossless pitch/key/velocity-mapped sample.",
+                    static_cast<int>(update.completedProfiles),
+                    static_cast<int>(update.totalProfiles),
+                    0, 0, -1, -1);
+            }, &cancel);
+        if (!mapped.success) {
+            const bool wasCancelled = cancellation.cancelled();
+            std::string message = wasCancelled
+                ? "SFZ mapping/rendering was cancelled."
+                : "SFZ mapping failed.";
+            if (!mapped.errors.empty())
+                message += " " + mapped.errors.front();
+            progress.update(wasCancelled ? "Measurement cancelled" : "Measurement failed",
+                "", message, 0, static_cast<int>(mapped.profiles.size()),
+                0, static_cast<int>(mapped.errors.size()), -1, -1,
+                true, !wasCancelled, wasCancelled);
+            if (!wasCancelled)
+                std::cerr << message << '\n';
+            return wasCancelled ? 5 : 2;
+        }
+        profiles = mapped.profiles;
+    } else {
+        ProfileScanOptions scanOptions;
+        scanOptions.inputFolder = args.input;
+        if (!args.mappingCsv.empty())
+            scanOptions.mappingCsv = args.mappingCsv;
+        const auto scan = discoverAudioProfiles(
+            scanOptions,
+            [&progress](const ProfileScanProgress& update) {
+                progress.update(update.stage, update.currentFile, "",
+                    static_cast<int>(update.completedFiles),
+                    static_cast<int>(update.totalFiles),
+                    static_cast<int>(update.mappedProfiles),
+                    static_cast<int>(update.failedFiles), -1, -1);
+            }, &cancel);
 
-    if (!scan.success) {
-        const bool wasCancelled = scan.cancelled || cancellation.cancelled();
-        std::string message = wasCancelled
-            ? "Profile discovery was cancelled."
-            : "Profile discovery failed.";
-        if (!scan.errors.empty())
-            message += " " + scan.errors.front();
-        progress.update(wasCancelled ? "Measurement cancelled" : "Measurement failed",
-            "", message, 0, static_cast<int>(scan.profiles.size()), 0,
-            static_cast<int>(scan.errors.size()), -1, -1,
-            true, !wasCancelled, wasCancelled);
-        if (!wasCancelled)
-            std::cerr << message << '\\n';
-        return wasCancelled ? 5 : 2;
+        if (!scan.success) {
+            const bool wasCancelled = scan.cancelled || cancellation.cancelled();
+            std::string message = wasCancelled
+                ? "Profile discovery was cancelled."
+                : "Profile discovery failed.";
+            if (!scan.errors.empty())
+                message += " " + scan.errors.front();
+            progress.update(wasCancelled ? "Measurement cancelled" : "Measurement failed",
+                "", message, 0, static_cast<int>(scan.profiles.size()), 0,
+                static_cast<int>(scan.errors.size()), -1, -1,
+                true, !wasCancelled, wasCancelled);
+            if (!wasCancelled)
+                std::cerr << message << '\n';
+            return wasCancelled ? 5 : 2;
+        }
+        profiles = scan.profiles;
     }
 
-    const int total = static_cast<int>(scan.profiles.size());
+    const int total = static_cast<int>(profiles.size());
     int completed = 0;
     int successes = 0;
     int failures = 0;
     std::vector<StableNoteAnalysis> measurements;
-    measurements.reserve(scan.profiles.size());
+    measurements.reserve(profiles.size());
     std::vector<std::string> errors;
 
     bool wasCancelled = false;
-    for (const auto& profile : scan.profiles) {
+    for (const auto& profile : profiles) {
         if (cancellation.cancelled()) {
             wasCancelled = true;
             break;
@@ -366,7 +445,8 @@ int runMeasurement(const Arguments& args) {
         measurements.push_back(std::move(measurement));
         ++successes;
         progress.update("Note analysis complete", currentFile,
-            "Stable pitch, partial trajectories and residual-noise bands measured.",
+            "Stable pitch, partial trajectories and residual-noise bands measured" +
+            std::string(args.sfzMap.empty() ? "." : " from an SFZ-mapped sample."),
             completed, total, successes, failures,
             profile.midi, profile.velocity);
     }
