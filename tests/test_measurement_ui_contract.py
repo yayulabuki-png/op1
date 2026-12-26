@@ -107,7 +107,12 @@ class MeasurementUiContractTests(unittest.TestCase):
         self.assertIn("if (useMapping)", standalone)
         self.assertIn('(mapping.extension() == L".nka" || mapping.extension() == L".NKA")', standalone)
         self.assertIn("if (hasMapping)", vst3)
-        self.assertIn('(extension == L".nka" || extension == L".NKA")', vst3)
+        self.assertIn('mappingExtension == L".nka" || mappingExtension == L".NKA"', vst3)
+        self.assertIn('L" --kontakt-map "', vst3)
+        self.assertIn("std::filesystem::exists(nativeWorker)", vst3)
+        self.assertIn("std::filesystem::exists(nativeWorker)", standalone)
+        self.assertIn('L" --mapping-csv "', vst3)
+        self.assertIn('L" --mapping-csv "', standalone)
 
 
 if __name__ == "__main__":
