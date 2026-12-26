@@ -562,7 +562,7 @@ class ArchiveStreamingTests(unittest.TestCase):
                 )
 
             payload = output.read_text(encoding="utf-8")
-            self.assertTrue(payload.endswith("\\n"))
+            self.assertTrue(payload.endswith("\n"))
             details = json.loads(payload)
             self.assertEqual(details["source_archive"], "samples.zip")
             self.assertEqual(details["source_zip_sha256"], "b" * 64)
