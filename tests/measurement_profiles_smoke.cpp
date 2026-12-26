@@ -138,7 +138,7 @@ int main() {
     csvOptions.mappingCsv = traversalCsv;
     const auto traversal = discoverAudioProfiles(csvOptions);
     if (!check(!traversal.success,
-               "CSV absolute-path containment validation was bypassed"))
+               "CSV path containment validation was bypassed"))
         return 1;
 
     std::atomic<bool> cancel {true};
