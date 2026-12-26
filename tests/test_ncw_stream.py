@@ -1,12 +1,17 @@
 """Synthetic regression tests for the bounded-memory NCW block decoder."""
 from __future__ import annotations
 
+import hashlib
 import struct
 import tempfile
 import unittest
 from pathlib import Path
 
 import numpy as np
+import soundfile as sf
+
+from tools import generate_meta_piano_data as analysis
+from measurement_engine.cli import discover_profiles
 
 from tools.ncw_stream import (
     BLOCK_FRAMES, BLOCK_SIGNATURE, FILE_SIGNATURES, NcwDecodeError,
@@ -196,6 +201,83 @@ class NcwStreamTests(unittest.TestCase):
                 payload = bytes(header) + struct.pack("<II", 0, len(body)) + body
                 with self.assertRaisesRegex(NcwDecodeError, message):
                     self._decode(payload)
+
+    def test_rejects_mid_side_flag_mismatch_between_stereo_channels(self):
+        values = np.zeros(BLOCK_FRAMES, dtype=np.int64)
+        payload = bytearray(
+            _make_ncw([([values, values], -16, 0)], 512, 2, 16)
+        )
+        second_channel_header = 128 + 16 + (BLOCK_FRAMES * 16 // 8)
+        struct.pack_into("<H", payload, second_channel_header + 10, 1)
+        with self.assertRaisesRegex(NcwDecodeError, "mid/side flag changes"):
+            self._decode(bytes(payload))
+
+    def test_cli_discovers_and_measures_supported_ncw_audio(self):
+        sample_rate = 48000
+        frames = sample_rate * 2
+        time = np.arange(frames, dtype=np.float64) / sample_rate
+        left_float = (
+            0.55 * np.sin(2.0 * np.pi * 440.0 * time)
+            + 0.16 * np.sin(2.0 * np.pi * 880.0 * time + 0.3)
+        )
+        right_float = (
+            0.48 * np.sin(2.0 * np.pi * 440.0 * time + 0.04)
+            + 0.14 * np.sin(2.0 * np.pi * 880.0 * time + 0.5)
+        )
+        left = np.rint(left_float * 32767.0).astype(np.int64)
+        right = np.rint(right_float * 32767.0).astype(np.int64)
+        groups = []
+        for first in range(0, frames, BLOCK_FRAMES):
+            groups.append((
+                [
+                    _padded(left[first:first + BLOCK_FRAMES]),
+                    _padded(right[first:first + BLOCK_FRAMES]),
+                ],
+                -16,
+                0,
+            ))
+        payload = _make_ncw(groups, frames, 2, 16)
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            ncw_path = root / "INSPiano_Vel03_A4_01.ncw"
+            wav_path = root / "INSPiano_Vel03_A4_01.wav"
+            ncw_path.write_bytes(payload)
+            sf.write(
+                wav_path,
+                np.column_stack((left, right)).astype(np.float64) / 32768.0,
+                sample_rate,
+                format="WAV",
+                subtype="PCM_16",
+            )
+
+            discovered = discover_profiles(root, None)
+            self.assertEqual(len(discovered), 2)
+            ncw_profile = next(item for item in discovered if item[0].suffix == ".ncw")
+            self.assertEqual((ncw_profile[1], ncw_profile[2]), (69, 80))
+
+            measured = analysis.analyze_wav(
+                "INSPiano_Vel03_A4_01.wav", ncw_path, strict_format=False
+            )
+            reference = analysis.analyze_wav(
+                "INSPiano_Vel03_A4_01.wav", wav_path, strict_format=False
+            )
+
+            self.assertEqual(measured["sha256"], hashlib.sha256(payload).hexdigest())
+            self.assertEqual(measured["sample_rate"], sample_rate)
+            self.assertEqual(measured["channels"], 2)
+            self.assertGreater(measured["partial_detected_count"], 0)
+            for key in (
+                "analysis_channel", "channel_rms", "sample_rms",
+                "pitch_cents", "partial_detected_count",
+                "partial_searchable_count", "stereo_corr",
+                "stereo_width_db", "clipping_fraction",
+            ):
+                self.assertEqual(measured[key], reference[key])
+            np.testing.assert_allclose(
+                measured["envelope"], reference["envelope"], rtol=0.0, atol=1e-15
+            )
+            self.assertEqual(measured["partials"], reference["partials"])
 
     def test_rejects_extra_bytes_inside_a_block_group(self):
         values = np.zeros(512, dtype=np.int64)
