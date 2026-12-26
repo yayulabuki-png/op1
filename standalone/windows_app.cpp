@@ -1385,7 +1385,9 @@ private:
             measurementWorker.join();
 
         measurementRunning.store(true, std::memory_order_release);
-        setStatus(L"Measurement engine running outside the audio callback...");
+        const std::wstring progress =
+            L"Measuring library: " + inputFolder.filename().wstring();
+        setStatus(progress.c_str());
         const std::filesystem::path folderCopy = inputFolder;
         const std::filesystem::path mappingCopy = mapping;
         const std::filesystem::path outputCopy = output;
