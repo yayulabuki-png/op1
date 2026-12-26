@@ -456,7 +456,7 @@ def _summarize_audio(audio: np.ndarray, channels: int, chunk_frames: int = 26214
         right_squares += float(np.dot(right, right))
         cross_sum += float(np.dot(left, right))
         clipped_samples += int(np.count_nonzero(np.abs(block) >= clipping_threshold))
-        audio_peak = max(audio_peak, float(np.max(np.abs(block)))
+        audio_peak = max(audio_peak, float(np.max(np.abs(block))))
 
     means = {name: value / frames for name, value in sums.items()}
     rms = {
