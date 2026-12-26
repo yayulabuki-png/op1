@@ -1,0 +1,186 @@
+#include "src/measurement/AudioFile.h"
+
+#include <cmath>
+#include <cstdint>
+#include <filesystem>
+#include <fstream>
+#include <iostream>
+#include <string>
+#include <vector>
+
+namespace {
+
+void writeLe16(std::ostream& stream, std::uint16_t value) {
+    const char bytes[2] = {
+        static_cast<char>(value & 0xffu),
+        static_cast<char>((value >> 8) & 0xffu)
+    };
+    stream.write(bytes, sizeof(bytes));
+}
+
+void writeLe32(std::ostream& stream, std::uint32_t value) {
+    const char bytes[4] = {
+        static_cast<char>(value & 0xffu),
+        static_cast<char>((value >> 8) & 0xffu),
+        static_cast<char>((value >> 16) & 0xffu),
+        static_cast<char>((value >> 24) & 0xffu)
+    };
+    stream.write(bytes, sizeof(bytes));
+}
+
+bool writeWave(const std::filesystem::path& path, std::uint16_t formatTag,
+               std::uint16_t bitsPerSample, std::uint32_t frames) {
+    constexpr std::uint16_t channels = 1;
+    constexpr std::uint32_t sampleRate = 48000;
+    const std::uint16_t bytesPerSample = bitsPerSample / 8;
+    const std::uint16_t blockAlign = channels * bytesPerSample;
+    const std::uint32_t dataBytes = frames * blockAlign;
+
+    std::ofstream stream(path, std::ios::binary | std::ios::trunc);
+    if (!stream)
+        return false;
+    stream.write("RIFF", 4);
+    writeLe32(stream, 36u + dataBytes);
+    stream.write("WAVE", 4);
+    stream.write("fmt ", 4);
+    writeLe32(stream, 16);
+    writeLe16(stream, formatTag);
+    writeLe16(stream, channels);
+    writeLe32(stream, sampleRate);
+    writeLe32(stream, sampleRate * blockAlign);
+    writeLe16(stream, blockAlign);
+    writeLe16(stream, bitsPerSample);
+    stream.write("data", 4);
+    writeLe32(stream, dataBytes);
+
+    for (std::uint32_t frame = 0; frame < frames; ++frame) {
+        if (formatTag == 1 && bitsPerSample == 16) {
+            const double phase = 2.0 * 3.14159265358979323846 *
+                440.0 * static_cast<double>(frame) / sampleRate;
+            const auto sample = static_cast<std::int16_t>(
+                std::lround(std::sin(phase) * 0.6 * 32767.0));
+            writeLe16(stream, static_cast<std::uint16_t>(sample));
+        } else {
+            // A-law/μ-law fixture bytes are not interpreted by the test;
+            // the reader must reject the companded subtype before analysis.
+            stream.put(static_cast<char>(0xff));
+        }
+    }
+    return stream.good();
+}
+
+int fail(const std::string& message) {
+    std::cerr << "measurement audio test failed: " << message << '\n';
+    return 1;
+}
+
+bool check(bool condition, const std::string& message) {
+    if (!condition)
+        std::cerr << "measurement audio test failed: " << message << '\n';
+    return condition;
+}
+
+} // namespace
+
+int main() {
+    using fmvst::measurement::AudioEncoding;
+    using fmvst::measurement::AudioFileError;
+    using fmvst::measurement::AudioFileReader;
+
+    const auto root = std::filesystem::temp_directory_path() /
+        L"pure-piano-native-measurement-audio";
+    std::error_code filesystemError;
+    std::filesystem::remove_all(root, filesystemError);
+    std::filesystem::create_directories(root, filesystemError);
+    if (filesystemError)
+        return fail("could not create temporary test folder");
+
+    const auto wavePath = root / L"피아노-440.wav";
+    const auto compandedPath = root / L"companded-ulaw.wav";
+    const auto fakeMp3Path = root / L"not-really-mp3.mp3";
+    const auto ncwPath = root / L"unsupported-sample.ncw";
+
+    if (!writeWave(wavePath, 1, 16, 4800))
+        return fail("could not write PCM16 WAV fixture");
+    if (!writeWave(compandedPath, 7, 8, 256))
+        return fail("could not write μ-law WAV fixture");
+    if (!writeWave(fakeMp3Path, 1, 16, 128))
+        return fail("could not write extension-validation fixture");
+
+    AudioFileError error;
+    auto reader = AudioFileReader::open(wavePath, error);
+    if (!check(reader != nullptr, "PCM16 WAV was not opened: " + error.message))
+        return 1;
+
+    const auto& info = reader->info();
+    if (!check(info.frames == 4800, "incorrect WAV frame count") ||
+        !check(info.sampleRate == 48000, "incorrect WAV sample rate") ||
+        !check(info.channels == 1, "incorrect WAV channel count") ||
+        !check(info.bitsPerSample == 16, "incorrect WAV bit depth") ||
+        !check(info.encoding == AudioEncoding::Pcm16, "incorrect PCM encoding"))
+        return 1;
+
+    constexpr std::uint64_t blockFrames = 257;
+    std::vector<double> samples(static_cast<std::size_t>(blockFrames));
+    std::uint64_t framesRead = 0;
+    if (!reader->readFrames(samples.data(), blockFrames, framesRead, error))
+        return fail("could not decode PCM block: " + error.message);
+    if (!check(framesRead == blockFrames, "short read before end-of-file") ||
+        !check(reader->tellFrame() == blockFrames, "reader frame cursor did not advance"))
+        return 1;
+
+    double peak = 0.0;
+    double sumSquares = 0.0;
+    for (double value : samples) {
+        if (!check(std::isfinite(value), "decoder returned a non-finite sample"))
+            return 1;
+        peak = std::max(peak, std::abs(value));
+        sumSquares += value * value;
+    }
+    const double rms = std::sqrt(sumSquares / samples.size());
+    if (!check(peak > 0.55 && peak < 0.65, "PCM conversion did not normalize to [-1, 1]") ||
+        !check(rms > 0.30 && rms < 0.55, "decoded sine-wave RMS is outside expected range"))
+        return 1;
+
+    if (!reader->seekFrame(0, error))
+        return fail("could not seek to the start: " + error.message);
+    if (!check(reader->tellFrame() == 0, "seek did not update frame cursor"))
+        return 1;
+    if (!reader->readFrames(samples.data(), blockFrames, framesRead, error) ||
+        !check(framesRead == blockFrames, "read after seek failed"))
+        return 1;
+
+    if (!reader->seekFrame(info.frames, error))
+        return fail("could not seek to end-of-file: " + error.message);
+    if (!reader->readFrames(samples.data(), blockFrames, framesRead, error) ||
+        !check(framesRead == 0, "read at end-of-file returned unexpected frames"))
+        return 1;
+
+    if (reader->readFrames(nullptr, 1, framesRead, error) ||
+        !check(error.code == "invalid-read-buffer", "null read buffer was not diagnosed"))
+        return 1;
+
+    reader.reset();
+    auto companded = AudioFileReader::open(compandedPath, error);
+    if (!check(companded == nullptr, "μ-law audio was accepted for precision measurement") ||
+        !check(error.code == "unsupported-audio-encoding" ||
+               error.code == "audio-header-invalid",
+               "μ-law rejection did not return a useful error"))
+        return 1;
+
+    auto fakeMp3 = AudioFileReader::open(fakeMp3Path, error);
+    if (!check(fakeMp3 == nullptr, "unsupported MP3 extension was accepted") ||
+        !check(error.code == "unsupported-extension",
+               "unsupported extension did not return a useful error"))
+        return 1;
+
+    auto ncw = AudioFileReader::open(ncwPath, error);
+    if (!check(ncw == nullptr, "NCW bypassed its dedicated decoder") ||
+        !check(error.code == "native-ncw-not-ported",
+               "NCW limitation was not explicitly diagnosed"))
+        return 1;
+
+    std::filesystem::remove_all(root, filesystemError);
+    std::cout << "Native measurement audio reader smoke test passed.\n";
+    return 0;
+}
