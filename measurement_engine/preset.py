@@ -61,6 +61,15 @@ def _fixed_floats(stream, values, expected: int, label: str) -> None:
         _f32(stream, value)
 
 
+def _sha256_file(path: Path, chunk_bytes: int = 1024 * 1024) -> str:
+    """Hash a generated preset incrementally without loading the file into RAM."""
+    digest = hashlib.sha256()
+    with path.open("rb") as stream:
+        for chunk in iter(lambda: stream.read(chunk_bytes), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
 
 def _write_utf8(stream, value: str, limit: int, label: str) -> None:
     encoded = str(value or "").encode("utf-8")
@@ -326,7 +335,7 @@ def write_preset(measurements, output: Path, preset_name: str,
             if actual_events != event_count or actual_microphones != microphone_count:
                 raise ValueError("acoustic model counts changed while serializing")
 
-    digest = hashlib.sha256(output.read_bytes()).hexdigest()
+    digest = _sha256_file(output)
     key_coverage = len({midi for midi, _ in keyed})
     velocity_profiles_per_key = {
         str(midi): count for midi, count in sorted(profiles_per_key.items())
@@ -459,6 +468,8 @@ def write_preset(measurements, output: Path, preset_name: str,
         "sha256": digest,
         "contains_pcm_audio": False,
     }
-    output.with_suffix(output.suffix + ".json").write_text(
-        json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
+    sidecar_path = output.with_suffix(output.suffix + ".json")
+    with sidecar_path.open("w", encoding="utf-8") as sidecar_stream:
+        json.dump(report, sidecar_stream, ensure_ascii=False, indent=2)
+        sidecar_stream.write("\\n")
     return report
