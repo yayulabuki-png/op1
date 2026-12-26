@@ -26,6 +26,7 @@ EVENT_ENVELOPE_TIMES = (
 )
 EVENT_BAND_COUNT = 24
 EVENT_MODE_COUNT = 12
+MAX_DECODED_EVENT_BYTES = 4 * 1024 ** 3
 EVENT_TYPES = frozenset({
     "key_down", "key_up", "hammer", "hammer_return",
     "pedal_sustain_down", "pedal_sustain_up",
@@ -36,7 +37,11 @@ EVENT_TYPES = frozenset({
 })
 
 
-def _read(payload: bytes | Path) -> tuple[np.memmap, int, tempfile.TemporaryDirectory]:
+def _read(
+    payload: bytes | Path,
+    *,
+    max_output_bytes: int = MAX_DECODED_EVENT_BYTES,
+) -> tuple[np.memmap, int, tempfile.TemporaryDirectory]:
     """Decode an event recording to a temporary float64 map in bounded chunks.
 
     The caller owns the returned mapping and temporary-directory handle and
@@ -64,6 +69,14 @@ def _read(payload: bytes | Path) -> tuple[np.memmap, int, tempfile.TemporaryDire
         raise ValueError(f"unsupported sample rate: {sample_rate}")
     if channels not in (1, 2) or frames < 64:
         raise ValueError("event recordings must be mono or stereo and non-empty")
+    if max_output_bytes <= 0:
+        raise ValueError("maximum decoded event size must be positive")
+    decoded_bytes = frames * channels * np.dtype(np.float64).itemsize
+    if decoded_bytes > max_output_bytes:
+        raise ValueError(
+            f"decoded event audio requires {decoded_bytes} bytes, exceeding "
+            f"the configured limit of {max_output_bytes} bytes"
+        )
 
     temporary_directory = tempfile.TemporaryDirectory(prefix="pure-piano-event-")
     audio = None
