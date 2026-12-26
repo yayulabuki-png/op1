@@ -34,6 +34,7 @@ if(WIN32)
 
   add_library(fmvst_measurement_audio STATIC
     "${CMAKE_CURRENT_SOURCE_DIR}/src/measurement/AudioFile.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/measurement/Profiles.cpp"
   )
   target_compile_features(fmvst_measurement_audio PUBLIC cxx_std_17)
   target_include_directories(fmvst_measurement_audio PUBLIC
@@ -279,6 +280,16 @@ if(BUILD_TESTING)
     )
     add_test(NAME piano_measurement_audio_smoke
       COMMAND piano_measurement_audio_tests
+    )
+
+    add_executable(piano_measurement_profiles_tests
+      tests/measurement_profiles_smoke.cpp
+    )
+    target_link_libraries(piano_measurement_profiles_tests PRIVATE
+      fmvst_measurement_audio
+    )
+    add_test(NAME piano_measurement_profiles_smoke
+      COMMAND piano_measurement_profiles_tests
     )
   endif()
 
