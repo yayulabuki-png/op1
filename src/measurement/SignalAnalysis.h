@@ -3,6 +3,8 @@
 #include "src/measurement/AudioFile.h"
 
 #include <atomic>
+#include <cstddef>
+#include <functional>
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -63,8 +65,8 @@ bool summarizeAudio(AudioFileReader& reader, AudioSummary& summary,
                     const std::atomic<bool>* cancel = nullptr,
                     const SignalAnalysisProgressCallback& progress = {});
 
-bool computeFrameRms(AudioFileReader& reader, FrameEnvelope& envelope,
-                     SignalAnalysisError& error,
+bool computeFrameRms(AudioFileReader& reader, AnalysisChannel channel,
+                     FrameEnvelope& envelope, SignalAnalysisError& error,
                      double frameMilliseconds = 2.5,
                      const std::atomic<bool>* cancel = nullptr,
                      const SignalAnalysisProgressCallback& progress = {});
