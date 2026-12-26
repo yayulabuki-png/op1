@@ -66,6 +66,31 @@ class MeasurementUiContractTests(unittest.TestCase):
         self.assertIn("The source recordings stay in this folder", PICKER.read_text(encoding="utf-8"))
         self.assertIn("CSV is only needed", PICKER.read_text(encoding="utf-8"))
 
+    def test_sfZ_mapping_prefers_the_bundled_native_worker(self):
+        standalone = UI_SOURCES[0].read_text(encoding="utf-8")
+        vst3 = UI_SOURCES[1].read_text(encoding="utf-8")
+        cli = (ROOT / "src" / "measurement" / "MeasurementCli.cpp").read_text(encoding="utf-8")
+        sfz = (ROOT / "src" / "measurement" / "Sfz.cpp").read_text(encoding="utf-8")
+        for source in (standalone, vst3):
+            with self.subTest(host="standalone" if source is standalone else "vst3"):
+                self.assertIn("useSfzMap", source)
+                self.assertIn('L" --sfz-map "', source)
+                self.assertIn("std::filesystem::exists(nativeWorker)", source)
+                self.assertIn("nativeMappingSupported", source)
+        self.assertIn('option == L"--sfz-map"', cli)
+        self.assertIn('option == "--sfz-map"', cli)
+        self.assertIn("prepareSfzProfiles(", cli)
+        self.assertIn("resamplePolyphase(", sfz)
+        self.assertIn("Overlapping SFZ velocity ranges", sfz)
+        self.assertIn("unsupported audio/playback opcodes", sfz)
+
+    def test_nka_remains_a_scoped_legacy_fallback_until_native_port(self):
+        standalone = UI_SOURCES[0].read_text(encoding="utf-8")
+        vst3 = UI_SOURCES[1].read_text(encoding="utf-8")
+        for source in (standalone, vst3):
+            self.assertIn('L" --kontakt-map "', source)
+            self.assertIn('mappingExtension == L".nka" || mappingExtension == L".NKA"', source)
+
     def test_dedicated_progress_window_is_shared_by_standalone_and_vst3(self):
         progress_ui = PROGRESS_UI.read_text(encoding="utf-8")
         for token in (
