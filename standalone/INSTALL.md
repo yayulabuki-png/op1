@@ -18,6 +18,6 @@ The standalone package includes the offline measurement module. To enable the Me
 py -3 -m pip install -r .\requirements-measurement.txt
 ```
 
-The Measurement menu accepts lossless WAV/WAVE, AIFF/AIFC, FLAC, CAF and AU notes and a Kontakt KSP-exported .nka zone map. Export mapping metadata with kontakt/PURE_PIANO_KONTAKT_ZONE_EXPORTER.ksp, then provide the authorized lossless audio folder. NKI/NCW containers are not decoded and library protection is not bypassed. See docs/KONTAKT_SAMPLE_MEASUREMENT.md.
+The Measurement menu accepts lossless WAV/WAVE, AIFF/AIFC, FLAC, CAF and AU notes, plus a conservative experimental subset of standalone NCW audio. Unsupported NCW signatures or block layouts are rejected. A Kontakt KSP-exported .nka zone map is optional; it supplies zone mapping metadata but does not extract audio. NKI/NKM/NKB/NKX instrument and library containers are not parsed, and library protection is not bypassed. See docs/KONTAKT_SAMPLE_MEASUREMENT.md.
 
 To uninstall, close the app and delete the extracted folder. User audio settings can be removed separately by deleting `%APPDATA%\\PURE PIANO\\settings.ini`.
