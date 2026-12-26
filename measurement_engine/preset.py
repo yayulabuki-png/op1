@@ -471,5 +471,5 @@ def write_preset(measurements, output: Path, preset_name: str,
     sidecar_path = output.with_suffix(output.suffix + ".json")
     with sidecar_path.open("w", encoding="utf-8") as sidecar_stream:
         json.dump(report, sidecar_stream, ensure_ascii=False, indent=2)
-        sidecar_stream.write("\\n")
+        sidecar_stream.write("\n")
     return report
