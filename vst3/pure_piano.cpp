@@ -1511,9 +1511,11 @@ private:
         GetExitCodeProcess(measurementProcess_, &measurementExitCode_);
         CloseHandle(measurementProcess_);
         measurementProcess_ = nullptr;
-        measurementProgressWindow_.close();
         if (measurementExitCode_ != 0) {
             setStatus(L"Measurement failed. Review measurement-engine-vst3.log.");
+            measurementProgressWindow_.setHostResult(
+                L"Audio measurement failed. Check measurement-engine-vst3.log next to the chosen preset.",
+                true);
             MessageBoxW(hwnd_,
                 L"Audio measurement failed. Check measurement-engine-vst3.log next to the chosen preset.",
                 L"PURE PIANO Measurement", MB_OK | MB_ICONWARNING);
@@ -1523,12 +1525,15 @@ private:
         if (!processor_->loadMeasuredPresetFromFile(measurementOutputPath_, &error)) {
             setStatus(L"Preset was generated but could not be activated.");
             const std::wstring detail(error.begin(), error.end());
+            measurementProgressWindow_.setHostResult(detail, true);
             MessageBoxW(hwnd_, detail.c_str(), L"PURE PIANO Measurement",
                         MB_OK | MB_ICONERROR);
             return;
         }
-        setStatus((L"Measured tone active: " +
-                   measurementOutputPath_.filename().wstring()).c_str());
+        const std::wstring status = L"Measured tone active: " +
+            measurementOutputPath_.filename().wstring();
+        setStatus(status.c_str());
+        measurementProgressWindow_.setHostResult(status, false);
     }
 
     void setStatus(const wchar_t* text) {
