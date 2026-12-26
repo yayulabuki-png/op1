@@ -1,5 +1,6 @@
 #include "src/measurement/AudioFile.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <filesystem>
