@@ -265,7 +265,7 @@ private:
         makeLabel(L"MEASUREMENT STAGE", kPadding, 18, width, 18);
         stageLabel_ = makeLabel(L"Preparing library…", kPadding, 38, width, 25);
         progressBar_ = CreateWindowExW(0, PROGRESS_CLASSW, L"",
-            WS_CHILD | WS_VISIBLE | PBS_SMOOTH,
+            WS_CHILD | WS_VISIBLE | PBS_SMOOTH | PBS_MARQUEE,
             kPadding, 72, width, 20, window_, nullptr,
             GetModuleHandleW(nullptr), nullptr);
         SendMessageW(progressBar_, PBM_SETRANGE32, 0, 1000);
@@ -310,8 +310,15 @@ private:
             setText(fileLabel_, state.currentFile);
         wchar_t note[96] {};
         if (state.midi >= 0 && state.velocity >= 0) {
-            swprintf_s(note, L"MIDI key: %d     Velocity: %d",
-                state.midi, state.velocity);
+            static const wchar_t* names[] = {
+                L"C", L"C#", L"D", L"D#", L"E", L"F",
+                L"F#", L"G", L"G#", L"A", L"A#", L"B"
+            };
+            wchar_t noteName[16] {};
+            swprintf_s(noteName, L"%ls%d", names[state.midi % 12],
+                       state.midi / 12 - 1);
+            swprintf_s(note, L"Key: %d (%ls)     Velocity: %d",
+                state.midi, noteName, state.velocity);
         } else {
             swprintf_s(note, L"Note / velocity: —");
         }
