@@ -11,6 +11,7 @@ contain measured synthesis parameters only (no PCM audio).
 - Also reads a conservative experimental subset of standalone `.ncw` audio using the bounded-memory block decoder.
   The NCW decoder writes a float64 output map of 8 bytes per sample value and refuses outputs larger than 4 GiB by default. It accepts only a fixed 120-byte header followed immediately by the block-offset table; extended/unknown header layouts are rejected. The caller's output path must not already exist. It is not a general Kontakt library parser; unsupported signatures, block widths, flags or malformed tables are rejected rather than guessed. Real-world compatibility is limited to the exact validated layouts and should be checked against an authorized sample before batch use.
 - NCW support applies to the basic --input-dir folder workflow only. Automatic worker selection estimates decoded NCW map size from the file header rather than compressed file size. JSON-manifest/microphone-event analysis and the Kontakt zone-map transformation still require SoundFile-readable WAV/AIFF/FLAC/CAF/AU sources.
+- For SFZ sample libraries, select the .sfz map directly with --sfz-map; no mapping CSV is needed. The reader expands static key/velocity regions, applies root-key pitch shift and supported tune, transpose, volume, offset, and inherited control/global/master/group opcodes, then measures the resulting note profiles. Sample paths must resolve inside the selected library folder. SFZ maps using round-robin, sequence, random, switch, or overlapping same-key/velocity layers are rejected instead of silently collapsed; expand them to static regions first. #include files are supported inside the selected library folder; #define macros are not yet supported.
 - Prefer dry, isolated, unlooped single-note recordings with the full attack
   and decay. Stereo is recommended; mono is accepted.
 - Supports 22.05–192 kHz mono/stereo input and preserves the source sample rate. Linear PCM and floating-point sources are converted to float64 for analysis; companded/adaptive codecs are rejected. 44.1 or 48 kHz dry recordings are recommended.
@@ -18,7 +19,7 @@ contain measured synthesis parameters only (no PCM audio).
 - Filenames may use the Meta Piano convention (with WAV, AIFF, AIF or NCW
   extensions), for example INSPiano_Vel01_C3_01.wav, C3_v1.wav, C3_vel80.wav,
   C3_layer3.wav, or MIDI60_vel80.wav.
-- For other filename schemes, the basic single-capture CLI can use a CSV with columns file,midi,layer. For a full multi-capture library (multiple microphones and mechanical-event takes), use the JSON manifest workflow below.
+- For non-SFZ audio folders whose filenames do not identify MIDI key and velocity, the basic single-capture CLI can still use a CSV with columns file,midi,velocity (or layer). For a full multi-capture library (multiple microphones and mechanical-event takes), use the JSON manifest workflow below.
 
 ## Large multi-microphone / event library
 
