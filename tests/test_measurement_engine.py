@@ -138,12 +138,14 @@ class StreamingAudioInputTests(unittest.TestCase):
             finally:
                 mapped._mmap.close()
 
-    def test_memmap_analysis_channel_preserves_mid_side_selection(self):
+    def test_memmap_analysis_channel_preserves_mid_and_side_views(self):
         sample_rate = 48000
         time = np.arange(4097, dtype=np.float64) / sample_rate
-        anti_phase = np.sin(2.0 * np.pi * 440.0 * time)
-        audio_values = np.column_stack((anti_phase, -0.9 * anti_phase))
-        expected_side = 0.95 * anti_phase
+        left = np.sin(2.0 * np.pi * 440.0 * time)
+        right = -0.9 * left
+        audio_values = np.column_stack((left, right))
+        expected_mid = 0.05 * left
+        expected_side = 0.95 * left
 
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -153,20 +155,31 @@ class StreamingAudioInputTests(unittest.TestCase):
             )
             audio[:] = audio_values
             audio.flush()
+            derived = []
             try:
                 summary = analysis._summarize_audio(audio, channels=2, chunk_frames=127)
                 channel = max(summary["channel_rms"], key=summary["channel_rms"].get)
-                mono = analysis._analysis_channel_view(audio, channel, root)
-                self.assertEqual(channel, "side")
-                np.testing.assert_allclose(mono, expected_side, rtol=0.0, atol=1e-15)
-                self.assertLess(summary["channel_rms"]["mid"], 1e-14)
+                selected = analysis._analysis_channel_view(audio, channel, root)
+                derived.append(selected)
+                self.assertEqual(channel, "left")
+                np.testing.assert_array_equal(selected, left)
+
+                mid = analysis._analysis_channel_view(audio, "mid", root)
+                derived.append(mid)
+                side = analysis._analysis_channel_view(audio, "side", root)
+                derived.append(side)
+                np.testing.assert_allclose(mid, expected_mid, rtol=0.0, atol=1e-15)
+                np.testing.assert_allclose(side, expected_side, rtol=0.0, atol=1e-15)
+                self.assertLess(summary["channel_rms"]["mid"], 0.06)
                 self.assertAlmostEqual(
                     summary["channel_rms"]["side"],
                     0.95 * summary["channel_rms"]["left"],
                     places=14,
                 )
-                mono._mmap.close()
             finally:
+                for mapped in derived:
+                    if isinstance(mapped, np.memmap):
+                        mapped._mmap.close()
                 audio._mmap.close()
 
     def test_path_and_in_memory_analysis_produce_equivalent_metrics(self):
