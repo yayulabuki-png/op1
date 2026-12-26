@@ -1,4 +1,6 @@
 #include "src/engine/PresetFile.h"
+#include "src/engine/KontaktPlayback.h"
+#include "src/measurement/Sha256.h"
 
 #include <algorithm>
 #include <cmath>
@@ -104,7 +106,8 @@ bool runWorker(const std::filesystem::path& executable,
                const std::filesystem::path& output,
                const std::filesystem::path& progress,
                std::string& failure,
-               const std::filesystem::path& sfzMap = {}) {
+               const std::filesystem::path& sfzMap = {},
+               const std::filesystem::path& kontaktMap = {}) {
     std::wstring command = quoteArgument(executable.wstring());
     command += L" --input " + quoteArgument(input.wstring());
     command += L" --output " + quoteArgument(output.wstring());
@@ -112,6 +115,8 @@ bool runWorker(const std::filesystem::path& executable,
     command += L" --progress " + quoteArgument(progress.wstring());
     if (!sfzMap.empty())
         command += L" --sfz-map " + quoteArgument(sfzMap.wstring());
+    if (!kontaktMap.empty())
+        command += L" --kontakt-map " + quoteArgument(kontaktMap.wstring());
     std::vector<wchar_t> mutableCommand(command.begin(), command.end());
     mutableCommand.push_back(L'\0');
 
@@ -204,6 +209,17 @@ int wmain(int argc, wchar_t** argv) {
         if (auditJson.find(token) == std::string::npos)
             return fail("native CLI audit sidecar is missing: " + token);
     }
+    std::string expectedPresetHash, hashError;
+    std::string expectedSourceHash;
+    if (!fmvst::measurement::sha256File(output, expectedPresetHash, hashError) ||
+        !fmvst::measurement::sha256File(input / L"A4_vel80.wav",
+                                       expectedSourceHash, hashError))
+        return fail("could not calculate E2E SHA-256 expectations: " + hashError);
+    if (auditJson.find("\"sha256\": \"" + expectedPresetHash + "\"") ==
+            std::string::npos ||
+        auditJson.find("\"A4_vel80.wav\": \"" + expectedSourceHash + "\"") ==
+            std::string::npos)
+        return fail("native CLI audit report SHA-256 values do not match source files");
     if (!std::filesystem::exists(progress))
         return fail("native CLI did not publish the progress JSON");
     std::ifstream progressStream(progress, std::ios::binary);
@@ -290,7 +306,55 @@ int wmain(int argc, wchar_t** argv) {
             sfzBytes.data(), sfzBytes.size(), &sfzLoaderError))
         return fail("runtime loader rejected native SFZ preset: " + sfzLoaderError);
 
+    const auto kontaktMap = input / L"Grand Piano.nka";
+    {
+        std::ofstream map(kontaktMap, std::ios::binary | std::ios::trunc);
+        map << "PURE_PIANO_KONTAKT_MAP|1\n"
+            << "ZONE|1|42|A4_vel80.wav|.wav|69|69|69|1|127|0|0|0|0|0|0|0|1|0|0|0|48000\n";
+        if (!map.good())
+            return fail("could not create the KSP Kontakt zone-map CLI fixture");
+    }
+    const auto kontaktOutput =
+        root / L"Output Preset" / L"Native Kontakt.fmpreset";
+    const auto kontaktProgress =
+        root / L"Output Preset" / L"Native Kontakt.progress.json";
+    workerError.clear();
+    if (!runWorker(worker, input, kontaktOutput, kontaktProgress,
+                   workerError, {}, kontaktMap))
+        return fail("native Kontakt CLI invocation failed: " + workerError);
+    if (!std::filesystem::exists(kontaktOutput) ||
+        !std::filesystem::exists(kontaktProgress))
+        return fail("native Kontakt CLI did not create preset/progress output");
+    auto kontaktAuditPath = kontaktOutput;
+    kontaktAuditPath += ".json";
+    if (!std::filesystem::exists(kontaktAuditPath))
+        return fail("native Kontakt CLI did not create the audit sidecar");
+    std::ifstream kontaktAuditStream(kontaktAuditPath, std::ios::binary);
+    std::string kontaktAuditJson;
+    kontaktAuditJson.assign(
+        std::istreambuf_iterator<char>{kontaktAuditStream},
+        std::istreambuf_iterator<char>{});
+    if (kontaktAuditJson.find("\"mapping_file\": \"Grand Piano.nka\"") ==
+            std::string::npos ||
+        kontaktAuditJson.find("\"A4_vel80.wav\"") == std::string::npos)
+        return fail("native Kontakt audit report omitted KSP mapping/source provenance");
+    auto kontaktBankPath = kontaktOutput;
+    kontaktBankPath.replace_extension(".kontaktbank");
+    std::ifstream kontaktBankStream(kontaktBankPath, std::ios::binary);
+    std::vector<char> kontaktBankBytes;
+    kontaktBankBytes.assign(
+        std::istreambuf_iterator<char>{kontaktBankStream},
+        std::istreambuf_iterator<char>{});
+    std::string kontaktBankError;
+    auto kontaktBank = fmvst::KontaktPlaybackBank::load(
+        kontaktBankBytes.data(), kontaktBankBytes.size(), &kontaktBankError);
+    if (!kontaktBank || kontaktBank->zones.size() != 1 ||
+        kontaktBank->samples.size() != 1 ||
+        kontaktBank->zones.front().rootKey != 69)
+        return fail("native Kontakt CLI bank did not reload through the runtime parser: " +
+            kontaktBankError);
+
     std::filesystem::remove_all(root, ec);
-    std::cout << "Native measurement CLI filename and SFZ end-to-end tests passed.\n";
+    std::cout << "Native measurement CLI filename, SFZ and Kontakt end-to-end tests passed.\n";
     return 0;
 }
