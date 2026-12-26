@@ -1429,7 +1429,7 @@ def write_measurement_details(
             if index:
                 stream.write(",")
             json.dump(measurement_detail_record(item), stream, **encoder_options)
-        stream.write("]}\\n")
+        stream.write("]}\n")
 
 
 def main():
