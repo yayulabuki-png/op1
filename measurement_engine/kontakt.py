@@ -31,6 +31,7 @@ KONTAKT_AUDIO_SUPPORTED = SUPPORTED - {".ncw"}
 KONTAKT_CACHE_BYTES = 256 * 1024 * 1024
 KONTAKT_MAX_SOURCE_DECODED_BYTES = 128 * 1024 * 1024
 KONTAKT_MAX_TRANSFORMED_AUDIO_BYTES = 256 * 1024 * 1024
+KONTAKT_MAX_TEMPORARY_AUDIO_BYTES = 4 * 1024 ** 3
 
 MAP_MAGIC = ("PURE_PIANO_KONTAKT_MAP", "1")
 ZONE_FIELDS = 22
@@ -649,6 +650,7 @@ def measure_kontakt_zone_map(
         expanded_metadata = []
         source_hashes: dict[str, str] = {}
         sample_cache = _DecodedSampleCache()
+        temporary_audio_bytes = 0
         for zone, midi, velocity in expanded:
             source = sample_paths[zone["zone_id"]]
             decoded_sample = sample_cache.get(source)
@@ -660,6 +662,12 @@ def measure_kontakt_zone_map(
             transformed = _apply_zone_playback(
                 source, destination, zone, midi, decoded_sample
             )
+            temporary_audio_bytes += destination.stat().st_size
+            if temporary_audio_bytes > KONTAKT_MAX_TEMPORARY_AUDIO_BYTES:
+                raise ValueError(
+                    "Kontakt zone analysis temporary WAV assets exceed the "
+                    f"{KONTAKT_MAX_TEMPORARY_AUDIO_BYTES}-byte total disk limit."
+                )
             source_hashes[str(source.relative_to(root)).replace("\\", "/")] = (
                 transformed["source_sha256"]
             )
@@ -786,6 +794,7 @@ def measure_kontakt_zone_map(
         "source_decode_cache_misses": sample_cache.misses,
         "source_decode_cache_evictions": sample_cache.evictions,
         "source_decode_cache_bytes": sample_cache.current_bytes,
+        "temporary_analysis_audio_bytes": temporary_audio_bytes,
         "source_audio_decode_reused": True,
     }
     report["acoustic_sidecar_sha256"] = sha256_file(sidecar_path)
