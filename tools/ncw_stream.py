@@ -190,7 +190,7 @@ def decode_ncw_to_memmap(source_path: str | os.PathLike,
                 group_end = h["data_offset"] + end
                 stream.seek(h["data_offset"] + group_start_offset)
                 channel_data = []
-                is_mid_side = False
+                is_mid_side = None
 
                 for channel_index in range(h["channels"]):
                     base, bits, flags = _read_subblock_header(stream)
@@ -202,8 +202,11 @@ def decode_ncw_to_memmap(source_path: str | os.PathLike,
                         detected_float = block_float
                     elif block_float != detected_float:
                         raise NcwDecodeError("sample format changes between channel blocks")
-                    if channel_index == 0:
-                        is_mid_side = bool(flags & 0x1)
+                    channel_mid_side = bool(flags & 0x1)
+                    if is_mid_side is None:
+                        is_mid_side = channel_mid_side
+                    elif channel_mid_side != is_mid_side:
+                        raise NcwDecodeError("mid/side flag changes between channel blocks")
                     channel_data.append(
                         _decode_subblock(stream, base, bits, h["depth"], block_float)
                     )
