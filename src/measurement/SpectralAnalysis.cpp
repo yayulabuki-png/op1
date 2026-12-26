@@ -291,10 +291,10 @@ bool peakInBand(const SpectralProfile& spectrum, double centreHz,
     const double lowerHz = std::max(0.0, centreHz - toleranceHz);
     const double upperHz = centreHz + toleranceHz;
     const auto lower = static_cast<std::size_t>(std::max(
-        1.0, std::floor(lowerHz / spectrum.frequencyResolution)));
+        1.0, std::ceil(lowerHz / spectrum.frequencyResolution)));
     const auto upper = static_cast<std::size_t>(std::min(
         static_cast<double>(spectrum.amplitude.size() - 1),
-        std::ceil(upperHz / spectrum.frequencyResolution)));
+        std::floor(upperHz / spectrum.frequencyResolution) + 1.0));
     if (upper <= lower + 1)
         return false;
 
@@ -471,13 +471,13 @@ UnisonSpread twoPeakSpread(const SpectralProfile& spectrum,
     const auto& amplitude = spectrum.amplitude;
     const std::size_t lower = std::max<std::size_t>(2,
         static_cast<std::size_t>(std::max(
-            0.0, std::floor((centreHz - toleranceHz) /
+            0.0, std::ceil((centreHz - toleranceHz) /
                             spectrum.frequencyResolution))));
     const std::size_t upper = std::min(
         amplitude.size() > 2 ? amplitude.size() - 2 : 0,
         static_cast<std::size_t>(std::max(
-            0.0, std::ceil((centreHz + toleranceHz) /
-                           spectrum.frequencyResolution))));
+            0.0, std::floor((centreHz + toleranceHz) /
+                           spectrum.frequencyResolution) + 1.0)));
     if (upper <= lower)
         return result;
 
