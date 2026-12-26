@@ -1427,6 +1427,9 @@ private:
             return;
         const bool hasMapping = !mapping.empty();
 
+        std::filesystem::path progressPath = output;
+        progressPath += L".progress.json";
+        DeleteFileW(progressPath.c_str());
         const auto resources = resourcesDirectory();
         const auto nativeWorker = resources / L"pure_piano_measurement_cli.exe";
         const auto script = resources / L"measurement_engine" / L"cli.py";
@@ -1483,9 +1486,6 @@ private:
 
         measurementOutputPath_ = output;
         measurementLogPath_ = output.parent_path() / L"measurement-engine-vst3.log";
-        std::filesystem::path progressPath = output;
-        progressPath += L".progress.json";
-        DeleteFileW(progressPath.c_str());
         SECURITY_ATTRIBUTES security {};
         security.nLength = sizeof(security);
         security.bInheritHandle = TRUE;
