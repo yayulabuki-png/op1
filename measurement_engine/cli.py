@@ -345,7 +345,7 @@ def measure_folder(input_dir: Path, output: Path, preset_name: str,
     report_path = output.with_suffix(output.suffix + ".json")
     with report_path.open("w", encoding="utf-8") as report_stream:
         json.dump(report, report_stream, ensure_ascii=False, indent=2)
-        report_stream.write("\\n")
+        report_stream.write("\n")
     return report
 
 def main(argv=None) -> int:
