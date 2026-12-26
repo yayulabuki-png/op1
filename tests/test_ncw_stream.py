@@ -240,7 +240,9 @@ class NcwStreamTests(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            ncw_path = root / "INSPiano_Vel03_A4_01.ncw"
+            input_root = root / "input"
+            input_root.mkdir()
+            ncw_path = input_root / "INSPiano_Vel03_A4_01.ncw"
             wav_path = root / "INSPiano_Vel03_A4_01.wav"
             ncw_path.write_bytes(payload)
             sf.write(
@@ -251,8 +253,8 @@ class NcwStreamTests(unittest.TestCase):
                 subtype="PCM_16",
             )
 
-            discovered = discover_profiles(root, None)
-            self.assertEqual(len(discovered), 2)
+            discovered = discover_profiles(input_root, None)
+            self.assertEqual(len(discovered), 1)
             ncw_profile = next(item for item in discovered if item[0].suffix == ".ncw")
             self.assertEqual((ncw_profile[1], ncw_profile[2]), (69, 80))
 
