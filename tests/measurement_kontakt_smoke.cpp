@@ -206,6 +206,27 @@ int main() {
         noCycle.zones[1].roundRobinClass != 0)
         return fail("Kontakt non-cycling groups were incorrectly assigned round-robin classes");
 
+    const auto outsideMap = parent / L"Stale Absolute Path.nka";
+    const auto outsideSource = parent / L"Outside Kontakt.wav";
+    const auto authorizedCopy = samples / L"Outside Kontakt.wav";
+    if (!writeTone(outsideSource, 2048) ||
+        !writeTone(authorizedCopy, 2048))
+        return fail("could not create stale-path source and authorized PCM export");
+    const auto staleAbsolutePath = outsideSource.u8string();
+    if (!writeMap(outsideMap, staleAbsolutePath))
+        return fail("could not create stale absolute Kontakt map");
+    options.mapPath = outsideMap;
+    const auto remapped = prepareKontaktProfiles(options);
+    if (!remapped.success || remapped.zones.size() != 2)
+        return fail(remapped.errors.empty()
+            ? "absolute Kontakt path did not resolve to its unique authorized export"
+            : remapped.errors.front());
+    std::error_code canonicalError;
+    const auto expectedAuthorized = std::filesystem::canonical(
+        authorizedCopy, canonicalError);
+    if (canonicalError || remapped.zones.front().resolvedSample != expectedAuthorized)
+        return fail("stale absolute Kontakt path was not mapped inside the selected folder");
+
     const auto traversalMap = parent / L"Path Escape.nka";
     const auto outside = parent / L"Outside.wav";
     if (!writeTone(outside, 1024) ||
