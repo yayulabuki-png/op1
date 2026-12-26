@@ -393,9 +393,13 @@ class NcwStreamTests(unittest.TestCase):
             self.assertEqual(measured["partials"], reference["partials"])
 
             preset_path = root / "Measured-NCW.fmpreset"
-            report = measure_folder(
-                input_root, preset_path, "Measured NCW", None, None, workers=1
-            )
+            with mock.patch.object(
+                Path, "write_text",
+                side_effect=AssertionError("whole-string measurement reports are forbidden"),
+            ):
+                report = measure_folder(
+                    input_root, preset_path, "Measured NCW", None, None, workers=1
+                )
             self.assertTrue(preset_path.is_file())
             self.assertTrue(preset_path.with_suffix(".fmpreset.json").is_file())
             self.assertEqual(report["measurement_runtime"]["parallel_strategy"], "serial")
