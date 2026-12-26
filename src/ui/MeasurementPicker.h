@@ -305,8 +305,21 @@ inline PreflightAction showPreflight(HWND owner,
         L"SFZ already contains its own mapping. CSV is only needed when file names do not identify MIDI notes or velocity layers.";
     config.pszFooterIcon = TD_INFORMATION_ICON;
 
+    using TaskDialogIndirectFunction =
+        HRESULT (WINAPI *)(const TASKDIALOGCONFIG*, int*, int*, BOOL*);
+    // Resolve the v6 entry point at runtime: hosts without a Common Controls
+    // v6 activation context can still use the MessageBox fallback below.
+    HMODULE commonControls = LoadLibraryW(L"comctl32.dll");
+    const auto showTaskDialog = commonControls != nullptr
+        ? reinterpret_cast<TaskDialogIndirectFunction>(
+              GetProcAddress(commonControls, "TaskDialogIndirect"))
+        : nullptr;
     int selected = IDCANCEL;
-    if (FAILED(TaskDialogIndirect(&config, &selected, nullptr, nullptr))) {
+    const HRESULT dialogResult = showTaskDialog != nullptr
+        ? showTaskDialog(&config, &selected, nullptr, nullptr) : E_NOTIMPL;
+    if (commonControls != nullptr)
+        FreeLibrary(commonControls);
+    if (FAILED(dialogResult)) {
         // Older hosts without the Common Controls v6 task dialog still get a
         // clear, usable confirmation rather than an empty or dead wizard.
         const std::wstring fallback = content +
