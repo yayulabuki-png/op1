@@ -358,6 +358,11 @@ if(BUILD_TESTING)
     target_link_libraries(piano_measurement_audio_tests PRIVATE
       fmvst_measurement_audio
     )
+    if(MSVC)
+      # The acoustic-analysis smoke path exercises the same large partial
+      # trajectory work arrays as the native measurement worker.
+      target_link_options(piano_measurement_audio_tests PRIVATE "/STACK:8388608")
+    endif()
     add_test(NAME piano_measurement_audio_smoke
       COMMAND piano_measurement_audio_tests
     )
