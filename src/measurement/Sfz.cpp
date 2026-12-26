@@ -723,7 +723,7 @@ double besselI0(double value) noexcept {
     return (std::exp(x) / std::sqrt(x)) *
         (0.39894228 + y * (0.01328592 + y * (0.00225319 +
         y * (-0.00157565 + y * (0.00916281 + y * (-0.02057706 +
-        y * (0.02635537 + y * (-0.01647633 + y * 0.00392377)))))));
+        y * (0.02635537 + y * (-0.01647633 + y * 0.00392377))))))));
 }
 
 double sinc(double value) noexcept {
