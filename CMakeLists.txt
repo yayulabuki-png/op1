@@ -43,6 +43,7 @@ if(WIN32)
       "${CMAKE_CURRENT_SOURCE_DIR}/src/measurement/NoteAnalysis.cpp"
       "${CMAKE_CURRENT_SOURCE_DIR}/src/measurement/PresetWriter.cpp"
       "${CMAKE_CURRENT_SOURCE_DIR}/src/measurement/Sfz.cpp"
+      "${CMAKE_CURRENT_SOURCE_DIR}/src/measurement/KontaktMap.cpp"
     )
     target_compile_features(fmvst_measurement_audio PUBLIC cxx_std_17)
     target_include_directories(fmvst_measurement_audio PUBLIC
