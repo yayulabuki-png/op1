@@ -76,7 +76,7 @@ needed only for pitch-rate conversion when `--kontakt-map` is explicitly used.
 Then:
 
 ```powershell
-python -m measurement_engine.cli --input-dir .\\kontakt-export --mapping .\\sample-map.csv --output .\\Presets\\Warm-Upright.fmpreset --name "Warm Upright" --body-modes .\\MetaPianoBodyModes.json
+python -m measurement_engine.cli --input-dir .\\MyPianoSamples --mapping .\\sample-map.csv --output .\\Presets\\Warm-Upright.fmpreset --name "Warm Upright" --body-modes .\\MetaPianoBodyModes.json
 ```
 
 When the source filenames follow a supported convention, omit `--mapping`.
