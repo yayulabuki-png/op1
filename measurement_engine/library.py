@@ -412,7 +412,7 @@ def measure_library_manifest(
     sidecar_path = output.with_suffix(output.suffix + ".acoustics.json")
     with sidecar_path.open("w", encoding="utf-8") as sidecar_stream:
         json.dump(sidecar, sidecar_stream, ensure_ascii=False, indent=2)
-        sidecar_stream.write("\\n")
+        sidecar_stream.write("\n")
     report["acoustic_sidecar_file"] = sidecar_path.name
     report["microphone_count"] = len(microphone_profiles)
     report["microphone_pair_measurement_count"] = len(microphone_pairs)
@@ -434,7 +434,7 @@ def measure_library_manifest(
     report_path = output.with_suffix(output.suffix + ".json")
     with report_path.open("w", encoding="utf-8") as report_stream:
         json.dump(report, report_stream, ensure_ascii=False, indent=2)
-        report_stream.write("\\n")
+        report_stream.write("\n")
     return report
 
 
