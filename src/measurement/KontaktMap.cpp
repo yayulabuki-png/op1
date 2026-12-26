@@ -549,7 +549,9 @@ KontaktMapResult prepareKontaktProfiles(
     std::map<std::uint32_t, std::vector<std::uint32_t>> groupsByClass;
     for (const auto& item : zones) {
         const auto group = groupClasses.find(item.second.groupIndex);
-        if (group != groupClasses.end() && group->second != 0)
+        // The KSP exporter emits GROUP records only for cycle-round-robin
+        // groups. Class zero is a valid first Kontakt cycle class.
+        if (group != groupClasses.end())
             groupsByClass[group->second].push_back(item.second.groupIndex);
     }
     for (auto& item : groupsByClass) {
