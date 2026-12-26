@@ -34,8 +34,8 @@ jobs:
       - name: Install Meta Piano measurement tools
         run: python -m pip install -r requirements-measurement.txt
 
-      # Only optional Kontakt zone pitch conversion uses SciPy.
-      - name: Install optional Kontakt measurement test dependency
+      # Only optional SFZ/Kontakt pitch-transform workflows use SciPy.
+      - name: Install optional pitch-transform test dependency
         run: python -m pip install -r requirements-kontakt.txt
 
       - name: Test measurement analysis and pure-synthesis contract
