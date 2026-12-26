@@ -1543,6 +1543,14 @@ private:
             launchError = measurementLaunchError;
         }
 
+        if (exitCode == 5) {
+            setStatus(L"Measurement cancelled; the previous tone remains active.");
+            measurementProgressWindow.setHostResult(
+                L"Measurement cancelled. The existing preset was not changed.",
+                false);
+            return;
+        }
+
         if (exitCode != 0) {
             wchar_t message[1024] {};
             if (launchError != ERROR_SUCCESS) {
