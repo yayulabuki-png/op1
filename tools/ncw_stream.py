@@ -89,6 +89,17 @@ def _parse_header(
     }
 
 
+def estimate_ncw_decoded_bytes(
+    source_path: str | os.PathLike,
+    max_output_bytes: int = 4 * 1024 ** 3,
+) -> int:
+    """Estimate file-backed decoder output size without reading audio blocks."""
+    source = Path(source_path)
+    with source.open("rb") as stream:
+        header = _parse_header(stream, source.stat().st_size, max_output_bytes)
+    return header["frames"] * header["channels"] * np.dtype(np.float64).itemsize
+
+
 def _validate_offset_table(stream: BinaryIO, header) -> None:
     """Validate adjacent offsets in O(1) auxiliary memory."""
     stream.seek(header["table_offset"])
