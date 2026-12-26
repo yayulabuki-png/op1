@@ -17,7 +17,6 @@ from typing import Any
 
 import numpy as np
 import soundfile as sf
-from scipy.signal import resample_poly
 
 from . import LOSSLESS_AUDIO_SUBTYPES
 
@@ -448,6 +447,13 @@ def _render_profile(
                 f"{projected_bytes} bytes; the SFZ profile limit is "
                 f"{SFZ_MAX_PROFILE_BYTES} bytes"
             )
+        try:
+            from scipy.signal import resample_poly
+        except ImportError as exc:
+            raise ValueError(
+                "SFZ pitch/tune mapping requires SciPy. Install the optional "
+                "dependency with: python -m pip install -r requirements-kontakt.txt"
+            ) from exc
         audio = resample_poly(
             audio, up=fraction.denominator, down=fraction.numerator, axis=0
         ).astype(np.float64, copy=False)
