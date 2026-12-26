@@ -256,17 +256,6 @@ double median(std::vector<double> values) {
         : 0.5 * (values[middle - 1] + values[middle]);
 }
 
-const char* analysisChannelName(AnalysisChannel channel) noexcept {
-    switch (channel) {
-    case AnalysisChannel::Mono: return "mono";
-    case AnalysisChannel::Mid: return "mid";
-    case AnalysisChannel::Left: return "left";
-    case AnalysisChannel::Right: return "right";
-    case AnalysisChannel::Side: return "side";
-    default: return "unknown";
-    }
-}
-
 bool writeAuditSidecar(const std::vector<StableNoteAnalysis>& measurements,
                        const PresetWriteOptions& options,
                        PresetWriteReport& report,
