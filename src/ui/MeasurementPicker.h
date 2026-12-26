@@ -115,14 +115,13 @@ inline bool chooseFolder(std::filesystem::path& folder, HWND owner,
     DWORD options = 0;
     if (FAILED(dialog->GetOptions(&options)))
         return false;
-    options |= FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST;
+    options |= FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST | FOS_NOCHANGEDIR;
     if (FAILED(dialog->SetOptions(options)))
         return false;
 
     dialog->SetClientGuid(dialogClientGuid());
     dialog->SetTitle(L"Choose a piano sample library");
     dialog->SetOkButtonLabel(L"Use this folder");
-    dialog->SetFileName(L"");
     setStartingFolder(dialog.get(), lastFolder);
 
     if (FAILED(dialog->Show(owner)))
@@ -153,7 +152,7 @@ inline bool chooseMapping(std::filesystem::path& mapping, HWND owner,
     DWORD options = 0;
     if (FAILED(dialog->GetOptions(&options)))
         return false;
-    options |= FOS_FORCEFILESYSTEM | FOS_FILEMUSTEXIST | FOS_PATHMUSTEXIST;
+    options |= FOS_FORCEFILESYSTEM | FOS_FILEMUSTEXIST | FOS_PATHMUSTEXIST | FOS_NOCHANGEDIR;
     if (FAILED(dialog->SetOptions(options)))
         return false;
     dialog->SetClientGuid(dialogClientGuid());
@@ -190,7 +189,7 @@ inline bool choosePresetOutput(std::filesystem::path& output, HWND owner,
     DWORD options = 0;
     if (FAILED(dialog->GetOptions(&options)))
         return false;
-    options |= FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST | FOS_OVERWRITEPROMPT;
+    options |= FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST | FOS_OVERWRITEPROMPT | FOS_NOCHANGEDIR;
     if (FAILED(dialog->SetOptions(options)))
         return false;
     dialog->SetClientGuid(dialogClientGuid());
