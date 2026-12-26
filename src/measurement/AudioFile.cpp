@@ -697,6 +697,7 @@ struct FlacDecoderState {
     std::uint64_t totalFrames = 0;
     std::uint64_t position = 0;
     std::uint64_t seekTarget = 0;
+    std::uint64_t lastProgressFrame = 0;
     std::vector<double> samples;
     std::uint32_t cachedFrames = 0;
     std::uint32_t cacheOffset = 0;
@@ -967,8 +968,13 @@ FLAC__StreamDecoderWriteStatus flacVerifyWriteCallback(
         return FLAC__STREAM_DECODER_WRITE_STATUS_ABORT;
     }
     state->position += frames;
-    if (state->progress) {
+    const std::uint64_t progressInterval =
+        std::max<std::uint64_t>(1, state->sampleRate / 4u);
+    if (state->progress &&
+        (state->position == state->totalFrames ||
+         state->position - state->lastProgressFrame >= progressInterval)) {
         try {
+            state->lastProgressFrame = state->position;
             state->progress(state->position, state->totalFrames);
         } catch (...) {
             state->callbackError =
