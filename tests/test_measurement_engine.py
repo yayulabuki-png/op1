@@ -377,7 +377,7 @@ class ArchiveStreamingTests(unittest.TestCase):
         with zipfile.ZipFile(archive_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
             zf.writestr(sample_name, sample_bytes)
             if checksum:
-                manifest = f"{hashlib.sha256(sample_bytes).hexdigest()}  {sample_name}\\n"
+                manifest = f"{hashlib.sha256(sample_bytes).hexdigest()}  {sample_name}\n"
                 zf.writestr("SHA256SUMS", manifest)
         return sample_name
 
