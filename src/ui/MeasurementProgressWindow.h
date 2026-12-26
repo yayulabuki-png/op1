@@ -218,10 +218,15 @@ public:
 
     void setHostResult(const std::wstring& message, bool failed) {
         hostOverride_ = readProgressSnapshot(progressFile_);
-        hostOverride_.stage = failed ? L"Measurement failed" : L"Measurement complete";
-        hostOverride_.message = message;
-        hostOverride_.terminal = true;
-        hostOverride_.failed = failed;
+        const bool keepWorkerDiagnostic =
+            failed && hostOverride_.terminal && hostOverride_.failed &&
+            !hostOverride_.message.empty();
+        if (!keepWorkerDiagnostic) {
+            hostOverride_.stage = failed ? L"Measurement failed" : L"Measurement complete";
+            hostOverride_.message = message;
+            hostOverride_.terminal = true;
+            hostOverride_.failed = failed;
+        }
         hasHostOverride_ = true;
         refresh();
     }
