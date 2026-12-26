@@ -58,8 +58,9 @@ if(WIN32)
       set(INSTALL_CMAKE_CONFIG_MODULE OFF)
       FetchContent_Declare(flac
         GIT_REPOSITORY https://github.com/xiph/flac.git
+        # GIT_SHALLOW only accepts named branches/tags; retain the exact
+        # audited commit SHA instead of allowing a floating release tag.
         GIT_TAG 28e4f0528c76b296c561e922ba67d43751990599
-        GIT_SHALLOW TRUE
       )
       FetchContent_MakeAvailable(flac)
     endfunction()
