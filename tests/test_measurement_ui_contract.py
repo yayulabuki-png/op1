@@ -84,15 +84,27 @@ class MeasurementUiContractTests(unittest.TestCase):
         self.assertIn("Overlapping SFZ velocity ranges", sfz)
         self.assertIn("unsupported audio/playback opcodes", sfz)
 
-    def test_nka_remains_a_scoped_legacy_fallback_until_native_port(self):
+    def test_nka_zone_map_uses_the_native_kontakt_importer(self):
         standalone = UI_SOURCES[0].read_text(encoding="utf-8")
         vst3 = UI_SOURCES[1].read_text(encoding="utf-8")
-        self.assertIn("const bool useKontaktMap = useMapping &&", standalone)
-        self.assertIn('(mapping.extension() == L".nka" || mapping.extension() == L".NKA")', standalone)
-        self.assertIn('L" --kontakt-map "', standalone)
-        self.assertIn('mappingExtension == L".nka" || mappingExtension == L".NKA"', vst3)
-        self.assertIn('L" --kontakt-map "', vst3)
-        self.assertIn('mappingExtension == L".sfz" || mappingExtension == L".SFZ"', vst3)
+        cli = (ROOT / "src" / "measurement" / "MeasurementCli.cpp").read_text(encoding="utf-8")
+        importer = (ROOT / "src" / "measurement" / "KontaktMap.cpp").read_text(encoding="utf-8")
+        cmake = (ROOT / "CMakeLists.txt").read_text(encoding="utf-8")
+        for source in (standalone, vst3):
+            with self.subTest(host="standalone" if source is standalone else "vst3"):
+                self.assertIn("useKontaktMap", source)
+                self.assertIn('L" --kontakt-map "', source)
+                self.assertIn("nativeMappingSupported", source)
+                self.assertIn("std::filesystem::exists(nativeWorker)", source)
+                self.assertNotIn("findExecutableOnPath(L\\"python.exe\\")", source)
+                self.assertNotIn('findExecutable(L"python.exe")', source)
+        self.assertIn('option == L"--kontakt-map"', cli)
+        self.assertIn('option == "--kontakt-map"', cli)
+        self.assertIn("prepareKontaktProfiles(", cli)
+        self.assertIn("writeKontaktPlaybackBank(", cli)
+        self.assertIn("PURE_PIANO_KONTAKT_MAP", importer)
+        self.assertIn("pathIsWithin(", importer)
+        self.assertIn("KontaktMap.cpp", cmake)
 
     def test_dedicated_progress_window_is_shared_by_standalone_and_vst3(self):
         progress_ui = PROGRESS_UI.read_text(encoding="utf-8")
@@ -117,7 +129,7 @@ class MeasurementUiContractTests(unittest.TestCase):
                 source = path.read_text(encoding="utf-8")
                 self.assertIn('"src/ui/MeasurementProgressWindow.h"', source)
                 self.assertIn("measurement_ui::ProgressWindow", source)
-                self.assertIn(" --progress-file ", source)
+                self.assertIn(" --progress ", source)
                 self.assertIn(".progress.json", source)
 
     def test_native_progress_window_can_cancel_without_touching_existing_preset(self):
@@ -163,14 +175,13 @@ class MeasurementUiContractTests(unittest.TestCase):
         standalone = UI_SOURCES[0].read_text(encoding="utf-8")
         vst3 = UI_SOURCES[1].read_text(encoding="utf-8")
         self.assertIn("if (useMapping)", standalone)
-        self.assertIn('(mapping.extension() == L".nka" || mapping.extension() == L".NKA")', standalone)
+        self.assertIn("const bool useKontaktMap = useMapping &&", standalone)
         self.assertIn("if (hasMapping)", vst3)
-        self.assertIn('mappingExtension == L".nka" || mappingExtension == L".NKA"', vst3)
-        self.assertIn('L" --kontakt-map "', vst3)
-        self.assertIn("std::filesystem::exists(nativeWorker)", vst3)
-        self.assertIn("std::filesystem::exists(nativeWorker)", standalone)
-        self.assertIn('L" --mapping-csv "', vst3)
-        self.assertIn('L" --mapping-csv "', standalone)
+        self.assertIn("const bool useKontaktMap = mappingExtension ==", vst3)
+        for source in (standalone, vst3):
+            with self.subTest(source="standalone" if source is standalone else "vst3"):
+                self.assertIn('L" --kontakt-map "', source)
+                self.assertIn('L" --mapping-csv "', source)
 
 
 if __name__ == "__main__":
