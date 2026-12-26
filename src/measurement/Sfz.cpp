@@ -1038,7 +1038,10 @@ SfzMapResult prepareSfzProfiles(
         return result;
     }
 
-    std::vector<std::pair<int, int>> mappedKeys;
+    std::set<std::pair<int, int>> mappedKeys;
+    std::vector<std::size_t> profileRegionIndices;
+    profileRegionIndices.reserve(std::min<std::uint64_t>(
+        options.maximumSourceFiles, kMaximumExpandedProfiles));
     std::map<int, std::vector<std::tuple<int, int, std::string>>> velocityRanges;
     for (const auto& region : result.regions) {
         const int velocity = std::clamp(
@@ -1065,15 +1068,14 @@ SfzMapResult prepareSfzProfiles(
                 return result;
             ranges.emplace_back(region.lowVelocity, region.highVelocity,
                                 region.sampleName);
-            if (std::find(mappedKeys.begin(), mappedKeys.end(),
-                    std::make_pair(midi, velocity)) != mappedKeys.end()) {
+            if (!mappedKeys.emplace(midi, velocity).second) {
                 addError(result,
                     "Duplicate SFZ measurement anchor at MIDI " +
                     std::to_string(midi) + ", velocity " +
                     std::to_string(velocity) + ".");
                 return result;
             }
-            mappedKeys.emplace_back(midi, velocity);
+            profileRegionIndices.push_back(region.regionIndex);
             if (mappedKeys.size() > options.maximumSourceFiles ||
                 mappedKeys.size() > kMaximumExpandedProfiles) {
                 addError(result,
@@ -1108,22 +1110,15 @@ SfzMapResult prepareSfzProfiles(
             return result;
         }
         auto& profile = result.profiles[index];
-        const auto regionIt = std::find_if(
-            result.regions.begin(), result.regions.end(),
-            [&profile](const SfzRegion& region) {
-                return region.sampleName == profile.relativePath &&
-                       profile.midi >= region.lowKey &&
-                       profile.midi <= region.highKey &&
-                       profile.velocity ==
-                           std::clamp((region.lowVelocity + region.highVelocity) / 2, 1, 127);
-            });
-        if (regionIt == result.regions.end()) {
-            addError(result, "Internal error: SFZ profile no longer maps to a source region.");
+        if (index >= profileRegionIndices.size() ||
+            profileRegionIndices[index] >= result.regions.size()) {
+            addError(result, "Internal error: SFZ profile region index is invalid.");
             return result;
         }
+        const SfzRegion& region = result.regions[profileRegionIndices[index]];
         std::ostringstream filename;
         filename << "region-" << std::setw(5) << std::setfill('0')
-                 << regionIt->regionIndex << "-midi-"
+                 << region.regionIndex << "-midi-"
                  << std::setw(3) << std::setfill('0') << profile.midi
                  << "-vel-" << std::setw(3) << std::setfill('0')
                  << profile.velocity << ".wav";
@@ -1131,7 +1126,7 @@ SfzMapResult prepareSfzProfiles(
         const std::uint64_t remaining = options.maximumTemporaryBytes -
             std::min(options.maximumTemporaryBytes, totalBytes);
         std::uint64_t fileBytes = 0;
-        if (!renderProfile(*regionIt, profile.midi, output,
+        if (!renderProfile(region, profile.midi, output,
                 options.maximumSourceBytes,
                 std::min(options.maximumProfileBytes, remaining),
                 fileBytes, error, cancel)) {
