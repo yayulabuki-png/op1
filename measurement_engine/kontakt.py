@@ -209,11 +209,20 @@ def _resolve_sample(root: Path, zone: dict[str, Any]) -> Path:
     # Kontakt batch conversion can replace an NCW asset with WAV/AIF while
     # retaining its basename. Accept a unique exported audio file with that stem.
     stem = candidate.stem.casefold()
-    matches = [
-        item.resolve() for item in root.rglob("*")
-        if item.is_file() and item.suffix.lower() in KONTAKT_AUDIO_SUPPORTED
-        and item.stem.casefold() == stem
-    ]
+    root_resolved = root.resolve()
+    matches = []
+    for item in root.rglob("*"):
+        if not item.is_file() or item.suffix.lower() not in KONTAKT_AUDIO_SUPPORTED:
+            continue
+        if item.stem.casefold() != stem:
+            continue
+        resolved = item.resolve()
+        try:
+            resolved.relative_to(root_resolved)
+        except ValueError:
+            # Do not follow a sample-file symlink outside the selected folder.
+            continue
+        matches.append(resolved)
     if len(matches) == 1:
         return matches[0]
     if len(matches) > 1:
