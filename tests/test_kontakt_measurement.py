@@ -181,7 +181,7 @@ class KontaktZoneMapTests(unittest.TestCase):
             )
             map_file = root / "kontakt.nka"
             map_file.write_text(
-                "zone_rows\\nPURE_PIANO_KONTAKT_MAP|1\\n"
+                "zone_rows\nPURE_PIANO_KONTAKT_MAP|1\n"
                 + zone_row(sample="Samples/C4.wav", low_key=60, high_key=60),
                 encoding="utf-8",
             )
