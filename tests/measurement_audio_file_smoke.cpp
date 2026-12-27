@@ -272,12 +272,14 @@ bool writeNcwRawFixture(const std::filesystem::path& path,
                         const std::vector<std::vector<std::uint32_t>>& source,
                         bool floatingPoint = false,
                         bool midSide = false,
-                        bool deltaEncoded = false) {
+                        bool deltaEncoded = false,
+                        std::uint32_t deltaWidth = 16) {
     constexpr std::uint32_t blockFrames = 512;
     if ((channels != 1 && channels != 2) ||
         (depth != 16 && depth != 24 && depth != 32) ||
         sampleRate == 0 || source.size() != channels ||
-        (floatingPoint && (depth != 32 || deltaEncoded)) ||
+        (floatingPoint && depth != 32) ||
+        (deltaEncoded && deltaWidth != 16 && deltaWidth != 32) ||
         source.empty() || source.front().empty() ||
         source.front().size() > 4 * blockFrames)
         return false;
@@ -287,7 +289,7 @@ bool writeNcwRawFixture(const std::filesystem::path& path,
             return false;
     }
 
-    const std::uint32_t packedBits = deltaEncoded ? 16u : depth;
+    const std::uint32_t packedBits = deltaEncoded ? deltaWidth : depth;
     const std::uint32_t packedBytesPerSample = packedBits / 8u;
     const std::uint32_t blocks = static_cast<std::uint32_t>(
         (frames + blockFrames - 1) / blockFrames);
@@ -372,7 +374,7 @@ bool writeNcwRawFixture(const std::filesystem::path& path,
                 std::memcpy(&base, &firstWord, sizeof(base));
             writeLe32(stream, static_cast<std::uint32_t>(base));
             const std::int16_t storedWidth = deltaEncoded
-                ? static_cast<std::int16_t>(16)
+                ? static_cast<std::int16_t>(deltaWidth)
                 : -static_cast<std::int16_t>(depth);
             writeLe16(stream, static_cast<std::uint16_t>(storedWidth));
             const std::uint16_t channelFlags = static_cast<std::uint16_t>(
@@ -390,11 +392,19 @@ bool writeNcwRawFixture(const std::filesystem::path& path,
                         ? sampleAt(frame + 1u) : current;
                     const std::int64_t delta =
                         static_cast<std::int64_t>(next) - current;
-                    if (delta < std::numeric_limits<std::int16_t>::min() ||
-                        delta > std::numeric_limits<std::int16_t>::max())
-                        return false;
-                    writeLe16(stream, static_cast<std::uint16_t>(
-                        static_cast<std::int16_t>(delta)));
+                    if (deltaWidth == 16) {
+                        if (delta < std::numeric_limits<std::int16_t>::min() ||
+                            delta > std::numeric_limits<std::int16_t>::max())
+                            return false;
+                        writeLe16(stream, static_cast<std::uint16_t>(
+                            static_cast<std::int16_t>(delta)));
+                    } else {
+                        if (delta < std::numeric_limits<std::int32_t>::min() ||
+                            delta > std::numeric_limits<std::int32_t>::max())
+                            return false;
+                        writeLe32(stream, static_cast<std::uint32_t>(
+                            static_cast<std::int32_t>(delta)));
+                    }
                 } else if (depth == 16) {
                     writeLe16(stream, static_cast<std::uint16_t>(raw));
                 } else if (depth == 24) {
@@ -490,6 +500,7 @@ int main() {
     const auto stereoDelta24NcwPath = root / L"native-stereo-delta-24.ncw";
     const auto stereo32NcwPath = root / L"native-stereo-32.ncw";
     const auto stereoFloatNcwPath = root / L"native-stereo-float.ncw";
+    const auto stereoFloatDeltaNcwPath = root / L"native-stereo-float-delta.ncw";
     const auto nonFiniteFloatNcwPath = root / L"native-non-finite-float.ncw";
     const auto stereoMidSide24NcwPath = root / L"native-stereo-midside-24.ncw";
     const auto stereoMidSideOverflowNcwPath = root / L"native-stereo-midside-overflow.ncw";
@@ -613,6 +624,7 @@ int main() {
     std::vector<std::vector<std::uint32_t>> stereo24(2);
     std::vector<std::vector<std::uint32_t>> stereo32(2);
     std::vector<std::vector<std::uint32_t>> stereoFloat(2);
+    std::vector<std::vector<std::uint32_t>> stereoFloatDelta(2);
     std::vector<std::vector<std::uint32_t>> nonFiniteFloat(2);
     for (std::int32_t i = 0; i < 520; ++i) {
         const std::int32_t left24 = -4000000 + i * 5000;
@@ -635,6 +647,8 @@ int main() {
         nonFiniteFloat[0].push_back(leftBits);
         nonFiniteFloat[1].push_back(rightBits);
     }
+    stereoFloatDelta[0].assign(520, 0x3e800000u); // 0.25f
+    stereoFloatDelta[1].assign(520, 0x3f000000u); // 0.5f
     std::uint32_t infinityBits = 0x7f800000u;
     nonFiniteFloat[1][17] = infinityBits;
 
@@ -650,6 +664,8 @@ int main() {
         !writeNcwRawFixture(stereo32NcwPath, 2, 32, 96000, stereo32) ||
         !writeNcwRawFixture(stereoFloatNcwPath, 2, 32, 44100,
                             stereoFloat, true) ||
+        !writeNcwRawFixture(stereoFloatDeltaNcwPath, 2, 32, 44100,
+                            stereoFloatDelta, true, false, true, 32) ||
         !writeNcwRawFixture(nonFiniteFloatNcwPath, 2, 32, 44100,
                             nonFiniteFloat, true) ||
         !writeNcwRawFixture(stereoMidSide24NcwPath, 2, 24, 48000,
@@ -1643,6 +1659,13 @@ int main() {
     if (!check(floatMidSideReader == nullptr &&
                error.code == "ncw-mid-side-float-unsupported",
                "NCW decoder accepted unvalidated floating-point Mid/Side"))
+        return 1;
+
+    auto floatDeltaReader =
+        AudioFileReader::open(stereoFloatDeltaNcwPath, error);
+    if (!check(floatDeltaReader == nullptr &&
+               error.code == "ncw-float-delta-unsupported",
+               "NCW decoder accepted an unvalidated 32-bit delta-packed float block"))
         return 1;
 
     auto nonFiniteFloatReader =
