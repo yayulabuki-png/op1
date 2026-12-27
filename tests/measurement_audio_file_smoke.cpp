@@ -510,6 +510,8 @@ int main() {
     const auto stereoDelta24WideNcwPath = root / L"native-stereo-delta-24-wide.ncw";
     const auto stereoDelta7NcwPath = root / L"native-stereo-delta-7.ncw";
     const auto stereoDelta17NcwPath = root / L"native-stereo-delta-17.ncw";
+    const auto stereoDelta2NcwPath = root / L"native-stereo-delta-2.ncw";
+    const auto stereoDelta31NcwPath = root / L"native-stereo-delta-31.ncw";
     const auto stereo32NcwPath = root / L"native-stereo-32.ncw";
     const auto stereo32DeltaNcwPath = root / L"native-stereo-delta-32.ncw";
     const auto stereoFloatNcwPath = root / L"native-stereo-float.ncw";
@@ -636,6 +638,8 @@ int main() {
 
     std::vector<std::vector<std::uint32_t>> stereo24(2);
     std::vector<std::vector<std::uint32_t>> stereoDeltaOdd(2);
+    std::vector<std::vector<std::uint32_t>> stereoDelta2(2);
+    std::vector<std::vector<std::uint32_t>> stereoDelta31(2);
     std::vector<std::vector<std::uint32_t>> stereo32(2);
     std::vector<std::vector<std::uint32_t>> stereoFloat(2);
     std::vector<std::vector<std::uint32_t>> stereoFloatDelta(2);
@@ -675,6 +679,26 @@ int main() {
         default: oddLeft -= 2; oddRight += 8; break;
         }
     }
+    std::int32_t narrowLeft = 1000;
+    std::int32_t narrowRight = 2000;
+    for (std::size_t i = 0; i < 520; ++i) {
+        stereoDelta2[0].push_back(static_cast<std::uint32_t>(narrowLeft));
+        stereoDelta2[1].push_back(static_cast<std::uint32_t>(narrowRight));
+        switch (i % 4u) {
+        case 0: narrowLeft += 1; narrowRight -= 2; break;
+        case 1: narrowLeft -= 2; narrowRight += 1; break;
+        case 2: narrowLeft -= 1; narrowRight += 0; break;
+        default: narrowLeft += 0; narrowRight -= 1; break;
+        }
+
+        const std::int32_t step = static_cast<std::int32_t>(i / 2u);
+        const std::int32_t left31 = (i % 2u == 0u)
+            ? -1073741824 - step : -1 - step;
+        const std::int32_t right31 = (i % 2u == 0u)
+            ? 1073741823 - step : -1 - step;
+        stereoDelta31[0].push_back(static_cast<std::uint32_t>(left31));
+        stereoDelta31[1].push_back(static_cast<std::uint32_t>(right31));
+    }
     stereoFloatDelta[0].assign(520, 0x3e800000u); // 0.25f
     stereoFloatDelta[1].assign(520, 0x3f000000u); // 0.5f
     std::uint32_t infinityBits = 0x7f800000u;
@@ -695,6 +719,10 @@ int main() {
                             stereoDeltaOdd, false, false, true, 7) ||
         !writeNcwRawFixture(stereoDelta17NcwPath, 2, 24, 48000,
                             stereoDeltaOdd, false, false, true, 17) ||
+        !writeNcwRawFixture(stereoDelta2NcwPath, 2, 16, 48000,
+                            stereoDelta2, false, false, true, 2) ||
+        !writeNcwRawFixture(stereoDelta31NcwPath, 2, 32, 48000,
+                            stereoDelta31, false, false, true, 31) ||
         !writeNcwRawFixture(stereo32NcwPath, 2, 32, 96000, stereo32) ||
         !writeNcwRawFixture(stereo32DeltaNcwPath, 2, 32, 96000,
                             stereo32, false, false, true, 32) ||
@@ -1611,6 +1639,10 @@ int main() {
                         AudioEncoding::Pcm24, 48000, false) ||
         !verifyNcwWords(stereoDelta17NcwPath, stereoDeltaOdd, 24,
                         AudioEncoding::Pcm24, 48000, false) ||
+        !verifyNcwWords(stereoDelta2NcwPath, stereoDelta2, 16,
+                        AudioEncoding::Pcm16, 48000, false) ||
+        !verifyNcwWords(stereoDelta31NcwPath, stereoDelta31, 32,
+                        AudioEncoding::Pcm32, 48000, false) ||
         !verifyNcwWords(stereo32NcwPath, stereo32, 32,
                         AudioEncoding::Pcm32, 96000, false) ||
         !verifyNcwWords(stereo32DeltaNcwPath, stereo32, 32,
