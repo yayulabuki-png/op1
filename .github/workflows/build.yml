@@ -838,6 +838,7 @@ jobs:
           Add-Type -AssemblyName System.IO.Compression
           Add-Type -AssemblyName System.IO.Compression.FileSystem
           $destination = 'build/golden-corpus/samples'
+          New-Item -ItemType Directory -Force -Path 'build/golden-corpus' | Out-Null
           Copy-Item -LiteralPath $referencePath -Destination 'build/golden-corpus/MetaPianoMeasurements.json'
           Copy-Item -LiteralPath 'build/generated-data/MetaPianoData.provenance.json' -Destination 'build/golden-corpus/MetaPianoData.provenance.json'
 
