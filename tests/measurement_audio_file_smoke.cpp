@@ -1633,7 +1633,7 @@ int main() {
         // Deliberately use uneven read sizes. The 244-frame request crosses
         // the 512-frame boundary after the preceding requests total 266.
         constexpr std::array<std::uint64_t, 7> readChunks = {
-            1u, 7u, 255u, 3u, 244u, 1u, 9u
+            1u, 7u, 255u, 3u, 247u, 1u, 6u
         };
         std::size_t decodedAt = 0;
         std::size_t chunkAt = 0;
