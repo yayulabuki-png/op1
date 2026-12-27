@@ -12,6 +12,11 @@ on:
         required: true
         type: boolean
         default: false
+      run_full_corpus_diagnostic:
+        description: "Run the slower full 352-profile Meta Piano native/reference diagnostic (does not approve acoustic parity)"
+        required: true
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -910,6 +915,7 @@ jobs:
 
   golden_corpus_diagnostic:
     name: Compare native worker with representative Meta Piano reference corpus
+    if: github.event_name != 'workflow_dispatch' || inputs.run_full_corpus_diagnostic != true
     needs: [prepare_factory_data, windows]
     runs-on: windows-latest
     steps:
@@ -1175,6 +1181,545 @@ jobs:
           path: |
             build/golden-corpus/native-vs-reference-report.json
             build/golden-corpus/native-reference-check.fmpreset.json
+          if-no-files-found: ignore
+          retention-days: 30
+
+  golden_corpus_full_diagnostic:
+    name: Compare native worker with full Meta Piano reference corpus
+    if: github.event_name == 'workflow_dispatch' && inputs.run_full_corpus_diagnostic == true
+    needs: [prepare_factory_data, windows]
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Download measured Meta Piano reference data
+        uses: actions/download-artifact@v4
+        with:
+          name: meta-piano-measured-parameter-bank
+          path: build/generated-data
+
+      - name: Download packaged native Standalone
+        uses: actions/download-artifact@v4
+        with:
+          name: pure-piano-standalone-windows
+          path: build/standalone-package
+
+      - name: Restore pinned Meta Piano WAV source archive
+        id: restore-full-source
+        uses: actions/cache/restore@v4
+        continue-on-error: true
+        with:
+          path: build/meta-piano-release/meta-open-sound-meta-piano-wav.zip
+          key: meta-piano-source-v1.0.1-windows-v1
+
+      - name: Download pinned Meta Piano WAV source archive on cache miss
+        if: steps.restore-full-source.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path 'build/meta-piano-release' | Out-Null
+          $sourceZip = 'build/meta-piano-release/meta-open-sound-meta-piano-wav.zip'
+          $sourceUrl = 'https://github.com/facebookincubator/Meta-open-sound/releases/download/meta-piano-v1.0.1/meta-open-sound-meta-piano-wav.zip'
+          & curl.exe --fail --location --retry 5 --retry-all-errors --output $sourceZip $sourceUrl
+          if ($LASTEXITCODE -ne 0 -or !(Test-Path -LiteralPath $sourceZip) -or
+              (Get-Item -LiteralPath $sourceZip).Length -lt 100MB) {
+            throw 'Could not download the pinned Meta Piano WAV source archive.'
+          }
+
+      - name: Extract and verify all 352 reference WAV profiles
+        shell: pwsh
+        run: |
+          $referencePath = 'build/generated-data/MetaPianoMeasurements.json'
+          $sourceZip = 'build/meta-piano-release/meta-open-sound-meta-piano-wav.zip'
+          if (!(Test-Path -LiteralPath $referencePath) -or !(Test-Path -LiteralPath $sourceZip)) {
+            throw 'Reference measurements or the pinned Meta Piano source archive are missing.'
+          }
+
+          $reference = Get-Content -LiteralPath $referencePath -Raw | ConvertFrom-Json
+          $profiles = @($reference.samples)
+          if ($profiles.Count -ne 352) {
+            throw "Expected the complete 352-profile Meta Piano reference corpus; found $($profiles.Count)."
+          }
+
+          $identities = @($profiles | ForEach-Object {
+            "$([int]$_.midi):$([int]$_.velocity_layer)"
+          } | Sort-Object -Unique)
+          if ($identities.Count -ne 352) {
+            throw "Reference corpus has duplicate MIDI/layer identities; found $($identities.Count) unique identities."
+          }
+
+          $fileNames = @($profiles | ForEach-Object {
+            [System.IO.Path]::GetFileName([string]$_.file)
+          })
+          if ($fileNames.Count -ne 352 -or @($fileNames | Sort-Object -Unique).Count -ne 352) {
+            throw 'Reference corpus must map to 352 unique source WAV filenames.'
+          }
+          foreach ($profile in $profiles) {
+            $fileName = [System.IO.Path]::GetFileName([string]$profile.file)
+            if ([string]::IsNullOrWhiteSpace($fileName) -or
+                ([string]$profile.sha256) -notmatch '^[0-9a-fA-F]{64}    name: Validate and package Windows release candidate
+    needs: [windows]
+    if: github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref == 'refs/heads/main')
+    permissions:
+      actions: read
+      contents: read
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download VST3 package
+        uses: actions/download-artifact@v4
+        with:
+          name: pure-piano-windows-vst3
+          path: release-assets/vst3
+
+      - name: Download standalone package
+        uses: actions/download-artifact@v4
+        with:
+          name: pure-piano-standalone-windows
+          path: release-assets/standalone
+
+      - name: Validate package contents and build release candidate
+        shell: pwsh
+        run: |
+          if ($env:GITHUB_EVENT_NAME -eq 'workflow_dispatch' -and $env:GITHUB_REF -ne 'refs/heads/main') {
+            throw 'Create release candidates from the main branch only.'
+          }
+          if (!(Test-Path 'RELEASE.md')) {
+            throw 'RELEASE.md is required to package a release candidate.'
+          }
+
+          $releaseTag = (Get-Content 'RELEASE.md' -TotalCount 1).Trim() -replace '^[#\s]+', ''
+          if ([string]::IsNullOrWhiteSpace($releaseTag)) {
+            throw 'RELEASE.md must start with a non-empty release tag.'
+          }
+
+          $vst3Source = 'release-assets/vst3/PURE-PIANO-Windows-x64-VST3.zip'
+          $standaloneSource = 'release-assets/standalone/PURE-PIANO-Standalone-Windows-x64.zip'
+          foreach ($asset in @($vst3Source, $standaloneSource)) {
+            if (!(Test-Path -LiteralPath $asset) -or (Get-Item -LiteralPath $asset).Length -le 0) {
+              throw "Required Windows package is missing or empty: $asset"
+            }
+          }
+
+          Expand-Archive -LiteralPath $vst3Source -DestinationPath 'release-assets/verify-vst3' -Force
+          Expand-Archive -LiteralPath $standaloneSource -DestinationPath 'release-assets/verify-standalone' -Force
+          $vst3Root = 'release-assets/verify-vst3/PURE PIANO.vst3'
+          $requiredVst3Files = @(
+            "$vst3Root/Contents/x86_64-win/PURE PIANO.vst3",
+            "$vst3Root/Contents/Resources/pure_piano_measurement_cli.exe",
+            "$vst3Root/THIRD_PARTY_NOTICES.md",
+            "$vst3Root/COPYING.libsndfile.txt",
+            'release-assets/verify-vst3/install_vst3.ps1',
+            'release-assets/verify-vst3/uninstall_vst3.ps1',
+            'release-assets/verify-vst3/INSTALL.md',
+            'release-assets/verify-vst3/THIRD_PARTY_NOTICES.md',
+            'release-assets/verify-vst3/COPYING.libsndfile.txt',
+            'release-assets/verify-vst3/BUILD-INFO.txt'
+          )
+          foreach ($path in $requiredVst3Files) {
+            if (!(Test-Path -LiteralPath $path)) {
+              throw "VST3 package is missing required content: $path"
+            }
+          }
+          foreach ($path in @(
+            'release-assets/verify-standalone/PURE PIANO.exe',
+            'release-assets/verify-standalone/pure_piano_measurement_cli.exe',
+            'release-assets/verify-standalone/README.md',
+            'release-assets/verify-standalone/INSTALL.md',
+            'release-assets/verify-standalone/BUILD-INFO.txt',
+            'release-assets/verify-standalone/THIRD_PARTY_NOTICES.md',
+            'release-assets/verify-standalone/COPYING.libsndfile.txt'
+          )) {
+            if (!(Test-Path -LiteralPath $path)) {
+              throw "Standalone package is missing required content: $path"
+            }
+          }
+
+          # Confirm each package carries the exact full LGPL text corresponding
+          # to the pinned libsndfile source copy, not an abbreviated notice.
+          $licenseSourceHash = (Get-FileHash -LiteralPath 'third_party/libsndfile/COPYING' -Algorithm SHA256).Hash
+          foreach ($licensePath in @(
+            "$vst3Root/COPYING.libsndfile.txt",
+            'release-assets/verify-vst3/COPYING.libsndfile.txt',
+            'release-assets/verify-standalone/COPYING.libsndfile.txt'
+          )) {
+            $packagedLicenseHash = (Get-FileHash -LiteralPath $licensePath -Algorithm SHA256).Hash
+            if ($packagedLicenseHash -ne $licenseSourceHash) {
+              throw "Packaged libsndfile license does not match its source: $licensePath"
+            }
+          }
+
+          # The shipped application is native-only. Reject accidental Python
+          # sources, bytecode, requirements manifests, or legacy package trees.
+          foreach ($packageRoot in @($vst3Root, 'release-assets/verify-standalone')) {
+            $forbidden = Get-ChildItem -LiteralPath $packageRoot -Recurse -Force |
+              Where-Object {
+                ($_.PSIsContainer -and $_.Name -eq 'measurement_engine') -or
+                (!$_.PSIsContainer -and (
+                  $_.Extension -in @('.py', '.pyc', '.pyo', '.pyw') -or
+                  $_.Name -like 'requirements*.txt'
+                ))
+              }
+            if ($forbidden) {
+              $paths = ($forbidden | ForEach-Object { $_.FullName }) -join '; '
+              throw "Python measurement content is forbidden in native packages: $paths"
+            }
+          }
+
+          $projectVersionMatch = [regex]::Match(
+            (Get-Content 'CMakeLists.txt' -Raw),
+            'project\(\s*PURE_PIANO\s+VERSION\s+([0-9]+\.[0-9]+\.[0-9]+)')
+          $vstVersionMatch = [regex]::Match(
+            (Get-Content 'vst3/pure_piano.cpp' -Raw),
+            'Instrument\|Synth",\s*"([0-9]+\.[0-9]+\.[0-9]+)"\s*,\s*kVstVersionString')
+          if (!$projectVersionMatch.Success -or !$vstVersionMatch.Success) {
+            throw 'Could not read the CMake or VST3 plug-in version.'
+          }
+          $projectVersion = $projectVersionMatch.Groups[1].Value
+          $vstVersion = $vstVersionMatch.Groups[1].Value
+          $releaseVersion = $releaseTag -replace '^v', ''
+          $versionMatches = ($projectVersion -eq $vstVersion) -and
+                            ($projectVersion -eq $releaseVersion)
+          if (!$versionMatches) {
+            throw "Release candidate blocked by version mismatch: CMake=$projectVersion, VST3=$vstVersion, release=$releaseTag. All three must match."
+          }
+          $versionStatus = "Consistent: CMake=$projectVersion, VST3=$vstVersion, release=$releaseTag"
+
+          $candidateRoot = 'release-assets/candidate-root'
+          if (Test-Path $candidateRoot) {
+            Remove-Item $candidateRoot -Recurse -Force
+          }
+          New-Item -ItemType Directory -Path $candidateRoot | Out-Null
+
+          $vst3Name = 'PURE-PIANO-Windows-x64-VST3.zip'
+          $standaloneName = 'PURE-PIANO-Standalone-Windows-x64.zip'
+          $sourceName = "PURE-PIANO-$releaseTag-source.zip"
+          Copy-Item -LiteralPath $vst3Source -Destination (Join-Path $candidateRoot $vst3Name)
+          Copy-Item -LiteralPath $standaloneSource -Destination (Join-Path $candidateRoot $standaloneName)
+
+          $sourcePath = Join-Path $candidateRoot $sourceName
+          git archive --format=zip "--output=$sourcePath" HEAD
+          if ($LASTEXITCODE -ne 0 -or !(Test-Path -LiteralPath $sourcePath)) {
+            throw 'Failed to create the exact-commit source archive.'
+          }
+
+          $checksumName = "PURE-PIANO-$releaseTag-SHA256SUMS.txt"
+          $checksumLines = @()
+          foreach ($assetName in @($sourceName, $vst3Name, $standaloneName)) {
+            $assetPath = Join-Path $candidateRoot $assetName
+            $hash = (Get-FileHash -LiteralPath $assetPath -Algorithm SHA256).Hash.ToLowerInvariant()
+            $checksumLines += "$hash  $assetName"
+          }
+          $checksumLines | Set-Content -LiteralPath (Join-Path $candidateRoot $checksumName) -Encoding ascii
+
+          $buildInfoName = "PURE-PIANO-$releaseTag-BUILD-INFO.txt"
+          $buildBranch = if ($env:GITHUB_HEAD_REF) { $env:GITHUB_HEAD_REF } else { $env:GITHUB_REF_NAME }
+          $buildInfo = @(
+            'PURE-PIANO Windows x64 release candidate'
+            '=========================================='
+            "Repository: $env:GITHUB_REPOSITORY"
+            "Branch: $buildBranch"
+            "Commit: $env:GITHUB_SHA"
+            "Workflow run: $env:GITHUB_RUN_ID"
+            "Workflow URL: $env:GITHUB_SERVER_URL/$env:GITHUB_REPOSITORY/actions/runs/$env:GITHUB_RUN_ID"
+            'Configuration: Release, Windows x64, MSVC, --parallel 2'
+            'Windows build, CTest, benchmark, standalone self-test, VST3 Validator, and installer checks succeeded before this job.'
+            "Version status: $versionStatus"
+            'Signature status: unsigned'
+            'Publication status: candidate only; no public GitHub Release was created.'
+          )
+          $buildInfo | Set-Content -LiteralPath (Join-Path $candidateRoot $buildInfoName) -Encoding utf8
+
+          $candidateName = "PURE-PIANO-$releaseTag-Windows-x64-Release-Candidate.zip"
+          Compress-Archive -Path "$candidateRoot/*" -DestinationPath (Join-Path 'release-assets' $candidateName) -Force
+          Write-Host "Release candidate packaged: $candidateName"
+          Write-Host $versionStatus
+
+      - name: Upload Windows release candidate
+        uses: actions/upload-artifact@v4
+        with:
+          name: pure-piano-windows-release-candidate
+          path: release-assets/PURE-PIANO-*-Windows-x64-Release-Candidate.zip
+          retention-days: 30
+
+  publish_release:
+    name: Publish public Windows release
+    needs: [windows, validate_release]
+    if: github.event_name == 'workflow_dispatch' && inputs.publish_release == true
+    permissions:
+      actions: read
+      contents: write
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+
+      - name: Download Windows release candidate
+        uses: actions/download-artifact@v4
+        with:
+          name: pure-piano-windows-release-candidate
+          path: release-assets/candidate
+
+      - name: Verify candidate, license, versions, and publish
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if ($env:GITHUB_REF -ne 'refs/heads/main') {
+            throw 'Public releases must be published from the main branch.'
+          }
+          # Static libsndfile linkage requires a documented LGPL-2.1 Section 6
+          # distribution/relinking review. An explicit, evidence-backed approval
+          # is required before public binary publication can proceed.
+          if (!(Test-Path 'release-approval.json')) {
+            throw 'Public release blocked: release-approval.json is missing.'
+          }
+          $releaseApproval = Get-Content 'release-approval.json' -Raw | ConvertFrom-Json
+          $lgplApproval = $releaseApproval.public_binary_release.libsndfile_lgpl_2_1
+          $approvalCommitFiles = @(git diff-tree --no-commit-id --name-only -r HEAD)
+          $reviewedCodeCommit = (git rev-parse HEAD^).Trim()
+          if ($approvalCommitFiles.Count -ne 1 -or $approvalCommitFiles[0] -ne 'release-approval.json') {
+            throw 'Public release blocked: the approval commit must change only release-approval.json, so the reviewed code cannot change with the approval.'
+          }
+          if ($null -eq $lgplApproval -or
+              $lgplApproval.status -ne 'approved' -or
+              [string]::IsNullOrWhiteSpace([string]$lgplApproval.reviewer) -or
+              $lgplApproval.evidence_url -notmatch '^https://\S+$' -or
+              $lgplApproval.reviewed_commit -ne $reviewedCodeCommit -or
+              $lgplApproval.relinking_materials_verified -ne $true) {
+            throw "Public release blocked: obtain an evidence-backed LGPL-2.1 Section 6 review for code commit $reviewedCodeCommit and verify relinking/source materials in release-approval.json."
+          }
+          if (!(Test-Path 'LICENSE') -and !(Test-Path 'LICENSE.md')) {
+            throw 'Public release blocked: confirm redistribution rights and add LICENSE or LICENSE.md first.'
+          }
+          if (!(Test-Path 'THIRD_PARTY_NOTICES.md')) {
+            throw 'Public release blocked: add verified third-party notices before publishing.'
+          }
+
+          $releaseTag = (Get-Content 'RELEASE.md' -TotalCount 1).Trim() -replace '^[#\s]+', ''
+          $projectVersionMatch = [regex]::Match(
+            (Get-Content 'CMakeLists.txt' -Raw),
+            'project\(\s*PURE_PIANO\s+VERSION\s+([0-9]+\.[0-9]+\.[0-9]+)')
+          $vstVersionMatch = [regex]::Match(
+            (Get-Content 'vst3/pure_piano.cpp' -Raw),
+            'Instrument\|Synth",\s*"([0-9]+\.[0-9]+\.[0-9]+)"\s*,\s*kVstVersionString')
+          if (!$projectVersionMatch.Success -or !$vstVersionMatch.Success) {
+            throw 'Could not read the CMake or VST3 plug-in version.'
+          }
+          $projectVersion = $projectVersionMatch.Groups[1].Value
+          $vstVersion = $vstVersionMatch.Groups[1].Value
+          $releaseVersion = $releaseTag -replace '^v', ''
+          if ($projectVersion -ne $vstVersion -or $projectVersion -ne $releaseVersion) {
+            throw "Public release blocked by version mismatch: CMake=$projectVersion, VST3=$vstVersion, release=$releaseTag. Resolve issue #37 without silently changing version metadata."
+          }
+
+          $candidateFiles = @(Get-ChildItem -Path 'release-assets/candidate' -Filter '*-Windows-x64-Release-Candidate.zip' -File)
+          if ($candidateFiles.Count -ne 1) {
+            throw "Expected one Windows release candidate ZIP, found $($candidateFiles.Count)."
+          }
+          $candidateRoot = 'release-assets/verified-candidate'
+          if (Test-Path $candidateRoot) {
+            Remove-Item $candidateRoot -Recurse -Force
+          }
+          Expand-Archive -LiteralPath $candidateFiles[0].FullName -DestinationPath $candidateRoot -Force
+
+          $checksumFiles = @(Get-ChildItem -Path $candidateRoot -Filter '*-SHA256SUMS.txt' -File)
+          if ($checksumFiles.Count -ne 1) {
+            throw 'Candidate SHA-256 manifest is missing or ambiguous.'
+          }
+          $verifiedAssets = @()
+          foreach ($line in Get-Content $checksumFiles[0].FullName) {
+            $manifestMatch = [regex]::Match($line, '^([0-9a-fA-F]{64})\s+(.+)$')
+            if (!$manifestMatch.Success) {
+              throw "Invalid SHA-256 manifest line: $line"
+            }
+            $expectedHash = $manifestMatch.Groups[1].Value.ToLowerInvariant()
+            $assetName = $manifestMatch.Groups[2].Value.Trim()
+            $assetPath = Join-Path $candidateRoot $assetName
+            if (!(Test-Path -LiteralPath $assetPath)) {
+              throw "Candidate asset is missing: $assetName"
+            }
+            $actualHash = (Get-FileHash -LiteralPath $assetPath -Algorithm SHA256).Hash.ToLowerInvariant()
+            if ($actualHash -ne $expectedHash) {
+              throw "SHA-256 mismatch for $assetName."
+            }
+            $verifiedAssets += $assetPath
+          }
+          if ($verifiedAssets.Count -ne 3) {
+            throw "Expected 3 checksum-verified release assets; got $($verifiedAssets.Count)."
+          }
+
+          $sourceArchives = @(Get-ChildItem -Path $candidateRoot -Filter '*-source.zip' -File)
+          $vst3Package = Join-Path $candidateRoot 'PURE-PIANO-Windows-x64-VST3.zip'
+          $standalonePackage = Join-Path $candidateRoot 'PURE-PIANO-Standalone-Windows-x64.zip'
+          if ($sourceArchives.Count -ne 1 -or !(Test-Path $vst3Package) -or !(Test-Path $standalonePackage)) {
+            throw 'Candidate must contain one source archive and both Windows binary packages.'
+          }
+          $checksumPath = $checksumFiles[0].FullName
+          $buildInfoFiles = @(Get-ChildItem -Path $candidateRoot -Filter '*-BUILD-INFO.txt' -File)
+          if ($buildInfoFiles.Count -ne 1) {
+            throw 'Candidate build information file is missing or ambiguous.'
+          }
+
+          git fetch --tags --force origin
+          if ($LASTEXITCODE -ne 0) {
+            throw 'Failed to fetch repository tags for release validation.'
+          }
+          $headCommit = (git rev-parse HEAD).Trim()
+          $tagCommitOutput = git rev-list -n 1 $releaseTag 2>$null
+          $tagLookupExitCode = $LASTEXITCODE
+          $tagExists = $tagLookupExitCode -eq 0 -and
+            -not [string]::IsNullOrWhiteSpace(($tagCommitOutput -join '').Trim())
+          if ($tagExists -and ($tagCommitOutput -join '').Trim() -ne $headCommit) {
+            throw "Release tag $releaseTag already points to a different commit. Bump RELEASE.md instead of replacing assets."
+          }
+
+          gh release view $releaseTag *> $null
+          $releaseViewExitCode = $LASTEXITCODE
+          if ($releaseViewExitCode -eq 0 -and -not $tagExists) {
+            throw "GitHub release $releaseTag exists, but its Git tag is missing. Refusing to replace assets."
+          }
+          if ($releaseViewExitCode -ne 0) {
+            if ($tagExists) {
+              gh release create $releaseTag --title "PURE-PIANO $releaseTag" --notes-file RELEASE.md --verify-tag
+            } else {
+              gh release create $releaseTag --title "PURE-PIANO $releaseTag" --notes-file RELEASE.md --target $headCommit
+            }
+            if ($LASTEXITCODE -ne 0) {
+              throw 'Failed to create GitHub release.'
+            }
+          }
+
+          gh release upload $releaseTag $sourceArchives[0].FullName $vst3Package $standalonePackage $checksumPath $buildInfoFiles[0].FullName --clobber
+          if ($LASTEXITCODE -ne 0) {
+            throw 'Failed to upload source, binaries, checksums, and build information.'
+          }
+) {
+              throw "Reference profile has an invalid source filename or SHA-256: $fileName"
+            }
+          }
+
+          $expectedArchiveHash = ([string]$reference.source_zip_sha256).ToLowerInvariant()
+          $actualArchiveHash = (Get-FileHash -LiteralPath $sourceZip -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($actualArchiveHash -ne $expectedArchiveHash) {
+            throw 'Meta Piano source ZIP does not match the SHA-256 recorded by the Python reference measurements.'
+          }
+
+          Add-Type -AssemblyName System.IO.Compression
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          New-Item -ItemType Directory -Force -Path 'build/full-golden-corpus' | Out-Null
+          $destination = 'build/full-golden-corpus/samples'
+          if (Test-Path -LiteralPath $destination) {
+            Remove-Item -LiteralPath $destination -Recurse -Force
+          }
+          New-Item -ItemType Directory -Force -Path $destination | Out-Null
+          Copy-Item -LiteralPath $referencePath -Destination 'build/full-golden-corpus/MetaPianoMeasurements.json'
+          Copy-Item -LiteralPath 'build/generated-data/MetaPianoData.provenance.json' -Destination 'build/full-golden-corpus/MetaPianoData.provenance.json'
+
+          $archive = [System.IO.Compression.ZipFile]::OpenRead((Resolve-Path $sourceZip).Path)
+          try {
+            foreach ($profile in $profiles) {
+              $fileName = [System.IO.Path]::GetFileName([string]$profile.file)
+              $entries = @($archive.Entries | Where-Object { $_.Name -ceq $fileName })
+              if ($entries.Count -ne 1) {
+                throw "Expected one pinned archive entry for $fileName; found $($entries.Count)."
+              }
+
+              $target = Join-Path $destination $fileName
+              [System.IO.Compression.ZipFileExtensions]::ExtractToFile($entries[0], $target, $true)
+              $actualSampleHash = (Get-FileHash -LiteralPath $target -Algorithm SHA256).Hash.ToLowerInvariant()
+              $expectedSampleHash = ([string]$profile.sha256).ToLowerInvariant()
+              if ($actualSampleHash -ne $expectedSampleHash) {
+                throw "Extracted full-corpus WAV SHA-256 mismatch for $fileName."
+              }
+            }
+          }
+          finally {
+            $archive.Dispose()
+          }
+
+          $extracted = @(Get-ChildItem -LiteralPath $destination -File)
+          if ($extracted.Count -ne 352) {
+            throw "Expected 352 verified WAV files after extraction; found $($extracted.Count)."
+          }
+          Write-Host "Extracted and SHA-256 verified all $($extracted.Count) Meta Piano reference WAV profiles."
+
+      - name: Run packaged native worker over all reference profiles
+        shell: pwsh
+        run: |
+          Expand-Archive -LiteralPath 'build/standalone-package/PURE-PIANO-Standalone-Windows-x64.zip' -DestinationPath 'build/full-standalone' -Force
+          $worker = Get-ChildItem -LiteralPath 'build/full-standalone' -Recurse -File -Filter 'pure_piano_measurement_cli.exe' |
+            Select-Object -First 1
+          if ($null -eq $worker) {
+            throw 'Packaged Standalone native measurement worker was not found.'
+          }
+
+          $preset = 'build/full-golden-corpus/native-full-reference-check.fmpreset'
+          & $worker.FullName --input 'build/full-golden-corpus/samples' --output $preset --name 'Meta Piano full reference corpus' --detailed-audit
+          if ($LASTEXITCODE -ne 0) {
+            throw "Native worker failed on the full 352-profile reference corpus (exit $LASTEXITCODE)."
+          }
+          $audit = "$preset.json"
+          if (!(Test-Path -LiteralPath $audit) -or (Get-Item -LiteralPath $audit).Length -le 0) {
+            throw 'Native worker did not produce the full-corpus detailed audit sidecar.'
+          }
+
+      - name: Test native/reference comparison contract
+        shell: pwsh
+        run: |
+          python -m unittest discover --start-directory tests --pattern test_compare_native_measurements.py --verbose
+          if ($LASTEXITCODE -ne 0) {
+            throw 'Native/reference comparison contract tests failed.'
+          }
+
+      - name: Compare every native profile with the Python reference
+        shell: pwsh
+        run: |
+          python tools/compare_native_measurements.py --reference 'build/full-golden-corpus/MetaPianoMeasurements.json' --reference-provenance 'build/full-golden-corpus/MetaPianoData.provenance.json' --native-audit 'build/full-golden-corpus/native-full-reference-check.fmpreset.json' --full-corpus --expected-profiles 352 --report 'build/full-golden-corpus/native-vs-reference-full-report.json'
+          if ($LASTEXITCODE -ne 0) {
+            throw 'Full native/reference corpus comparison failed structural or source-integrity validation.'
+          }
+
+          $report = Get-Content -LiteralPath 'build/full-golden-corpus/native-vs-reference-full-report.json' -Raw | ConvertFrom-Json
+          if ($report.comparison_scope -ne 'full_reference_corpus' -or
+              $report.coverage.compared_profiles -ne 352 -or
+              $report.coverage.native_profiles_received -ne 352 -or
+              $report.coverage.matched_source_hashes -ne 352 -or
+              $report.coverage.full_reference_corpus_compared -ne $true -or
+              $report.acceptance.structural_and_source_integrity -ne 'pass' -or
+              $report.body_mode_bank.decay_tau_comparable_to_full_reference_corpus -ne $true) {
+            throw 'Full-corpus report did not prove complete profile/hash coverage and body-mode decay comparability.'
+          }
+
+          @(
+            '### Full 352-profile native vs Python reference diagnostic'
+            ''
+            "| Profiles compared | $($report.coverage.compared_profiles) / 352 |"
+            "| Native profiles measured | $($report.coverage.native_profiles_received) / 352 |"
+            "| Source SHA-256 matches | $($report.coverage.matched_source_hashes) / 352 |"
+            "| Structural/source integrity | $($report.acceptance.structural_and_source_integrity) |"
+            "| Numeric fields reported | $($report.metrics.Count) |"
+            "| Body-mode frequency axes match | $($report.body_mode_bank.frequency_axis_matches_within_0_001_hz) |"
+            "| Per-profile body arrays compared | $($report.body_mode_bank.per_profile_body_arrays_compared) |"
+            "| Body-mode decay tau compared | $($report.body_mode_bank.decay_tau_comparable_to_full_reference_corpus) |"
+            "| Acoustic parity | $($report.acceptance.acoustic_parity) |"
+            ''
+            'This is a full-corpus numerical diagnostic. Acoustic parity remains unevaluated until approved field-level tolerances are supplied.'
+          ) | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY
+
+      - name: Upload full Meta Piano native/reference diagnostic
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: native-meta-piano-full-corpus-diagnostic
+          path: |
+            build/full-golden-corpus/native-vs-reference-full-report.json
+            build/full-golden-corpus/native-full-reference-check.fmpreset.json
           if-no-files-found: ignore
           retention-days: 30
 
