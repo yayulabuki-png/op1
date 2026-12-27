@@ -300,9 +300,12 @@ bool writeNcwRawFixture(const std::filesystem::path& path,
     const std::uint32_t dataSize = blocks * groupBytes;
 
     const auto signedSample = [depth](std::uint32_t raw) {
-        if (depth == 16)
-            return static_cast<std::int32_t>(
-                static_cast<std::int16_t>(raw & 0xffffu));
+        if (depth == 16) {
+            raw &= 0x0000ffffu;
+            return (raw & 0x00008000u) != 0
+                ? static_cast<std::int32_t>(raw) - 0x00010000
+                : static_cast<std::int32_t>(raw);
+        }
         if (depth == 24) {
             raw &= 0x00ffffffu;
             const std::int64_t value = (raw & 0x00800000u) != 0
@@ -362,9 +365,9 @@ bool writeNcwRawFixture(const std::filesystem::path& path,
 
             stream.write(reinterpret_cast<const char*>(blockSignature), 4);
             const std::uint32_t firstWord = source[channel][firstFrame];
-            const std::int32_t base = floatingPoint
-                ? static_cast<std::int32_t>(firstWord)
-                : signedSample(firstWord);
+            std::int32_t base = signedSample(firstWord);
+            if (floatingPoint)
+                std::memcpy(&base, &firstWord, sizeof(base));
             writeLe32(stream, static_cast<std::uint32_t>(base));
             const std::int16_t storedWidth = deltaEncoded
                 ? static_cast<std::int16_t>(16)
