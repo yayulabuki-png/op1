@@ -408,7 +408,9 @@ int main() {
                           refinedHz, 0.05, phase, analysisError))
         return fail("native phase analysis failed: " + analysisError.message);
     if (!check(std::isfinite(phase) && phase >= -3.141593 && phase <= 3.141593,
-               "phase analysis returned a value outside [-pi, pi]"))
+               "phase analysis returned a value outside [-pi, pi]") ||
+        !check(std::abs(std::atan2(std::sin(phase), std::cos(phase))) < 0.15,
+               "refined-frequency phase does not match the known 440 Hz reference phase"))
         return 1;
 
     const auto unison = twoPeakSpread(spectrum, 440.0, 10.0);
