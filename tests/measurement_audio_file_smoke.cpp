@@ -506,6 +506,13 @@ int main() {
     const auto flac32Path = root / L"lossless-native-32.flac";
     const auto ncwPath = root / L"native-raw.ncw";
     const auto deltaNcwPath = root / L"native-delta.ncw";
+    constexpr std::array<std::size_t, 4> ncwBoundaryFrameCounts = {
+        1u, 511u, 512u, 513u
+    };
+    std::array<std::filesystem::path, ncwBoundaryFrameCounts.size()>
+        ncwBoundaryPaths {};
+    std::array<std::vector<std::int16_t>, ncwBoundaryFrameCounts.size()>
+        ncwBoundarySamples {};
     const auto stereo24NcwPath = root / L"native-stereo-24.ncw";
     const auto stereoDelta24NcwPath = root / L"native-stereo-delta-24.ncw";
     const auto stereoDelta24WideNcwPath = root / L"native-stereo-delta-24-wide.ncw";
@@ -612,6 +619,25 @@ int main() {
             static_cast<int>((i * 97u) % 60001u) - 30000);
     if (!writeNcwFixture(ncwPath, ncwSamples))
         return fail("could not write validated raw NCW fixture");
+
+    // Exercise frame counts immediately around the 512-frame block boundary,
+    // including a single-frame stream and an exact one-block stream.
+    for (std::size_t fixture = 0;
+         fixture < ncwBoundaryFrameCounts.size(); ++fixture) {
+        const std::size_t frameCount = ncwBoundaryFrameCounts[fixture];
+        ncwBoundaryPaths[fixture] = root /
+            (L"native-boundary-" + std::to_wstring(frameCount) + L".ncw");
+        auto& samples = ncwBoundarySamples[fixture];
+        samples.resize(frameCount);
+        for (std::size_t frame = 0; frame < frameCount; ++frame) {
+            const int value = static_cast<int>(
+                (frame * 113u + frameCount * 17u) % 60001u) - 30000;
+            samples[frame] = static_cast<std::int16_t>(value);
+        }
+        if (!writeNcwFixture(ncwBoundaryPaths[fixture], samples))
+            return fail("could not write NCW block-boundary fixture for " +
+                        std::to_string(frameCount) + " frames");
+    }
 
     // Malformed NCW fixtures exercise the fail-closed checks before and during
     // block decoding. Keep the valid source fixture unchanged for positive tests.
@@ -1612,6 +1638,88 @@ int main() {
                "invalid NCW read buffer should fail without advancing"))
         return 1;
     ncw.reset();
+
+    for (std::size_t fixture = 0;
+         fixture < ncwBoundaryFrameCounts.size(); ++fixture) {
+        const std::size_t expectedFrames = ncwBoundaryFrameCounts[fixture];
+        auto boundaryReader =
+            AudioFileReader::open(ncwBoundaryPaths[fixture], error);
+        if (!check(boundaryReader != nullptr,
+                   "NCW reader rejected a valid " +
+                       std::to_string(expectedFrames) + "-frame boundary fixture: " +
+                       error.message))
+            return 1;
+        if (!check(boundaryReader->info().frames == expectedFrames &&
+                   boundaryReader->info().channels == 1 &&
+                   boundaryReader->info().encoding == AudioEncoding::Pcm16,
+                   "NCW block-boundary fixture metadata is incorrect"))
+            return 1;
+
+        std::vector<double> decoded(expectedFrames);
+        constexpr std::array<std::size_t, 4> unevenChunks = {
+            1u, 127u, 255u, 130u
+        };
+        std::size_t decodedAt = 0;
+        std::size_t chunkIndex = 0;
+        while (decodedAt < expectedFrames) {
+            const std::size_t requested = std::min(
+                unevenChunks[chunkIndex % unevenChunks.size()],
+                expectedFrames - decodedAt);
+            std::uint64_t chunkFrames = 0;
+            if (!boundaryReader->readFrames(
+                    decoded.data() + decodedAt, requested, chunkFrames, error))
+                return fail("could not chunk-read NCW boundary fixture: " +
+                            error.message);
+            if (!check(chunkFrames == requested,
+                       "NCW boundary fixture returned a short non-EOF read"))
+                return 1;
+            decodedAt += static_cast<std::size_t>(chunkFrames);
+            ++chunkIndex;
+        }
+        if (!check(boundaryReader->tellFrame() == expectedFrames,
+                   "NCW boundary fixture ended at the wrong frame"))
+            return 1;
+        for (std::size_t frame = 0; frame < expectedFrames; ++frame) {
+            const double expected =
+                static_cast<double>(ncwBoundarySamples[fixture][frame]) / 32768.0;
+            if (!check(std::abs(decoded[frame] - expected) < 1e-12,
+                       "NCW boundary fixture decoded the wrong sample at frame " +
+                           std::to_string(frame)))
+                return 1;
+        }
+
+        if (!boundaryReader->seekFrame(expectedFrames - 1u, error))
+            return fail("could not seek to the final NCW boundary frame: " +
+                        error.message);
+        double finalSample = 0.0;
+        std::uint64_t finalFrames = 0;
+        if (!boundaryReader->readFrames(&finalSample, 1, finalFrames, error))
+            return fail("could not read the final NCW boundary frame: " +
+                        error.message);
+        const double expectedFinal =
+            static_cast<double>(ncwBoundarySamples[fixture].back()) / 32768.0;
+        if (!check(finalFrames == 1 &&
+                   std::abs(finalSample - expectedFinal) < 1e-12 &&
+                   boundaryReader->tellFrame() == expectedFrames,
+                   "NCW boundary fixture failed its final-frame seek/read"))
+            return 1;
+
+        if (!boundaryReader->seekFrame(expectedFrames, error))
+            return fail("could not seek to NCW boundary EOF: " + error.message);
+        finalFrames = 99;
+        if (!check(boundaryReader->readFrames(
+                       &finalSample, 1, finalFrames, error) &&
+                   finalFrames == 0 &&
+                   boundaryReader->tellFrame() == expectedFrames,
+                   "NCW boundary fixture advanced past EOF"))
+            return 1;
+        if (!check(!boundaryReader->seekFrame(expectedFrames + 1u, error) &&
+                   error.code == "seek-out-of-range" &&
+                   boundaryReader->tellFrame() == expectedFrames,
+                   "out-of-range NCW boundary seek changed the reader position"))
+            return 1;
+        boundaryReader.reset();
+    }
 
     auto deltaNcw = AudioFileReader::open(deltaNcwPath, error);
     if (!check(deltaNcw != nullptr,
