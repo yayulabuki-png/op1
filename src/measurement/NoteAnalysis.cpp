@@ -980,6 +980,8 @@ bool aggregateNoteTakes(
         return true;
 
     const auto median = [](std::vector<double>& values) {
+        values.erase(std::remove_if(values.begin(), values.end(),
+            [](double value) { return !std::isfinite(value); }), values.end());
         if (values.empty())
             return 0.0;
         std::sort(values.begin(), values.end());
@@ -1069,9 +1071,7 @@ bool aggregateNoteTakes(
     result.stableWindowSeconds = medianField(&StableNoteAnalysis::stableWindowSeconds);
     result.partialWindowSeconds = medianField(&StableNoteAnalysis::partialWindowSeconds);
     result.frequencyWindowSeconds = medianField(&StableNoteAnalysis::frequencyWindowSeconds);
-    result.detectedPartialCount = medianCount(&StableNoteAnalysis::detectedPartialCount);
     result.searchablePartialCount = medianCount(&StableNoteAnalysis::searchablePartialCount);
-    result.partialDetectionRatio = medianField(&StableNoteAnalysis::partialDetectionRatio);
 
     for (std::size_t point = 0; point < kNativeEnvelopePointCount; ++point) {
         std::vector<double> values;
@@ -1159,9 +1159,9 @@ bool aggregateNoteTakes(
         }
     }
 
-    // Match the reference implementation: array-valued body spectra are
-    // reduced only when all takes have identical dimensions; otherwise the
-    // first take's spectrum remains the fallback source for common-mode selection.
+    // Residual spectra are only sample-wise comparable when every take has
+    // the same bin layout and frequency axis. Otherwise preserve the first
+    // take as a valid fallback rather than averaging energy from unlike bins.
     const std::size_t bodyBins = first.bodyFrequenciesHz.size();
     const bool bodyDimensionsMatch = bodyBins != 0 &&
         std::all_of(takes.begin(), takes.end(), [bodyBins](const auto& take) {
@@ -1170,25 +1170,43 @@ bool aggregateNoteTakes(
                 take.bodyResidualLeft.size() == bodyBins &&
                 take.bodyResidualRight.size() == bodyBins;
         });
-    if (bodyDimensionsMatch) {
+    const bool bodyFrequencyAxesMatch = bodyDimensionsMatch &&
+        std::all_of(takes.begin(), takes.end(), [&first, bodyBins](const auto& take) {
+            for (std::size_t bin = 0; bin < bodyBins; ++bin) {
+                const double referenceHz = first.bodyFrequenciesHz[bin];
+                const double takeHz = take.bodyFrequenciesHz[bin];
+                if (!std::isfinite(referenceHz) || !std::isfinite(takeHz) ||
+                    std::abs(referenceHz - takeHz) > 1e-3)
+                    return false;
+            }
+            return true;
+        });
+    if (bodyFrequencyAxesMatch) {
         for (std::size_t bin = 0; bin < bodyBins; ++bin) {
-            std::vector<double> frequencies, residual, left, right;
-            frequencies.reserve(takes.size());
+            std::vector<double> residual, left, right;
             residual.reserve(takes.size());
             left.reserve(takes.size());
             right.reserve(takes.size());
             for (const auto& take : takes) {
-                frequencies.push_back(take.bodyFrequenciesHz[bin]);
                 residual.push_back(take.bodyResidual[bin]);
                 left.push_back(take.bodyResidualLeft[bin]);
                 right.push_back(take.bodyResidualRight[bin]);
             }
-            result.bodyFrequenciesHz[bin] = static_cast<float>(median(frequencies));
             result.bodyResidual[bin] = static_cast<float>(median(residual));
             result.bodyResidualLeft[bin] = static_cast<float>(median(left));
             result.bodyResidualRight[bin] = static_cast<float>(median(right));
         }
     }
+
+    result.detectedPartialCount = static_cast<std::size_t>(std::count_if(
+        result.partials.begin(), result.partials.end(),
+        [](const StablePartial& partial) { return partial.detected; }));
+    result.searchablePartialCount = std::max(
+        result.searchablePartialCount, result.detectedPartialCount);
+    result.partialDetectionRatio =
+        static_cast<double>(result.detectedPartialCount) /
+        static_cast<double>(std::max<std::size_t>(
+            result.searchablePartialCount, 1));
 
     result.bodyModeAmplitude.fill(0.0);
     result.bodyModePan.fill(0.0);

@@ -462,6 +462,26 @@ int main() {
     noteTakes[0].pitchCents = -2.0;
     noteTakes[1].pitchCents = 1.0;
     noteTakes[2].pitchCents = 5.0;
+    // One additional partial is seen in only one take. The aggregated count
+    // must still describe the union represented by the output partial array.
+    noteTakes[1].partials[kNativePartialCount - 1].detected = true;
+    ++noteTakes[1].detectedPartialCount;
+    // Same array length is not sufficient for body-spectrum aggregation:
+    // these takes have different frequency-bin axes and must not be averaged.
+    for (auto& take : noteTakes) {
+        take.bodySpectrumComplete = true;
+        take.bodyFrequenciesHz = {0.0f, 100.0f, 200.0f};
+        take.bodyResidual = {0.1f, 0.2f, 0.3f};
+        take.bodyResidualLeft = {0.1f, 0.2f, 0.3f};
+        take.bodyResidualRight = {0.1f, 0.2f, 0.3f};
+    }
+    noteTakes[1].bodyFrequenciesHz[1] = 101.0f;
+    noteTakes[1].bodyResidual[1] = 0.9f;
+    noteTakes[2].bodyFrequenciesHz[1] = 102.0f;
+    noteTakes[2].bodyResidual[1] = 0.5f;
+    noteTakes[0].envelope[1] = std::numeric_limits<double>::quiet_NaN();
+    noteTakes[1].envelope[1] = 0.6;
+    noteTakes[2].envelope[1] = 0.8;
     noteTakes[0].sampleRms = 0.2;
     noteTakes[1].sampleRms = 0.4;
     noteTakes[2].sampleRms = 0.3;
@@ -483,8 +503,17 @@ int main() {
                std::abs(aggregatedNote.pitchCents - 1.0) < 1e-9 &&
                std::abs(aggregatedNote.sampleRms - 0.3) < 1e-9 &&
                std::abs(aggregatedNote.envelope[0] - 0.5) < 1e-9 &&
+               std::abs(aggregatedNote.envelope[1] - 0.7) < 1e-9 &&
                std::abs(aggregatedNote.partials[0].trajectory.amplitude[0] - 0.4) < 1e-9,
-               "native note take aggregation did not compute scalar/array medians") ||
+               "native note take aggregation did not compute finite scalar/array medians") ||
+        !check(aggregatedNote.partials[kNativePartialCount - 1].detected &&
+               aggregatedNote.detectedPartialCount ==
+                   static_cast<std::size_t>(std::count_if(
+                       aggregatedNote.partials.begin(), aggregatedNote.partials.end(),
+                       [](const StablePartial& partial) { return partial.detected; })) &&
+               aggregatedNote.bodyFrequenciesHz[1] == 100.0f &&
+               std::abs(aggregatedNote.bodyResidual[1] - 0.2f) < 1e-6f,
+               "aggregated partial counts or incompatible body-spectrum axes are inconsistent") ||
         !check(std::abs(std::abs(aggregatedNote.partials[0].phaseRadians) -
                         3.14159265358979323846) < 0.05,
                "native note take aggregation averaged phase across the wrong side of the circle") ||
