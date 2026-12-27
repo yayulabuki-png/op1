@@ -931,8 +931,17 @@ jobs:
           name: pure-piano-standalone-windows
           path: build/standalone-package
 
+      - name: Restore extracted Meta Piano diagnostic WAV subset
+        id: restore-golden-subset
+        uses: actions/cache/restore@v4
+        continue-on-error: true
+        with:
+          path: build/golden-corpus/samples
+          key: meta-piano-diagnostic-wav-subset-v2-meta-piano-v1.0.1-rep-midi21-32-43-54-65-76-87-98-108-layers1-4-body-midi48-84-layers2-4-${{ hashFiles('build/generated-data/MetaPianoMeasurements.json') }}
+
       - name: Restore pinned Meta Piano WAV source archive
         id: restore-golden-source
+        if: steps.restore-golden-subset.outputs.cache-hit != 'true'
         uses: actions/cache/restore@v4
         continue-on-error: true
         with:
@@ -940,7 +949,7 @@ jobs:
           key: meta-piano-source-v1.0.1-windows-v1
 
       - name: Download pinned Meta Piano WAV source archive on cache miss
-        if: steps.restore-golden-source.outputs.cache-hit != 'true'
+        if: steps.restore-golden-subset.outputs.cache-hit != 'true' && steps.restore-golden-source.outputs.cache-hit != 'true'
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force -Path 'build/meta-piano-release' | Out-Null
@@ -952,14 +961,6 @@ jobs:
             throw 'Could not download the pinned Meta Piano WAV source archive.'
           }
 
-      - name: Restore extracted Meta Piano diagnostic WAV subset
-        id: restore-golden-subset
-        uses: actions/cache/restore@v4
-        continue-on-error: true
-        with:
-          path: build/golden-corpus/samples
-          key: meta-piano-diagnostic-wav-subset-v2-meta-piano-v1.0.1-rep-midi21-32-43-54-65-76-87-98-108-layers1-4-body-midi48-84-layers2-4-${{ hashFiles('build/generated-data/MetaPianoMeasurements.json') }}
-
       - name: Extract representative lossless source notes
         shell: pwsh
         env:
@@ -968,15 +969,10 @@ jobs:
         run: |
           $referencePath = 'build/generated-data/MetaPianoMeasurements.json'
           $sourceZip = 'build/meta-piano-release/meta-open-sound-meta-piano-wav.zip'
-          if (!(Test-Path -LiteralPath $referencePath) -or !(Test-Path -LiteralPath $sourceZip)) {
-            throw 'Reference measurements or their pinned source archive are missing.'
+          if (!(Test-Path -LiteralPath $referencePath)) {
+            throw 'Reference measurements are missing.'
           }
           $reference = Get-Content -LiteralPath $referencePath -Raw | ConvertFrom-Json
-          $expectedArchiveHash = ([string]$reference.source_zip_sha256).ToLowerInvariant()
-          $actualArchiveHash = (Get-FileHash -LiteralPath $sourceZip -Algorithm SHA256).Hash.ToLowerInvariant()
-          if ($actualArchiveHash -ne $expectedArchiveHash) {
-            throw 'Meta Piano source ZIP does not match the SHA-256 recorded by the Python reference measurements.'
-          }
 
           $selectedMidi = @(21, 32, 43, 54, 65, 76, 87, 98, 108)
           $selectedLayers = @(1, 4)
@@ -1008,83 +1004,102 @@ jobs:
             throw "Expected 126 unique native diagnostic profiles; found $($nativeInputProfiles.Count)."
           }
 
-          Add-Type -AssemblyName System.IO.Compression
-          Add-Type -AssemblyName System.IO.Compression.FileSystem
           $destination = 'build/golden-corpus/samples'
           New-Item -ItemType Directory -Force -Path 'build/golden-corpus' | Out-Null
           Copy-Item -LiteralPath $referencePath -Destination 'build/golden-corpus/MetaPianoMeasurements.json'
           Copy-Item -LiteralPath 'build/generated-data/MetaPianoData.provenance.json' -Destination 'build/golden-corpus/MetaPianoData.provenance.json'
+          $expectedNames = @($nativeInputProfiles | ForEach-Object {
+            [System.IO.Path]::GetFileName([string]$_.file)
+          } | Sort-Object)
+          $cacheHit = $env:DIAGNOSTIC_SAMPLE_CACHE_HIT -eq 'true'
 
-          $archive = [System.IO.Compression.ZipFile]::OpenRead((Resolve-Path $sourceZip).Path)
-          try {
-            $expectedNames = @($nativeInputProfiles | ForEach-Object {
-              [System.IO.Path]::GetFileName([string]$_.file)
-            } | Sort-Object)
-            $cacheHit = $env:DIAGNOSTIC_SAMPLE_CACHE_HIT -eq 'true'
-            if ($cacheHit) {
-              if (!(Test-Path -LiteralPath $destination -PathType Container)) {
-                $cacheHit = $false
-              } else {
-                $actualNames = @(Get-ChildItem -LiteralPath $destination -File |
-                  Select-Object -ExpandProperty Name | Sort-Object)
-                if ($actualNames.Count -ne $expectedNames.Count -or
-                    ($actualNames -join "`n") -cne ($expectedNames -join "`n")) {
-                  $cacheHit = $false
-                }
-              }
+          if ($cacheHit) {
+            if (!(Test-Path -LiteralPath $destination -PathType Container)) {
+              throw 'The diagnostic WAV subset cache reported a hit but its directory is missing.'
+            }
+            $actualNames = @(Get-ChildItem -LiteralPath $destination -File |
+              Select-Object -ExpandProperty Name | Sort-Object)
+            if ($actualNames.Count -ne $expectedNames.Count -or
+                ($actualNames -join "`n") -cne ($expectedNames -join "`n")) {
+              throw 'The restored diagnostic WAV subset does not contain the exact expected 126-file cohort.'
             }
 
-            # Check cached file sizes against the pinned ZIP entries before reuse.
             foreach ($sample in $nativeInputProfiles) {
               $fileName = [System.IO.Path]::GetFileName([string]$sample.file)
-              $entries = @($archive.Entries | Where-Object { $_.Name -eq $fileName })
-              if ($entries.Count -ne 1) {
-                throw "Expected one source WAV entry for $fileName; found $($entries.Count)."
+              $target = Join-Path $destination $fileName
+              $expectedSampleHash = ([string]$sample.sha256).ToLowerInvariant()
+              if ($expectedSampleHash -notmatch '^[0-9a-f]{64}$') {
+                throw "The reference manifest has no valid SHA-256 for $fileName."
               }
-              if ($cacheHit) {
+              $actualSampleHash = (Get-FileHash -LiteralPath $target -Algorithm SHA256).Hash.ToLowerInvariant()
+              if ($actualSampleHash -ne $expectedSampleHash) {
+                throw "Cached WAV SHA-256 mismatch for $fileName."
+              }
+            }
+            Write-Host "Restored and SHA-256 verified the cached $($nativeInputProfiles.Count)-file diagnostic WAV subset; the 716 MB source ZIP was not restored."
+          } else {
+            if (!(Test-Path -LiteralPath $sourceZip -PathType Leaf)) {
+              throw 'The pinned Meta Piano source archive is missing after cache restoration/download.'
+            }
+            $expectedArchiveHash = ([string]$reference.source_zip_sha256).ToLowerInvariant()
+            $actualArchiveHash = (Get-FileHash -LiteralPath $sourceZip -Algorithm SHA256).Hash.ToLowerInvariant()
+            if ($actualArchiveHash -ne $expectedArchiveHash) {
+              throw 'Meta Piano source ZIP does not match the SHA-256 recorded by the Python reference measurements.'
+            }
+
+            Add-Type -AssemblyName System.IO.Compression
+            Add-Type -AssemblyName System.IO.Compression.FileSystem
+            if (Test-Path -LiteralPath $destination) {
+              Remove-Item -LiteralPath $destination -Recurse -Force
+            }
+            New-Item -ItemType Directory -Force -Path $destination | Out-Null
+            $archive = [System.IO.Compression.ZipFile]::OpenRead((Resolve-Path $sourceZip).Path)
+            try {
+              foreach ($sample in $nativeInputProfiles) {
+                $fileName = [System.IO.Path]::GetFileName([string]$sample.file)
+                $entries = @($archive.Entries | Where-Object { $_.Name -eq $fileName })
+                if ($entries.Count -ne 1) {
+                  throw "Expected one source WAV entry for $fileName; found $($entries.Count)."
+                }
                 $target = Join-Path $destination $fileName
-                if (!(Test-Path -LiteralPath $target -PathType Leaf) -or
-                    (Get-Item -LiteralPath $target).Length -ne $entries[0].Length) {
-                  $cacheHit = $false
+                [System.IO.Compression.ZipFileExtensions]::ExtractToFile($entries[0], $target, $true)
+                $expectedSampleHash = ([string]$sample.sha256).ToLowerInvariant()
+                $actualSampleHash = (Get-FileHash -LiteralPath $target -Algorithm SHA256).Hash.ToLowerInvariant()
+                if ($actualSampleHash -ne $expectedSampleHash) {
+                  throw "Extracted WAV SHA-256 mismatch for $fileName."
                 }
               }
             }
-
-            if ($cacheHit) {
-              Write-Host "Restored the cached $($nativeInputProfiles.Count)-file diagnostic WAV subset; archive extraction was skipped."
-            } else {
-              if (Test-Path -LiteralPath $destination) {
-                Remove-Item -LiteralPath $destination -Recurse -Force
-              }
-              New-Item -ItemType Directory -Force -Path $destination | Out-Null
-              foreach ($sample in $nativeInputProfiles) {
-                $fileName = [System.IO.Path]::GetFileName([string]$sample.file)
-                $entry = @($archive.Entries | Where-Object { $_.Name -eq $fileName })[0]
-                $target = Join-Path $destination $fileName
-                [System.IO.Compression.ZipFileExtensions]::ExtractToFile($entry, $target, $true)
-              }
-              Write-Host 'Diagnostic WAV subset cache missed; extracted the pinned source profiles.'
+            finally {
+              $archive.Dispose()
             }
-          }
-          finally {
-            $archive.Dispose()
+            Write-Host 'Diagnostic WAV subset cache missed; extracted and SHA-256 verified the pinned source profiles.'
           }
 
           Write-Host "Prepared $($selected.Count) representative profiles and $($bodyModeContributors.Count) shared body-mode contributors ($($nativeInputProfiles.Count) unique files)."
 
           $subsetCacheStatus = if ($cacheHit) { 'HIT' } else { 'MISS' }
-          $sourceArchiveCacheStatus = if ($env:SOURCE_ARCHIVE_CACHE_HIT -eq 'true') { 'HIT' } else { 'MISS' }
-          $subsetCacheEffect = if ($cacheHit) {
-            'Reused the validated 126-file subset; ZIP extraction skipped.'
+          if ($cacheHit) {
+            $sourceArchiveCacheStatus = 'NOT NEEDED'
+            $sourceArchiveCacheEffect = 'Subset SHA-256 was verified directly; the 716 MB archive restore was skipped.'
+          } elseif ($env:SOURCE_ARCHIVE_CACHE_HIT -eq 'true') {
+            $sourceArchiveCacheStatus = 'HIT'
+            $sourceArchiveCacheEffect = 'Restored source ZIP and verified its SHA-256.'
           } else {
-            'Extracted the 126-file subset from the pinned source archive.'
+            $sourceArchiveCacheStatus = 'MISS'
+            $sourceArchiveCacheEffect = 'Downloaded pinned source ZIP and verified its SHA-256.'
+          }
+          $subsetCacheEffect = if ($cacheHit) {
+            'Reused and SHA-256 verified all 126 cached WAV files.'
+          } else {
+            'Extracted and SHA-256 verified the 126 WAV files from the pinned source archive.'
           }
           @(
             '### Meta Piano diagnostic input cache'
             ''
             '| Cache | Result | Effect |'
             '|---|---|---|'
-            "| Pinned source WAV archive | $sourceArchiveCacheStatus | SHA-256 verified against the measurement manifest. |"
+            "| Pinned source WAV archive | $sourceArchiveCacheStatus | $sourceArchiveCacheEffect |"
             "| Diagnostic WAV subset | $subsetCacheStatus | $subsetCacheEffect |"
             ''
             "Subset key is based on the measurement manifest and the explicit 18-profile plus 111-contributor selection."
