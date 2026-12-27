@@ -279,7 +279,8 @@ bool writeNcwRawFixture(const std::filesystem::path& path,
         (depth != 16 && depth != 24 && depth != 32) ||
         sampleRate == 0 || source.size() != channels ||
         (floatingPoint && depth != 32) ||
-        (deltaEncoded && deltaWidth != 16 && deltaWidth != 32) ||
+        (deltaEncoded && deltaWidth != 16 && deltaWidth != 24 &&
+         deltaWidth != 32) ||
         source.empty() || source.front().empty() ||
         source.front().size() > 4 * blockFrames)
         return false;
