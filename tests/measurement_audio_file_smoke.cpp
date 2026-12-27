@@ -440,6 +440,8 @@ int main() {
     const auto stereo32NcwPath = root / L"native-stereo-32.ncw";
     const auto stereoFloatNcwPath = root / L"native-stereo-float.ncw";
     const auto nonFiniteFloatNcwPath = root / L"native-non-finite-float.ncw";
+    const auto changedMidSideChannel0Path = root / L"changed-midside-channel0.ncw";
+    const auto changedMidSideNcwPath = root / L"changed-midside-layout.ncw";
     const auto badNcwSignaturePath = root / L"bad-signature.ncw";
     const auto badNcwChannelsPath = root / L"bad-channels.ncw";
     const auto badNcwFormatPath = root / L"bad-format-word.ncw";
@@ -584,7 +586,13 @@ int main() {
         !writeNcwRawFixture(stereoFloatNcwPath, 2, 32, 44100,
                             stereoFloat, true) ||
         !writeNcwRawFixture(nonFiniteFloatNcwPath, 2, 32, 44100,
-                            nonFiniteFloat, true))
+                            nonFiniteFloat, true) ||
+        // The second PCM24 block starts at 132 + 2 * (16 + 512 * 3).
+        // Set Mid/Side on both channel headers only in that later block.
+        !writeMutatedCopy(stereo24NcwPath, changedMidSideChannel0Path,
+                          3246, {0x01, 0x00}) ||
+        !writeMutatedCopy(changedMidSideChannel0Path, changedMidSideNcwPath,
+                          4798, {0x01, 0x00}))
         return fail("could not write stereo PCM24/PCM32/float32 NCW fixtures");
 
     AudioFileError error;
@@ -1469,6 +1477,23 @@ int main() {
         !verifyNcwWords(stereoFloatNcwPath, stereoFloat, 32,
                         AudioEncoding::Float32, 44100, true))
         return 1;
+
+    auto changedLayoutReader =
+        AudioFileReader::open(changedMidSideNcwPath, error);
+    if (!check(changedLayoutReader != nullptr,
+               "NCW reader should defer later block layout validation: " +
+                   error.message))
+        return 1;
+    std::vector<double> changedLayoutSamples(520 * 2u);
+    std::uint64_t changedLayoutFrames = 0;
+    if (!check(!changedLayoutReader->readFrames(
+                   changedLayoutSamples.data(), 520, changedLayoutFrames, error) &&
+               error.code == "ncw-channel-layout-changed" &&
+               changedLayoutFrames == 512 &&
+               changedLayoutReader->tellFrame() == 512,
+               "NCW decoder accepted a Mid/Side layout change between block groups"))
+        return 1;
+    changedLayoutReader.reset();
 
     auto nonFiniteFloatReader =
         AudioFileReader::open(nonFiniteFloatNcwPath, error);
