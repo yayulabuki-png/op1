@@ -533,6 +533,7 @@ int main() {
     const auto badNcwFormatPath = root / L"bad-format-word.ncw";
     const auto badNcwOffsetsPath = root / L"bad-offsets.ncw";
     const auto outOfRangeNcwOffsetsPath = root / L"out-of-range-offsets.ncw";
+    const auto badNcwGroupSizeOffsetsPath = root / L"bad-group-size-offsets.ncw";
     const auto badNcwBlockSignaturePath = root / L"bad-block-signature.ncw";
     const auto truncatedNcwPath = root / L"truncated-data.ncw";
     const auto oversizedNcwPath = root / L"oversized-decoded-data.ncw";
@@ -616,6 +617,8 @@ int main() {
                           {0x00, 0x00, 0x00, 0x00}) ||
         !writeMutatedCopy(ncwPath, outOfRangeNcwOffsetsPath, 124,
                           {0xff, 0xff, 0xff, 0x7f}) ||
+        !writeMutatedCopy(ncwPath, badNcwGroupSizeOffsetsPath, 124,
+                          {0x0f, 0x04, 0x00, 0x00}) ||
         !writeMutatedCopy(ncwPath, badNcwBlockSignaturePath, 132,
                           {0x00}) ||
         !writeMutatedCopy(ncwPath, truncatedNcwPath, 0, {}, true) ||
@@ -1630,8 +1633,8 @@ int main() {
 
         const std::size_t frameCount = words.front().size();
         std::vector<double> decoded(frameCount * 2u);
-        // Deliberately use uneven read sizes. The 244-frame request crosses
-        // the 512-frame boundary after the preceding requests total 266.
+        // Deliberately use uneven read sizes. The 247-frame request starts
+        // at frame 266 and crosses the 512-frame block boundary.
         constexpr std::array<std::uint64_t, 7> readChunks = {
             1u, 7u, 255u, 3u, 247u, 1u, 6u
         };
@@ -1951,6 +1954,54 @@ int main() {
         return 1;
     lateCorruptNcw.reset();
 
+    auto lateCorruptSeekNcw =
+        AudioFileReader::open(badSecondBlockNcwPath, error);
+    if (!check(lateCorruptSeekNcw != nullptr,
+               "could not reopen NCW fixture for corrupt-block seek tests: " +
+                   error.message))
+        return 1;
+    if (!lateCorruptSeekNcw->seekFrame(512, error))
+        return fail("NCW seek to a later, not-yet-decoded block failed early: " +
+                    error.message);
+    double corruptSeekSample = 0.0;
+    std::uint64_t corruptSeekFrames = 99;
+    if (!check(!lateCorruptSeekNcw->readFrames(
+                   &corruptSeekSample, 1, corruptSeekFrames, error) &&
+               error.code == "ncw-channel-signature-invalid" &&
+               corruptSeekFrames == 0 &&
+               lateCorruptSeekNcw->tellFrame() == 512,
+               "NCW read at a corrupt block did not fail without advancing"))
+        return 1;
+
+    // Retrying at the same corrupt frame must fail deterministically and keep
+    // the file position unchanged rather than consuming or skipping the block.
+    corruptSeekFrames = 99;
+    if (!check(!lateCorruptSeekNcw->readFrames(
+                   &corruptSeekSample, 1, corruptSeekFrames, error) &&
+               error.code == "ncw-channel-signature-invalid" &&
+               corruptSeekFrames == 0 &&
+               lateCorruptSeekNcw->tellFrame() == 512,
+               "repeated NCW read advanced past a corrupt block"))
+        return 1;
+
+    // A request that starts one frame before the bad block must return the
+    // valid frame count, then report the corruption at the exact block edge.
+    if (!lateCorruptSeekNcw->seekFrame(511, error))
+        return fail("could not seek to the frame before the corrupt NCW block: " +
+                    error.message);
+    double corruptBoundarySamples[2] {};
+    std::uint64_t corruptBoundaryFrames = 99;
+    if (!check(!lateCorruptSeekNcw->readFrames(
+                   corruptBoundarySamples, 2, corruptBoundaryFrames, error) &&
+               error.code == "ncw-channel-signature-invalid" &&
+               corruptBoundaryFrames == 1 &&
+               std::abs(corruptBoundarySamples[0] -
+                   static_cast<double>(ncwSamples[511]) / 32768.0) < 1e-12 &&
+               lateCorruptSeekNcw->tellFrame() == 512,
+               "NCW partial read did not stop exactly before the corrupt block"))
+        return 1;
+    lateCorruptSeekNcw.reset();
+
     const auto expectNcwOpenFailure =
         [&error](const std::filesystem::path& path,
                  const char* expectedCode,
@@ -1975,6 +2026,9 @@ int main() {
         !expectNcwOpenFailure(
             outOfRangeNcwOffsetsPath, "ncw-offset-table-out-of-range",
             "NCW decoder accepted an out-of-range block offset") ||
+        !expectNcwOpenFailure(
+            badNcwGroupSizeOffsetsPath, "ncw-block-group-size-invalid",
+            "NCW decoder accepted a monotonic offset table with a wrong group size") ||
         !expectNcwOpenFailure(
             badNcwBlockSignaturePath, "ncw-channel-signature-invalid",
             "NCW decoder accepted a corrupt channel-block signature") ||
