@@ -68,7 +68,7 @@ jobs:
             engine=false; measurement=false; standalone=false; vst3=false
             cmake=false; tests=false; package_meta=false; workflow_changed=false
             matches '^src/(engine|dsp|data)/|^demo\.cpp$' && engine=true || true
-            matches '^src/measurement/|^measurement_engine/|^tools/generate_meta_piano_data\.py$|^requirements-(measurement|kontakt)\.txt$|^kontakt/' && measurement=true || true
+            matches '^src/measurement/|^measurement_engine/|^tools/(generate_meta_piano_data|compare_native_measurements)\.py$|^requirements-(measurement|kontakt)\.txt$|^kontakt/' && measurement=true || true
             matches '^standalone/|^src/ui/' && standalone=true || true
             matches '^vst3/|^src/ui/' && vst3=true || true
             matches '^CMakeLists\.txt$|^cmake/|^third_party/' && cmake=true || true
