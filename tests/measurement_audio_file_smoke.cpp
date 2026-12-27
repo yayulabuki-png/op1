@@ -512,6 +512,8 @@ int main() {
     const auto stereoDelta17NcwPath = root / L"native-stereo-delta-17.ncw";
     const auto stereoDelta2NcwPath = root / L"native-stereo-delta-2.ncw";
     const auto stereoDelta31NcwPath = root / L"native-stereo-delta-31.ncw";
+    std::vector<std::filesystem::path> allDeltaWidthNcwPaths;
+    std::vector<std::vector<std::vector<std::uint32_t>>> allDeltaWidthNcwSamples;
     const auto stereo32NcwPath = root / L"native-stereo-32.ncw";
     const auto stereo32DeltaNcwPath = root / L"native-stereo-delta-32.ncw";
     const auto stereoFloatNcwPath = root / L"native-stereo-float.ncw";
@@ -762,6 +764,42 @@ int main() {
         !writeMutatedCopy(changedMidSideChannel0Path, changedMidSideNcwPath,
                           4798, {0x01, 0x00}))
         return fail("could not write stereo PCM24/PCM32/float32 NCW fixtures");
+
+    // Exercise every documented integer delta width. The left channel alternates
+    // the exact signed maximum/minimum delta for that width; the right channel
+    // uses a small independent waveform to also check stereo interleaving.
+    for (std::uint32_t width = 2; width <= 32; ++width) {
+        const std::int64_t deltaLower =
+            -(std::int64_t{1} << (width - 1u));
+        const std::int64_t deltaUpper =
+            (std::int64_t{1} << (width - 1u)) - 1;
+        std::vector<std::vector<std::uint32_t>> samples(2);
+        std::int32_t left = 0;
+        std::int32_t right = 12000;
+        for (std::size_t frame = 0; frame < 520; ++frame) {
+            samples[0].push_back(static_cast<std::uint32_t>(left));
+            samples[1].push_back(static_cast<std::uint32_t>(right));
+            if (frame + 1u < 520u) {
+                const std::int64_t leftDelta =
+                    (frame % 2u == 0u) ? deltaUpper : deltaLower;
+                left = static_cast<std::int32_t>(
+                    static_cast<std::int64_t>(left) + leftDelta);
+                const std::int32_t rightDelta =
+                    (frame % 3u == 0u) ? 1 :
+                    (frame % 3u == 1u) ? -1 : 0;
+                right += rightDelta;
+            }
+        }
+        const auto fixturePath = root /
+            ("native-stereo-delta-width-" + std::to_string(width) + ".ncw");
+        if (!writeNcwRawFixture(
+                fixturePath, 2, 32, 48000, samples,
+                false, false, true, width))
+            return fail("could not write NCW delta-width fixture for " +
+                        std::to_string(width) + " bits");
+        allDeltaWidthNcwPaths.push_back(fixturePath);
+        allDeltaWidthNcwSamples.push_back(std::move(samples));
+    }
 
     AudioFileError error;
     auto reader = AudioFileReader::open(wavePath, error);
@@ -1764,6 +1802,17 @@ int main() {
         !verifyNcwWords(stereoFloatNcwPath, stereoFloat, 32,
                         AudioEncoding::Float32, 44100, true))
         return 1;
+
+    if (!check(allDeltaWidthNcwPaths.size() == 31u &&
+               allDeltaWidthNcwSamples.size() == 31u,
+               "NCW delta-width fixture matrix is incomplete"))
+        return 1;
+    for (std::size_t i = 0; i < allDeltaWidthNcwPaths.size(); ++i) {
+        if (!verifyNcwWords(
+                allDeltaWidthNcwPaths[i], allDeltaWidthNcwSamples[i],
+                32, AudioEncoding::Pcm32, 48000, false))
+            return 1;
+    }
 
     auto mismatchedFlagsReader =
         AudioFileReader::open(mismatchedChannelFlagsNcwPath, error);
