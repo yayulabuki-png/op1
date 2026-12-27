@@ -433,6 +433,8 @@ jobs:
         if: steps.sccache.outcome == 'success'
         continue-on-error: true
         shell: pwsh
+        env:
+          FETCHCONTENT_SOURCE_CACHE_HIT: ${{ steps.restore-cmake-sources.outputs.cache-hit }}
         run: |
           $sccachePath = $env:SCCACHE_PATH
           if ($sccachePath -and !(Test-Path -LiteralPath $sccachePath -PathType Leaf)) {
@@ -455,6 +457,49 @@ jobs:
           if ($LASTEXITCODE -ne 0) {
             Write-Warning "sccache statistics command returned exit code $LASTEXITCODE."
           }
+
+          $statsJson = & $sccachePath --show-stats --stats-format=json
+          $statsExitCode = $LASTEXITCODE
+          if ($statsExitCode -ne 0 -or !$statsJson) {
+            Write-Warning "Could not read machine-readable sccache statistics (exit $statsExitCode)."
+            exit 0
+          }
+
+          $stats = $statsJson | ConvertFrom-Json -AsHashtable
+          $hitCount = [int](($stats.stats.cache_hits.counts.Values | Measure-Object -Sum).Sum)
+          $missCount = [int](($stats.stats.cache_misses.counts.Values | Measure-Object -Sum).Sum)
+          $requestCount = [int]$stats.stats.requests_executed
+          $readErrors = [int]$stats.stats.cache_read_errors
+          $writeErrors = [int]$stats.stats.cache_write_errors
+          $cacheErrors = [int](($stats.stats.cache_errors.counts.Values | Measure-Object -Sum).Sum)
+          $readSeconds = [double]$stats.stats.cache_read_hit_duration.secs +
+            ([double]$stats.stats.cache_read_hit_duration.nanos / 1000000000.0)
+          $hitRate = if (($hitCount + $missCount) -gt 0) {
+            '{0:N1}%' -f (100.0 * $hitCount / ($hitCount + $missCount))
+          } else {
+            'n/a'
+          }
+          $fetchContentStatus = if ($env:FETCHCONTENT_SOURCE_CACHE_HIT -eq 'true') {
+            'HIT'
+          } else {
+            'MISS'
+          }
+
+          @(
+            '### Windows build cache report'
+            ''
+            '| Cache / metric | Result |'
+            '|---|---:|'
+            "| CMake dependency sources | $fetchContentStatus |"
+            "| MSVC compile requests | $requestCount |"
+            "| MSVC compile cache hits | $hitCount |"
+            "| MSVC compile cache misses | $missCount |"
+            "| MSVC compile cache hit rate | $hitRate |"
+            "| Cache read time | $([math]::Round($readSeconds, 2)) s |"
+            "| Cache read errors | $readErrors |"
+            "| Cache write errors | $writeErrors |"
+            "| Cache errors | $cacheErrors |"
+          ) | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY
 
       - name: Run tests
         shell: pwsh
@@ -913,12 +958,13 @@ jobs:
         continue-on-error: true
         with:
           path: build/golden-corpus/samples
-          key: meta-piano-diagnostic-wav-subset-v1.0.1-${{ hashFiles('.github/workflows/build.yml') }}
+          key: meta-piano-diagnostic-wav-subset-v2-meta-piano-v1.0.1-rep-midi21-32-43-54-65-76-87-98-108-layers1-4-body-midi48-84-layers2-4-${{ hashFiles('build/generated-data/MetaPianoMeasurements.json') }}
 
       - name: Extract representative lossless source notes
         shell: pwsh
         env:
           DIAGNOSTIC_SAMPLE_CACHE_HIT: ${{ steps.restore-golden-subset.outputs.cache-hit }}
+          SOURCE_ARCHIVE_CACHE_HIT: ${{ steps.restore-golden-source.outputs.cache-hit }}
         run: |
           $referencePath = 'build/generated-data/MetaPianoMeasurements.json'
           $sourceZip = 'build/meta-piano-release/meta-open-sound-meta-piano-wav.zip'
@@ -1026,13 +1072,31 @@ jobs:
 
           Write-Host "Prepared $($selected.Count) representative profiles and $($bodyModeContributors.Count) shared body-mode contributors ($($nativeInputProfiles.Count) unique files)."
 
+          $subsetCacheStatus = if ($cacheHit) { 'HIT' } else { 'MISS' }
+          $sourceArchiveCacheStatus = if ($env:SOURCE_ARCHIVE_CACHE_HIT -eq 'true') { 'HIT' } else { 'MISS' }
+          $subsetCacheEffect = if ($cacheHit) {
+            'Reused the validated 126-file subset; ZIP extraction skipped.'
+          } else {
+            'Extracted the 126-file subset from the pinned source archive.'
+          }
+          @(
+            '### Meta Piano diagnostic input cache'
+            ''
+            '| Cache | Result | Effect |'
+            '|---|---|---|'
+            "| Pinned source WAV archive | $sourceArchiveCacheStatus | SHA-256 verified against the measurement manifest. |"
+            "| Diagnostic WAV subset | $subsetCacheStatus | $subsetCacheEffect |"
+            ''
+            "Subset key is based on the measurement manifest and the explicit 18-profile plus 111-contributor selection."
+          ) | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY
+
       - name: Save extracted Meta Piano diagnostic WAV subset cache
         if: steps.restore-golden-subset.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
         continue-on-error: true
         with:
           path: build/golden-corpus/samples
-          key: meta-piano-diagnostic-wav-subset-v1.0.1-${{ hashFiles('.github/workflows/build.yml') }}
+          key: meta-piano-diagnostic-wav-subset-v2-meta-piano-v1.0.1-rep-midi21-32-43-54-65-76-87-98-108-layers1-4-body-midi48-84-layers2-4-${{ hashFiles('build/generated-data/MetaPianoMeasurements.json') }}
 
       - name: Run packaged native worker with detailed analysis
         shell: pwsh
