@@ -1350,6 +1350,9 @@ jobs:
               $report.coverage.matched_source_hashes -ne 352 -or
               $report.coverage.full_reference_corpus_compared -ne $true -or
               $report.acceptance.structural_and_source_integrity -ne 'pass' -or
+              $report.body_mode_bank.body_mode_selection_population_matches -ne $true -or
+              $report.body_mode_bank.frequency_axis_matches_within_0_001_hz -ne $true -or
+              $report.body_mode_bank.per_profile_body_arrays_compared -ne $true -or
               $report.body_mode_bank.decay_tau_comparable_to_full_reference_corpus -ne $true) {
             throw 'Full-corpus report did not prove complete profile/hash coverage and body-mode decay comparability.'
           }
