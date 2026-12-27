@@ -445,6 +445,9 @@ int main() {
     const auto stereoMidSide24NcwPath = root / L"native-stereo-midside-24.ncw";
     const auto stereoMidSideOverflowNcwPath = root / L"native-stereo-midside-overflow.ncw";
     const auto stereoFloatMidSideNcwPath = root / L"native-stereo-float-midside.ncw";
+    const auto mismatchedChannelFlagsNcwPath = root / L"mismatched-channel-flags.ncw";
+    const auto changedSampleFormatStagePath = root / L"changed-sample-format-stage.ncw";
+    const auto changedSampleFormatNcwPath = root / L"changed-sample-format.ncw";
     const auto changedMidSideChannel0Path = root / L"changed-midside-channel0.ncw";
     const auto changedMidSideNcwPath = root / L"changed-midside-layout.ncw";
     const auto badNcwSignaturePath = root / L"bad-signature.ncw";
@@ -604,6 +607,14 @@ int main() {
                             midSideOverflow, false, true) ||
         !writeNcwRawFixture(stereoFloatMidSideNcwPath, 2, 32, 44100,
                             stereoFloat, true, true) ||
+        // Channel 1 of the first PCM24 block must use the same channel layout.
+        !writeMutatedCopy(stereo24NcwPath, mismatchedChannelFlagsNcwPath,
+                          1694, {0x01, 0x00}) ||
+        // Change both channels to float only in block 2 of a PCM32 stream.
+        !writeMutatedCopy(stereo32NcwPath, changedSampleFormatStagePath,
+                          4270, {0x02, 0x00}) ||
+        !writeMutatedCopy(changedSampleFormatStagePath, changedSampleFormatNcwPath,
+                          6334, {0x02, 0x00}) ||
         // The second PCM24 block starts at 132 + 2 * (16 + 512 * 3).
         // Set Mid/Side on both channel headers only in that later block.
         !writeMutatedCopy(stereo24NcwPath, changedMidSideChannel0Path,
@@ -1495,6 +1506,13 @@ int main() {
                         AudioEncoding::Float32, 44100, true))
         return 1;
 
+    auto mismatchedFlagsReader =
+        AudioFileReader::open(mismatchedChannelFlagsNcwPath, error);
+    if (!check(mismatchedFlagsReader == nullptr &&
+               error.code == "ncw-channel-format-mismatch",
+               "NCW decoder accepted different channel layouts within one block"))
+        return 1;
+
     auto changedLayoutReader =
         AudioFileReader::open(changedMidSideNcwPath, error);
     if (!check(changedLayoutReader != nullptr,
@@ -1511,6 +1529,23 @@ int main() {
                "NCW decoder accepted a Mid/Side layout change between block groups"))
         return 1;
     changedLayoutReader.reset();
+
+    auto changedFormatReader =
+        AudioFileReader::open(changedSampleFormatNcwPath, error);
+    if (!check(changedFormatReader != nullptr,
+               "NCW reader rejected PCM32 before the later format transition: " +
+                   error.message))
+        return 1;
+    std::vector<double> changedFormatSamples(520 * 2u);
+    std::uint64_t changedFormatFrames = 0;
+    if (!check(!changedFormatReader->readFrames(
+                   changedFormatSamples.data(), 520, changedFormatFrames, error) &&
+               error.code == "ncw-sample-format-changed" &&
+               changedFormatFrames == 512 &&
+               changedFormatReader->tellFrame() == 512,
+               "NCW decoder accepted a PCM-to-float transition between blocks"))
+        return 1;
+    changedFormatReader.reset();
 
     auto midSideReader = AudioFileReader::open(stereoMidSide24NcwPath, error);
     if (!check(midSideReader != nullptr,
