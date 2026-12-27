@@ -470,7 +470,11 @@ bool decodeNcwBlock(FileHandle file, const std::filesystem::path& path,
     const std::uint32_t validFrames = static_cast<std::uint32_t>(
         std::min<std::uint64_t>(
             kNcwFramesPerBlock, state.frames - firstFrame));
-    state.cache.resize(static_cast<std::size_t>(validFrames) * state.channels);
+    // Build into a temporary buffer so a malformed later block cannot damage
+    // the last successfully decoded cache entry. Keep the cache identity and
+    // contents in sync until the new block has passed every sample check.
+    std::vector<double> decodedCache(
+        static_cast<std::size_t>(validFrames) * state.channels);
     for (std::uint32_t frame = 0; frame < validFrames; ++frame) {
         for (std::uint32_t channel = 0; channel < state.channels; ++channel) {
             const std::int32_t value =
@@ -488,13 +492,13 @@ bool decodeNcwBlock(FileHandle file, const std::filesystem::path& path,
             if (!std::isfinite(sample)) {
                 setError(error, "ncw-non-finite-sample",
                     "Decoded NCW audio contains a non-finite sample.");
-                state.cache.clear();
                 return false;
             }
-            state.cache[static_cast<std::size_t>(frame) * state.channels + channel] =
+            decodedCache[static_cast<std::size_t>(frame) * state.channels + channel] =
                 sample;
         }
     }
+    state.cache.swap(decodedCache);
     state.cachedBlock = blockIndex;
     state.cachedFrames = validFrames;
     return true;

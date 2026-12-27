@@ -520,6 +520,8 @@ int main() {
     const auto stereoFloatNcwPath = root / L"native-stereo-float.ncw";
     const auto stereoFloatDeltaNcwPath = root / L"native-stereo-float-delta.ncw";
     const auto nonFiniteFloatNcwPath = root / L"native-non-finite-float.ncw";
+    const auto laterNonFiniteFloatNcwPath =
+        root / L"native-later-non-finite-float.ncw";
     const auto stereoMidSide24NcwPath = root / L"native-stereo-midside-24.ncw";
     const auto stereoMidSideOverflowNcwPath = root / L"native-stereo-midside-overflow.ncw";
     const auto stereoFloatMidSideNcwPath = root / L"native-stereo-float-midside.ncw";
@@ -671,6 +673,7 @@ int main() {
     std::vector<std::vector<std::uint32_t>> stereoFloat(2);
     std::vector<std::vector<std::uint32_t>> stereoFloatDelta(2);
     std::vector<std::vector<std::uint32_t>> nonFiniteFloat(2);
+    std::vector<std::vector<std::uint32_t>> laterNonFiniteFloat(1);
     for (std::int32_t i = 0; i < 520; ++i) {
         const std::int32_t left24 = -4000000 + i * 5000;
         const std::int32_t right24 = 3500000 - i * 4000;
@@ -730,6 +733,10 @@ int main() {
     stereoFloatDelta[1].assign(520, 0x3f000000u); // 0.5f
     std::uint32_t infinityBits = 0x7f800000u;
     nonFiniteFloat[1][17] = infinityBits;
+    laterNonFiniteFloat[0].assign(1024, 0x3e000000u); // 0.125f in block 0
+    std::fill(laterNonFiniteFloat[0].begin() + 512,
+              laterNonFiniteFloat[0].end(), 0x3f000000u); // 0.5f in block 1
+    laterNonFiniteFloat[0][512 + 73] = infinityBits;
 
     std::vector<std::vector<std::uint32_t>> midSideOverflow(2);
     for (std::size_t i = 0; i < 520; ++i) {
@@ -759,6 +766,8 @@ int main() {
                             stereoFloatDelta, true, false, true, 32) ||
         !writeNcwRawFixture(nonFiniteFloatNcwPath, 2, 32, 44100,
                             nonFiniteFloat, true) ||
+        !writeNcwRawFixture(laterNonFiniteFloatNcwPath, 1, 32, 48000,
+                            laterNonFiniteFloat, true) ||
         !writeNcwRawFixture(stereoMidSide24NcwPath, 2, 24, 48000,
                             stereo24, false, true) ||
         !writeNcwRawFixture(stereoMidSideOverflowNcwPath, 2, 24, 48000,
@@ -1948,6 +1957,58 @@ int main() {
                error.code == "ncw-non-finite-sample",
                "NCW float decoder accepted an infinite stereo sample"))
         return 1;
+
+    auto laterNonFiniteReader =
+        AudioFileReader::open(laterNonFiniteFloatNcwPath, error);
+    if (!check(laterNonFiniteReader != nullptr,
+               "NCW reader rejected a later non-finite block before it was read: " +
+                   error.message))
+        return 1;
+    if (!laterNonFiniteReader->seekFrame(512, error))
+        return fail("could not seek to the later non-finite NCW block: " +
+                    error.message);
+    double invalidLaterFloatSample = 0.0;
+    std::uint64_t invalidLaterFloatFrames = 99;
+    if (!check(!laterNonFiniteReader->readFrames(
+                   &invalidLaterFloatSample, 1, invalidLaterFloatFrames, error) &&
+               error.code == "ncw-non-finite-sample" &&
+               invalidLaterFloatFrames == 0 &&
+               laterNonFiniteReader->tellFrame() == 512,
+               "NCW reader did not reject the non-finite sample in the later block"))
+        return 1;
+
+    // A failed later-block decode must leave the last good cache usable.
+    if (!laterNonFiniteReader->seekFrame(0, error))
+        return fail("could not return to the valid NCW cache after a failed block: " +
+                    error.message);
+    double preservedCacheSamples[3] {};
+    std::uint64_t preservedCacheFrames = 0;
+    if (!laterNonFiniteReader->readFrames(
+            preservedCacheSamples, 3, preservedCacheFrames, error) ||
+        !check(preservedCacheFrames == 3 &&
+               laterNonFiniteReader->tellFrame() == 3 &&
+               std::abs(preservedCacheSamples[0] - 0.125) < 1e-12 &&
+               std::abs(preservedCacheSamples[1] - 0.125) < 1e-12 &&
+               std::abs(preservedCacheSamples[2] - 0.125) < 1e-12,
+               "failed NCW decode damaged the previously valid block cache"))
+        return fail("could not read the preserved NCW cache: " + error.message);
+
+    // Reading through the boundary must still return the last valid frame,
+    // then fail deterministically at the malformed block without advancing.
+    if (!laterNonFiniteReader->seekFrame(511, error))
+        return fail("could not seek to the frame before the non-finite NCW block: " +
+                    error.message);
+    double laterFloatBoundary[2] {};
+    std::uint64_t laterFloatBoundaryFrames = 99;
+    if (!check(!laterNonFiniteReader->readFrames(
+                   laterFloatBoundary, 2, laterFloatBoundaryFrames, error) &&
+               error.code == "ncw-non-finite-sample" &&
+               laterFloatBoundaryFrames == 1 &&
+               std::abs(laterFloatBoundary[0] - 0.125) < 1e-12 &&
+               laterNonFiniteReader->tellFrame() == 512,
+               "NCW partial read did not preserve the frame before a non-finite block"))
+        return 1;
+    laterNonFiniteReader.reset();
 
     auto lateCorruptNcw = AudioFileReader::open(badSecondBlockNcwPath, error);
     if (!check(lateCorruptNcw != nullptr,
