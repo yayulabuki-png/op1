@@ -69,6 +69,10 @@ try {
     }
 
     Write-Host 'VST3 install, upgrade backup, and uninstall smoke test passed.'
+
+    # The --help probe intentionally exits with 64 (usage). Clear that native
+    # process status so PowerShell does not propagate it as the script result.
+    $global:LASTEXITCODE = 0
 }
 finally {
     if (Test-Path -LiteralPath $testRoot) {
