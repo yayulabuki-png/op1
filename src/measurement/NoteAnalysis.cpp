@@ -699,6 +699,10 @@ bool analyzeStablePianoNote(AudioFileReader& reader, int midi, int velocity,
 
     const double expectedHz = expectedPianoFrequency(midi);
     result.stableWindowSeconds = clamp(48.0 / expectedHz, 0.24, 1.50);
+    // Keep the requested pitch-dependent window for stereo balance too.
+    // result.stableWindowSeconds is replaced below with the actual mono
+    // spectrum duration, which may be shorter at the end of a recording.
+    const double stableStereoWindow = result.stableWindowSeconds;
     result.partialWindowSeconds = clamp(5.0 / expectedHz, 0.05, 0.18);
     result.frequencyWindowSeconds = clamp(
         12.0 / expectedHz, result.partialWindowSeconds, 0.55);
@@ -821,10 +825,10 @@ bool analyzeStablePianoNote(AudioFileReader& reader, int midi, int velocity,
     SpectralProfile stableLeft;
     SpectralProfile stableRight;
     const bool hasStereoProfiles = info.channels == 2 &&
-        computeSpectrum(reader, AnalysisChannel::Left, stableCentre, 0.24,
-                        stableLeft, spectralError, cancel) &&
-        computeSpectrum(reader, AnalysisChannel::Right, stableCentre, 0.24,
-                        stableRight, spectralError, cancel);
+        computeSpectrum(reader, AnalysisChannel::Left, stableCentre,
+                        stableStereoWindow, stableLeft, spectralError, cancel) &&
+        computeSpectrum(reader, AnalysisChannel::Right, stableCentre,
+                        stableStereoWindow, stableRight, spectralError, cancel);
 
     relayProgress(progress, "Tracking stable piano partials",
                   midi, velocity, 0, kNativePartialCount);
