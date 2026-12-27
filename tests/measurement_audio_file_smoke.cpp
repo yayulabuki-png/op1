@@ -1601,7 +1601,9 @@ int main() {
             return false;
 
         const std::uint64_t scaleBits = std::uint64_t{1} << (depth - 1u);
-        for (std::size_t index : {0u, 1u, 257u, 511u, 512u, 519u}) {
+        // Check every decoded sample, including all packed bit positions and
+        // the transition across the 512-frame block boundary.
+        for (std::size_t index = 0; index < frameCount; ++index) {
             for (std::size_t channel = 0; channel < 2; ++channel) {
                 double expected = 0.0;
                 if (floatingPoint) {
