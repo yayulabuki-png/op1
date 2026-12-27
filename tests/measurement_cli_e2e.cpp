@@ -435,6 +435,48 @@ int wmain(int argc, wchar_t** argv) {
             return fail("native manifest acoustic event/microphone data did not survive runtime loading");
     }
 
+    // A target-microphone recording without a matching reference take must
+    // fail closed instead of silently writing a neutral transfer curve.
+    const auto unpairedManifest = input / L"unpaired-manifest.json";
+    {
+        std::ofstream manifestStream(unpairedManifest,
+                                     std::ios::binary | std::ios::trunc);
+        manifestStream << R"json({
+  "schema_version": 1,
+  "reference_microphone": "close",
+  "microphones": [{"id": "close"}, {"id": "room"}],
+  "recordings": [
+    {
+      "file": "A4_vel80.wav",
+      "kind": "note",
+      "midi": 69,
+      "velocity": 80,
+      "microphone_id": "close",
+      "take_id": "NOTE_TAKE01"
+    },
+    {
+      "file": "events/pedal_room.wav",
+      "kind": "event",
+      "event_type": "pedal_sustain_down",
+      "microphone_id": "room",
+      "take_id": "UNPAIRED_TAKE"
+    }
+  ]
+})json";
+        if (!manifestStream.good())
+            return fail("could not write the unpaired microphone manifest fixture");
+    }
+    const auto unpairedOutput =
+        root / L"Output Preset" / L"Unpaired.fmpreset";
+    const auto unpairedProgress =
+        root / L"Output Preset" / L"Unpaired.progress.json";
+    workerError.clear();
+    if (!runWorker(worker, input, unpairedOutput, unpairedProgress,
+                   workerError, {}, {}, 2, unpairedManifest))
+        return fail("unpaired microphone capture did not fail closed: " + workerError);
+    if (std::filesystem::exists(unpairedOutput))
+        return fail("unpaired microphone capture unexpectedly created a preset");
+
     // Model the host/user race where Cancel is clicked just after process
     // creation, before the worker's polling thread has started. The worker
     // must preserve and honor a cancellation marker already present at launch.

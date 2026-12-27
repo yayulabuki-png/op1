@@ -492,6 +492,12 @@ bool analyzeAcousticEvent(AudioFileReader& reader,
     model = {};
     if (!validAudio(reader, error, "Acoustic event recording"))
         return false;
+    AudioFileError integrityError;
+    if (!reader.verifyIntegrity(integrityError, cancel)) {
+        setError(error, integrityError.code.c_str(),
+            "Acoustic event source integrity check failed: " + integrityError.message);
+        return false;
+    }
 
     const auto& info = reader.info();
     std::uint64_t onset = 0;
@@ -688,6 +694,19 @@ bool compareMicrophoneCaptures(AudioFileReader& reference,
     if (!validAudio(reference, error, "Reference microphone recording") ||
         !validAudio(target, error, "Target microphone recording"))
         return false;
+    AudioFileError integrityError;
+    if (!reference.verifyIntegrity(integrityError, cancel)) {
+        setError(error, integrityError.code.c_str(),
+            "Reference microphone source integrity check failed: " +
+            integrityError.message);
+        return false;
+    }
+    if (!target.verifyIntegrity(integrityError, cancel)) {
+        setError(error, integrityError.code.c_str(),
+            "Target microphone source integrity check failed: " +
+            integrityError.message);
+        return false;
+    }
     if (reference.info().sampleRate != target.info().sampleRate) {
         setError(error, "microphone-sample-rate-mismatch",
             "Paired microphone recordings must use the same sample rate.");

@@ -8,6 +8,7 @@
 #include <iomanip>
 #include <sstream>
 #include <string>
+#include <vector>
 
 namespace fmvst::measurement {
 
@@ -148,7 +149,15 @@ inline bool sha256File(const std::filesystem::path& path,
         return false;
     }
     Sha256 hash;
-    std::array<char, 1024 * 1024> buffer {};
+    // Keep the streaming buffer on the heap: a 1 MiB automatic array can
+    // exhaust Windows' default 1 MiB executable stack in small test hosts.
+    std::vector<char> buffer;
+    try {
+        buffer.resize(1024u * 1024u);
+    } catch (...) {
+        error = "Not enough memory for the SHA-256 streaming buffer.";
+        return false;
+    }
     while (stream) {
         stream.read(buffer.data(), static_cast<std::streamsize>(buffer.size()));
         const std::streamsize count = stream.gcount();

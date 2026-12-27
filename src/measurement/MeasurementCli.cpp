@@ -479,8 +479,27 @@ int runMeasurement(const Arguments& args) {
         for (const auto& capture : captures) {
             const auto reference = capture.second.find(
                 libraryManifest.referenceMicrophone);
-            if (reference == capture.second.end())
+            if (reference == capture.second.end()) {
+                const auto unpaired = std::find_if(
+                    capture.second.begin(), capture.second.end(),
+                    [&libraryManifest](const auto& item) {
+                        return item.first != libraryManifest.referenceMicrophone;
+                    });
+                if (unpaired != capture.second.end()) {
+                    const std::string message =
+                        "Microphone capture has no matching reference recording for take '" +
+                        unpaired->second->takeId + "' (" +
+                        unpaired->second->relativePath + ").";
+                    progress.update("Measurement failed",
+                        unpaired->second->relativePath, message, 0,
+                        static_cast<int>(profiles.size()), 0, 1,
+                        unpaired->second->midi, unpaired->second->velocity,
+                        true, true);
+                    std::cerr << message << '\n';
+                    return 2;
+                }
                 continue;
+            }
             for (const auto& microphoneCapture : capture.second) {
                 if (microphoneCapture.first == libraryManifest.referenceMicrophone)
                     continue;
@@ -547,6 +566,18 @@ int runMeasurement(const Arguments& args) {
                 : 0.5 * (values[middle - 1] + values[middle]);
         };
         for (const auto& source : libraryManifest.microphones) {
+            if (!source.reference &&
+                (transfers.find(source.id) == transfers.end() ||
+                 transfers[source.id].empty())) {
+                const std::string message =
+                    "No matched reference-microphone captures were available for microphone '" +
+                    source.id + "'.";
+                progress.update("Measurement failed", pathToUtf8(args.manifest),
+                    message, 0, static_cast<int>(profiles.size()), 0, 1,
+                    -1, -1, true, true);
+                std::cerr << message << '\n';
+                return 2;
+            }
             fmvst::AcousticMicrophoneProfile microphone;
             microphone.id = source.id;
             microphone.type = source.type;
