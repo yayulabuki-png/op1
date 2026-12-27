@@ -759,6 +759,26 @@ jobs:
             throw "Expected 18 representative MIDI/velocity reference profiles; found $($selected.Count)."
           }
 
+          # Match generate_meta_piano_data.select_body_modes exactly: every
+          # middle-register key and Meta Piano layers 2, 3 and 4 contribute
+          # to the shared modal frequency selection in both implementations.
+          $bodyModeMidi = @(48..84)
+          $bodyModeLayers = @(2, 3, 4)
+          $bodyModeContributors = @($reference.samples | Where-Object {
+            $bodyModeMidi -contains [int]$_.midi -and
+            $bodyModeLayers -contains [int]$_.velocity_layer
+          })
+          if ($bodyModeContributors.Count -ne 111) {
+            throw "Expected 111 body-mode contributor profiles; found $($bodyModeContributors.Count)."
+          }
+          $nativeInputProfiles = @(
+            $selected + $bodyModeContributors |
+              Sort-Object -Property midi,velocity_layer -Unique
+          )
+          if ($nativeInputProfiles.Count -ne 126) {
+            throw "Expected 126 unique native diagnostic profiles; found $($nativeInputProfiles.Count)."
+          }
+
           Add-Type -AssemblyName System.IO.Compression
           Add-Type -AssemblyName System.IO.Compression.FileSystem
           $destination = 'build/golden-corpus/samples'
@@ -768,7 +788,7 @@ jobs:
 
           $archive = [System.IO.Compression.ZipFile]::OpenRead((Resolve-Path $sourceZip).Path)
           try {
-            foreach ($sample in $selected) {
+            foreach ($sample in $nativeInputProfiles) {
               $fileName = [System.IO.Path]::GetFileName([string]$sample.file)
               $entries = @($archive.Entries | Where-Object { $_.Name -eq $fileName })
               if ($entries.Count -ne 1) {
@@ -782,7 +802,7 @@ jobs:
             $archive.Dispose()
           }
 
-          Write-Host "Extracted $($selected.Count) reference-identified source WAV files."
+          Write-Host "Extracted $($selected.Count) representative profiles and $($bodyModeContributors.Count) shared body-mode contributors ($($nativeInputProfiles.Count) unique files)."
 
       - name: Run packaged native worker with detailed analysis
         shell: pwsh
@@ -815,7 +835,7 @@ jobs:
       - name: Compare native metrics with Python reference
         shell: pwsh
         run: |
-          python tools/compare_native_measurements.py --reference 'build/golden-corpus/MetaPianoMeasurements.json' --reference-provenance 'build/golden-corpus/MetaPianoData.provenance.json' --native-audit 'build/golden-corpus/native-reference-check.fmpreset.json' --selected-midi 21,32,43,54,65,76,87,98,108 --selected-layers 1,4 --expected-profiles 18 --report 'build/golden-corpus/native-vs-reference-report.json'
+          python tools/compare_native_measurements.py --reference 'build/golden-corpus/MetaPianoMeasurements.json' --reference-provenance 'build/golden-corpus/MetaPianoData.provenance.json' --native-audit 'build/golden-corpus/native-reference-check.fmpreset.json' --selected-midi 21,32,43,54,65,76,87,98,108 --selected-layers 1,4 --body-mode-contributor-midi 48,49,50,51,52,53,54,55,56,57,58,59,60,61,62,63,64,65,66,67,68,69,70,71,72,73,74,75,76,77,78,79,80,81,82,83,84 --body-mode-contributor-layers 2,3,4 --expected-profiles 18 --report 'build/golden-corpus/native-vs-reference-report.json'
           if ($LASTEXITCODE -ne 0) {
             throw 'Native/reference corpus comparison failed structural or source-integrity validation.'
           }
@@ -824,11 +844,16 @@ jobs:
             '### Native vs Python Meta Piano diagnostic comparison'
             ''
             "| Profiles compared | $($report.coverage.compared_profiles) / $($report.coverage.expected_profiles) |"
+            "| Native profiles measured | $($report.coverage.native_profiles_received) / $($report.coverage.expected_native_profiles) |"
+            "| Body-mode contributors SHA-256 matches | $($report.coverage.matched_body_mode_contributor_source_hashes) / $($report.coverage.body_mode_contributor_profiles) |"
             "| Source SHA-256 matches | $($report.coverage.matched_source_hashes) |"
             "| Structural/source integrity | $($report.acceptance.structural_and_source_integrity) |"
             "| Acoustic parity | $($report.acceptance.acoustic_parity) |"
             "| Numeric fields reported | $($report.metrics.Count) |"
+            "| Body-mode selection population matches | $($report.body_mode_bank.body_mode_selection_population_matches) |"
             "| Body-mode frequency axes match | $($report.body_mode_bank.frequency_axis_matches_within_0_001_hz) |"
+            "| Per-profile body arrays compared | $($report.body_mode_bank.per_profile_body_arrays_compared) |"
+            "| Body-mode decay tau comparable to full corpus | $($report.body_mode_bank.decay_tau_comparable_to_full_reference_corpus) |"
             ''
             'This job reports numerical differences only. No approved field-level tolerance file was supplied, so it does not claim or gate acoustic parity.'
           ) | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY
