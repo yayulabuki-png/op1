@@ -321,6 +321,34 @@ class ExpandedSamplePrecisionTests(unittest.TestCase):
         error = abs(np.angle(np.exp(1j * (measured - expected))))
         self.assertLess(error, 1e-3)
 
+    def test_spectrum_bin_phase_uses_sample_aligned_window_origin(self):
+        sample_rate = 48000
+        frequency = 22500.0
+        requested_start = 0.380013
+        actual_start = int(requested_start * sample_rate) / sample_rate
+        reference_time = 0.000017
+        initial_phase = 0.731
+
+        # A positive-frequency FFT coefficient for a sine is offset by -pi/2.
+        fft_phase = (
+            initial_phase + 2.0 * np.pi * frequency * actual_start - 0.5 * np.pi
+        )
+        measured = MEASUREMENT.phase_at_spectrum_bin(
+            fft_phase, frequency, requested_start, sample_rate, reference_time
+        )
+        expected = initial_phase + 2.0 * np.pi * frequency * reference_time
+        error = abs(np.angle(np.exp(1j * (measured - expected))))
+        self.assertLess(error, 1e-10)
+
+        # Using the fractional requested start instead of the actual sample
+        # origin would introduce a large high-frequency phase error.
+        unaligned = (
+            fft_phase + 0.5 * np.pi -
+            2.0 * np.pi * frequency * (requested_start - reference_time)
+        )
+        unaligned_error = abs(np.angle(np.exp(1j * (unaligned - expected))))
+        self.assertGreater(unaligned_error, 1.0)
+
     def test_antiphase_stereo_does_not_cancel_the_measurement_signal(self):
         sample_rate = 48000
         duration = 1.8
