@@ -16,6 +16,7 @@
 #include <sstream>
 #include <string>
 #include <system_error>
+#include <tuple>
 #include <utility>
 
 #if defined(_WIN32)
@@ -88,6 +89,169 @@ bool writeByteString(std::ostream& stream, const std::string& value,
         return false;
     stream.write(value.data(), static_cast<std::streamsize>(value.size()));
     return stream.good();
+}
+
+bool writeAcousticExtension(std::ostream& stream,
+                            const PresetWriteOptions& options,
+                            PresetWriteError& error) {
+    if (options.acousticEvents.size() > 65536 ||
+        options.microphones.size() > 64) {
+        setError(error, "acoustic-count-invalid",
+            "The acoustic extension exceeds 65,536 events or 64 microphones.");
+        return false;
+    }
+
+    std::set<std::tuple<std::uint32_t, std::uint32_t,
+                        std::uint32_t, std::uint32_t>> eventKeys;
+    for (const auto& record : options.acousticEvents) {
+        if (record.eventId > fmvst::kAcousticRelease ||
+            (record.midi != 0 && (record.midi < 21 || record.midi > 108)) ||
+            (record.velocity != 0 &&
+             (record.velocity < 1 || record.velocity > 127)) ||
+            record.variant > 65535) {
+            setError(error, "acoustic-event-identity-invalid",
+                "An acoustic event has an unsupported type, MIDI, velocity, or variant.");
+            return false;
+        }
+        if (!eventKeys.emplace(record.eventId, record.midi,
+                               record.velocity, record.variant).second) {
+            setError(error, "acoustic-event-duplicate",
+                "Acoustic event type/MIDI/velocity/variant identities must be unique.");
+            return false;
+        }
+
+        const auto& model = record.model;
+        if (model.envelopeCount < 0 ||
+            model.envelopeCount > fmvst::kAcousticEnvelopePoints ||
+            model.bandCount < 0 || model.bandCount > fmvst::kAcousticBands ||
+            model.modeCount < 0 || model.modeCount > fmvst::kAcousticModes) {
+            setError(error, "acoustic-event-dimensions-invalid",
+                "An acoustic event envelope, band, or mode count is outside the V4 limits.");
+            return false;
+        }
+        if (!writeU32(stream, record.eventId) ||
+            !writeU32(stream, record.midi) ||
+            !writeU32(stream, record.velocity) ||
+            !writeU32(stream, record.variant) ||
+            !writeFloat(stream, std::clamp(double(model.masterGain), 0.0, 4.0)) ||
+            !writeFloat(stream, std::clamp(double(model.onsetDelaySeconds), 0.0, 3.0)) ||
+            !writeFloat(stream, std::clamp(double(model.durationSeconds), 0.001, 12.0)) ||
+            !writeFloat(stream, std::clamp(double(model.decayT20Seconds), 0.01, 8.0)) ||
+            !writeU32(stream, static_cast<std::uint32_t>(model.envelopeCount))) {
+            setError(error, "acoustic-event-write-failed",
+                "Could not serialize an acoustic event header.");
+            return false;
+        }
+
+        float previousTime = -1.0f;
+        for (int i = 0; i < model.envelopeCount; ++i) {
+            const float time = model.envelopeTimes[i];
+            if (!std::isfinite(time) || time < 0.0f || time <= previousTime ||
+                !writeFloat(stream, time)) {
+                setError(error, "acoustic-envelope-invalid",
+                    "Acoustic event envelope times must be finite, nonnegative, and strictly increasing.");
+                return false;
+            }
+            previousTime = time;
+        }
+        for (int i = 0; i < model.envelopeCount; ++i) {
+            if (!writeFloat(stream, std::clamp(double(model.envelope[i]), 0.0, 8.0))) {
+                setError(error, "acoustic-envelope-write-failed",
+                    "Could not serialize an acoustic event envelope value.");
+                return false;
+            }
+        }
+
+        if (!writeU32(stream, static_cast<std::uint32_t>(model.bandCount))) {
+            setError(error, "acoustic-band-write-failed",
+                "Could not serialize an acoustic event band count.");
+            return false;
+        }
+        for (int i = 0; i < model.bandCount; ++i) {
+            const auto& band = model.bands[i];
+            if (!writeFloat(stream, std::clamp(double(band.centerHz), 20.0, 86000.0)) ||
+                !writeFloat(stream, std::clamp(double(band.gain), 0.0, 4.0)) ||
+                !writeFloat(stream, std::clamp(double(band.decayT20Seconds), 0.01, 8.0)) ||
+                !writeFloat(stream, std::clamp(double(band.pan), -0.95, 0.95))) {
+                setError(error, "acoustic-band-write-failed",
+                    "An acoustic event band contains a non-finite value.");
+                return false;
+            }
+        }
+
+        if (!writeU32(stream, static_cast<std::uint32_t>(model.modeCount))) {
+            setError(error, "acoustic-mode-write-failed",
+                "Could not serialize an acoustic event mode count.");
+            return false;
+        }
+        for (int i = 0; i < model.modeCount; ++i) {
+            const auto& mode = model.modes[i];
+            if (!writeFloat(stream, std::clamp(double(mode.frequencyHz), 20.0, 86000.0)) ||
+                !writeFloat(stream, std::clamp(double(mode.relativeAmplitude), 0.0, 1.0)) ||
+                !writeFloat(stream, std::clamp(double(mode.q), 0.5, 120.0)) ||
+                !writeFloat(stream, std::clamp(double(mode.pan), -0.95, 0.95))) {
+                setError(error, "acoustic-mode-write-failed",
+                    "An acoustic event mode contains a non-finite value.");
+                return false;
+            }
+        }
+    }
+
+    std::set<std::string> microphoneIds;
+    std::size_t referenceCount = 0;
+    for (const auto& microphone : options.microphones) {
+        if (microphone.id.empty() || microphone.id.size() > 64 ||
+            microphone.type.size() > 64 || microphone.model.size() > 128 ||
+            microphone.directivity.size() > 64 ||
+            microphone.position.size() > 128 ||
+            !microphoneIds.insert(microphone.id).second ||
+            microphone.transfer.bandCount < 0 ||
+            microphone.transfer.bandCount > fmvst::kAcousticBands) {
+            setError(error, "microphone-profile-invalid",
+                "A microphone profile has an empty/duplicate ID or exceeds a V4 field limit.");
+            return false;
+        }
+        referenceCount += microphone.reference ? 1u : 0u;
+    }
+    if (!options.microphones.empty() && referenceCount != 1) {
+        setError(error, "microphone-reference-invalid",
+            "A V4 microphone bank must declare exactly one reference microphone.");
+        return false;
+    }
+
+    for (const auto& microphone : options.microphones) {
+        const auto& transfer = microphone.transfer;
+        if (!writeByteString(stream, microphone.id, 64) ||
+            !writeByteString(stream, microphone.type, 64) ||
+            !writeByteString(stream, microphone.model, 128) ||
+            !writeByteString(stream, microphone.directivity, 64) ||
+            !writeByteString(stream, microphone.position, 128) ||
+            !writeFloat(stream, std::clamp(double(microphone.distanceM), 0.0, 1000.0)) ||
+            !writeFloat(stream, std::clamp(double(microphone.azimuthDeg), -360.0, 360.0)) ||
+            !writeFloat(stream, std::clamp(double(microphone.elevationDeg), -90.0, 90.0)) ||
+            !writeU32(stream, microphone.reference ? 1u : 0u) ||
+            !writeFloat(stream, std::clamp(double(transfer.relativeGainDb), -48.0, 24.0)) ||
+            !writeFloat(stream, std::clamp(double(transfer.relativeDelayMs), -1000.0, 1000.0)) ||
+            !writeU32(stream, static_cast<std::uint32_t>(transfer.bandCount))) {
+            setError(error, "microphone-profile-write-failed",
+                "Could not serialize a microphone profile header.");
+            return false;
+        }
+        for (int i = 0; i < transfer.bandCount; ++i) {
+            if (!writeFloat(stream, std::clamp(double(transfer.bandCenterHz[i]), 20.0, 86000.0)) ||
+                !writeFloat(stream, std::clamp(double(transfer.bandGainDb[i]), -36.0, 36.0))) {
+                setError(error, "microphone-transfer-write-failed",
+                    "A microphone transfer curve contains a non-finite value.");
+                return false;
+            }
+        }
+    }
+    if (!stream.good()) {
+        setError(error, "acoustic-extension-write-failed",
+            "The V4 acoustic extension could not be written to disk.");
+        return false;
+    }
+    return true;
 }
 
 bool replaceFile(const std::filesystem::path& temporary,
@@ -419,8 +583,8 @@ bool writeAuditSidecar(const std::vector<StableNoteAnalysis>& measurements,
     stream << "{\n"
            << "  \"format\": \"PURE PIANO measured tone preset\",\n"
            << "  \"format_version\": " << report.formatVersion << ",\n"
-           << "  \"acoustic_event_count\": 0,\n"
-           << "  \"microphone_profile_count\": 0,\n"
+           << "  \"acoustic_event_count\": " << options.acousticEvents.size() << ",\n"
+           << "  \"microphone_profile_count\": " << options.microphones.size() << ",\n"
            << "  \"preset_name\": ";
     jsonString(stream, options.presetName);
     stream << ",\n"
@@ -785,18 +949,29 @@ bool writeMeasuredPreset(std::vector<StableNoteAnalysis>& measurements,
         return false;
     }
 
-    static constexpr char magic[8] = {
+    const bool hasAcousticExtension =
+        !options.acousticEvents.empty() || !options.microphones.empty();
+    report.formatVersion = hasAcousticExtension ? 4u : kPresetVersion;
+    static constexpr char magicV3[8] = {
         'F', 'M', 'V', 'S', 'T', 'P', '3', '\0'
     };
-    stream.write(magic, sizeof(magic));
+    static constexpr char magicV4[8] = {
+        'F', 'M', 'V', 'S', 'T', 'P', '4', '\0'
+    };
+    const char* magic = hasAcousticExtension ? magicV4 : magicV3;
+    stream.write(magic, 8);
     const std::array<std::uint32_t, 9> header {{
-        kPresetVersion, kKeyCount, maximumProfilesPerKey,
+        report.formatVersion, kKeyCount, maximumProfilesPerKey,
         kPartialCount, kEnvelopePoints, kPartialPoints,
         kNoiseBands, kBodyModes, report.profileCount
     }};
     bool written = stream.good();
     for (std::uint32_t value : header)
         written = written && writeU32(stream, value);
+    if (written && hasAcousticExtension) {
+        written = writeU32(stream, static_cast<std::uint32_t>(options.acousticEvents.size())) &&
+            writeU32(stream, static_cast<std::uint32_t>(options.microphones.size()));
+    }
     written = written &&
         writeU32(stream, static_cast<std::uint32_t>(options.presetName.size())) &&
         writeU32(stream, options.preserveFactoryBodyModes ? 1u : 0u);
@@ -819,6 +994,8 @@ bool writeMeasuredPreset(std::vector<StableNoteAnalysis>& measurements,
         if (!written)
             break;
     }
+    if (written && hasAcousticExtension)
+        written = writeAcousticExtension(stream, options, error);
 
     stream.flush();
     written = written && stream.good();
@@ -826,8 +1003,10 @@ bool writeMeasuredPreset(std::vector<StableNoteAnalysis>& measurements,
     written = written && !stream.fail();
     if (!written) {
         std::filesystem::remove(temporary, filesystemError);
-        setError(error, "preset-write-failed",
-            "The measured preset could not be serialized; a field was invalid or the disk write failed.");
+        if (error.code.empty()) {
+            setError(error, "preset-write-failed",
+                "The measured preset could not be serialized; a field was invalid or the disk write failed.");
+        }
         return false;
     }
 
@@ -837,7 +1016,6 @@ bool writeMeasuredPreset(std::vector<StableNoteAnalysis>& measurements,
         setError(error, "preset-replace-failed", std::move(replaceError));
         return false;
     }
-    report.formatVersion = kPresetVersion;
     report.bytesWritten = std::filesystem::file_size(
         options.outputPath, filesystemError);
     if (filesystemError) {

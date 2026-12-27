@@ -591,6 +591,153 @@ int main() {
             return 1;
     }
 
+
+    // V4 serialization round-trips native event and microphone records through
+    // the same runtime loader used by Standalone and VST3.
+    const auto acousticPresetPath = root / L"native-acoustic-v4.fmpreset";
+    PresetWriteOptions acousticOptions = presetOptions;
+    acousticOptions.outputPath = acousticPresetPath;
+
+    fmvst::AcousticEventRecord hammer;
+    hammer.eventId = fmvst::kAcousticHammer;
+    hammer.midi = 69;
+    hammer.velocity = 96;
+    hammer.variant = 0;
+    hammer.model.masterGain = 0.35f;
+    hammer.model.onsetDelaySeconds = 0.003f;
+    hammer.model.durationSeconds = 0.45f;
+    hammer.model.decayT20Seconds = 0.16f;
+    hammer.model.envelopeCount = 2;
+    hammer.model.envelopeTimes[0] = 0.0f;
+    hammer.model.envelopeTimes[1] = 0.004f;
+    hammer.model.envelope[0] = 0.2f;
+    hammer.model.envelope[1] = 1.0f;
+    hammer.model.bandCount = 1;
+    hammer.model.bands[0].centerHz = 1450.0f;
+    hammer.model.bands[0].gain = 0.6f;
+    hammer.model.bands[0].decayT20Seconds = 0.14f;
+    hammer.model.bands[0].pan = -0.2f;
+    hammer.model.modeCount = 1;
+    hammer.model.modes[0].frequencyHz = 2300.0f;
+    hammer.model.modes[0].relativeAmplitude = 0.42f;
+    hammer.model.modes[0].q = 24.0f;
+    hammer.model.modes[0].pan = 0.15f;
+    acousticOptions.acousticEvents.push_back(hammer);
+
+    fmvst::AcousticMicrophoneProfile closeMic;
+    closeMic.id = "close";
+    closeMic.type = "condenser";
+    closeMic.model = "native close reference";
+    closeMic.directivity = "cardioid";
+    closeMic.position = "under lid";
+    closeMic.distanceM = 0.28f;
+    closeMic.azimuthDeg = 12.0f;
+    closeMic.elevationDeg = 18.0f;
+    closeMic.reference = true;
+    closeMic.transfer.bandCount = 1;
+    closeMic.transfer.bandCenterHz[0] = 1000.0f;
+    closeMic.transfer.bandGainDb[0] = 0.0f;
+
+    fmvst::AcousticMicrophoneProfile roomMic;
+    roomMic.id = "room";
+    roomMic.type = "omnidirectional pair";
+    roomMic.model = "native room pair";
+    roomMic.directivity = "omnidirectional";
+    roomMic.position = "room";
+    roomMic.distanceM = 3.2f;
+    roomMic.reference = false;
+    roomMic.transfer.relativeGainDb = -5.5f;
+    roomMic.transfer.relativeDelayMs = 1.75f;
+    roomMic.transfer.bandCount = 2;
+    roomMic.transfer.bandCenterHz[0] = 500.0f;
+    roomMic.transfer.bandCenterHz[1] = 4000.0f;
+    roomMic.transfer.bandGainDb[0] = -2.0f;
+    roomMic.transfer.bandGainDb[1] = 3.5f;
+    acousticOptions.microphones = {closeMic, roomMic};
+
+    std::vector<StableNoteAnalysis> acousticMeasurements {noteAnalysis};
+    PresetWriteReport acousticReport;
+    PresetWriteError acousticError;
+    if (!writeMeasuredPreset(acousticMeasurements, acousticOptions,
+                             acousticReport, acousticError))
+        return fail("native FMVSTP4 writer failed: " + acousticError.message);
+    if (!check(acousticReport.formatVersion == 4 &&
+               acousticReport.profileCount == 1 &&
+               acousticReport.bytesWritten ==
+                   std::filesystem::file_size(acousticPresetPath),
+               "native acoustic preset report has incorrect v4 metadata"))
+        return 1;
+
+    auto acousticAuditPath = acousticPresetPath;
+    acousticAuditPath += ".json";
+    std::ifstream acousticAuditStream(acousticAuditPath, std::ios::binary);
+    const std::string acousticAudit(
+        (std::istreambuf_iterator<char>(acousticAuditStream)),
+        std::istreambuf_iterator<char>());
+    if (!check(acousticAudit.find(R"("format_version": 4)") != std::string::npos &&
+               acousticAudit.find(R"("acoustic_event_count": 1)") != std::string::npos &&
+               acousticAudit.find(R"("microphone_profile_count": 2)") != std::string::npos,
+               "native v4 JSON audit sidecar has incorrect acoustic record counts"))
+        return 1;
+
+    std::ifstream acousticStream(acousticPresetPath, std::ios::binary);
+    std::vector<char> acousticBytes(
+        (std::istreambuf_iterator<char>(acousticStream)),
+        std::istreambuf_iterator<char>());
+    const char expectedAcousticMagic[8] = {
+        'F', 'M', 'V', 'S', 'T', 'P', '4', 0
+    };
+    if (!check(acousticBytes.size() > 64 &&
+               std::memcmp(acousticBytes.data(), expectedAcousticMagic, 8) == 0,
+               "native acoustic preset does not contain the FMVSTP4 signature"))
+        return 1;
+
+    fmvst::detail::RuntimePresetStore acousticStore;
+    {
+        fmvst::detail::RuntimePresetStore::Scope scope(acousticStore);
+        std::string loadError;
+        if (!fmvst::detail::RuntimePresetStore::loadBytes(
+                acousticBytes.data(), acousticBytes.size(), &loadError))
+            return fail("runtime loader rejected native FMVSTP4 output: " + loadError);
+
+        auto view = fmvst::detail::RuntimePresetStore::acquire();
+        fmvst::AcousticEventModel loadedHammer;
+        fmvst::AcousticMicrophoneProfile loadedRoom;
+        if (!check(view.findAcousticEvent(
+                       fmvst::kAcousticHammer, 69, 96, 0, loadedHammer) &&
+                   std::abs(loadedHammer.masterGain - 0.35f) < 1e-5f &&
+                   std::abs(loadedHammer.onsetDelaySeconds - 0.003f) < 1e-5f &&
+                   loadedHammer.envelopeCount == 2 &&
+                   std::abs(loadedHammer.bands[0].centerHz - 1450.0f) < 1e-3f &&
+                   std::abs(loadedHammer.modes[0].frequencyHz - 2300.0f) < 1e-3f,
+                   "V4 event data changed during native write/read round-trip") ||
+            !check(view.microphoneCount() == 2 &&
+                   view.referenceMicrophoneIndex() == 0 &&
+                   view.microphoneProfile(1, loadedRoom) &&
+                   loadedRoom.id == "room" &&
+                   std::abs(loadedRoom.transfer.relativeGainDb + 5.5f) < 1e-5f &&
+                   std::abs(loadedRoom.transfer.relativeDelayMs - 1.75f) < 1e-5f &&
+                   loadedRoom.transfer.bandCount == 2 &&
+                   std::abs(loadedRoom.transfer.bandGainDb[1] - 3.5f) < 1e-5f,
+                   "V4 microphone data changed during native write/read round-trip"))
+            return 1;
+    }
+
+    // Malformed duplicate take identities must fail before replacing an output.
+    const auto invalidAcousticPath = root / L"invalid-acoustic-v4.fmpreset";
+    PresetWriteOptions invalidAcousticOptions = acousticOptions;
+    invalidAcousticOptions.outputPath = invalidAcousticPath;
+    invalidAcousticOptions.acousticEvents.push_back(hammer);
+    std::vector<StableNoteAnalysis> invalidMeasurements {noteAnalysis};
+    PresetWriteReport invalidReport;
+    PresetWriteError invalidError;
+    if (!check(!writeMeasuredPreset(invalidMeasurements, invalidAcousticOptions,
+                                    invalidReport, invalidError) &&
+               invalidError.code == "acoustic-event-duplicate" &&
+               !std::filesystem::exists(invalidAcousticPath),
+               "duplicate V4 event identities were not rejected atomically"))
+        return 1;
+
     if (!check(!analysisEvents.empty() &&
                analysisEvents.back().stage == "Frame RMS complete",
                "native analysis did not publish its terminal progress stage"))

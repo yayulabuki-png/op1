@@ -36,9 +36,10 @@ struct PresetWriteError {
     std::string message;
 };
 
-// Writes the existing FMVSTP3 binary layout without PCM audio or sample
-// payloads. Input measurements are sorted/validated and their common body-mode
-// bank plus per-note body excitation are applied before serialization.
+// Writes a parameter-only measured preset without PCM audio or sample
+// payloads. Note-only data retains FMVSTP3; supplied event/microphone records
+// use the FMVSTP4 acoustic extension. Input notes are sorted/validated and
+// their common body-mode bank plus per-note body excitation are applied.
 bool writeMeasuredPreset(std::vector<StableNoteAnalysis>& measurements,
                          const PresetWriteOptions& options,
                          PresetWriteReport& report,
