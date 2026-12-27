@@ -256,5 +256,135 @@ class SelectedCorpusComparisonTests(unittest.TestCase):
         )
 
 
+class FullCorpusComparisonTests(unittest.TestCase):
+    def test_full_corpus_requires_every_profile_hash_and_compares_body_decay(self):
+        reference_profiles = []
+        native_profiles = []
+        source_hashes = {}
+        for midi, layer in ((60, 1), (61, 2)):
+            file_name = f"full-{midi}-layer-{layer}.wav"
+            source_hash = hashlib.sha256(file_name.encode("ascii")).hexdigest()
+            source_hashes[file_name] = source_hash
+            reference_profile = {
+                "file": file_name,
+                "midi": midi,
+                "velocity_layer": layer,
+                "sha256": source_hash,
+                "sample_rate": 48000,
+                "channels": 2,
+                "partials": [],
+                "partial_decay_fit_points": [],
+                "partial_decay_t20_fitted": [],
+                "body_mode_excitation": [0.2, 0.4],
+                "body_mode_stereo_balance": [-0.1, 0.3],
+            }
+            native_profile = {
+                "midi": midi,
+                "velocity": comparison.native_velocity_from_reference_layer(layer),
+                "sample_rate_hz": 48000,
+                "channels": 2,
+                "partials": [],
+                "body_mode_excitation": [0.2, 0.4],
+                "body_mode_stereo_balance": [-0.1, 0.3],
+            }
+            for field in comparison.SCALAR_FIELDS:
+                reference_profile[field] = 0.5
+                native_profile[field] = 0.5
+            for field in comparison.ARRAY_FIELDS:
+                reference_profile[field] = [0.25, 0.75]
+                native_profile[field] = [0.25, 0.75]
+            reference_profiles.append(reference_profile)
+            native_profiles.append(native_profile)
+
+        reference = {
+            "source_release": "test",
+            "source_zip_sha256": "pinned-source-archive",
+            "samples": reference_profiles,
+        }
+        native = {
+            "format_version": 3,
+            "detailed_analysis_schema_version": 1,
+            "measurement_quality": {"profiles": native_profiles},
+            "source_sha256": source_hashes,
+            "body_mode_hz": [80.0, 500.0],
+            "body_mode_tau_s": [0.31, 0.20],
+        }
+        provenance = {
+            "source_release": "test",
+            "source_zip_sha256": "pinned-source-archive",
+            "body_modes_hz": [80.0, 500.0],
+            "body_mode_tau_s": [0.30, 0.25],
+        }
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            reference_path = root / "reference.json"
+            native_path = root / "native.json"
+            provenance_path = root / "provenance.json"
+            report_path = root / "report.json"
+            reference_path.write_text(json.dumps(reference), encoding="utf-8")
+            native_path.write_text(json.dumps(native), encoding="utf-8")
+            provenance_path.write_text(json.dumps(provenance), encoding="utf-8")
+
+            arguments = [
+                "compare_native_measurements.py",
+                "--reference", str(reference_path),
+                "--native-audit", str(native_path),
+                "--reference-provenance", str(provenance_path),
+                "--report", str(report_path),
+                "--full-corpus",
+                "--expected-profiles", "2",
+            ]
+            with patch.object(sys, "argv", arguments):
+                with contextlib.redirect_stdout(io.StringIO()):
+                    exit_code = comparison.main()
+            report = json.loads(report_path.read_text(encoding="utf-8"))
+
+            self.assertEqual(exit_code, 0)
+            self.assertEqual(report["comparison_scope"], "full_reference_corpus")
+            self.assertTrue(report["coverage"]["full_reference_corpus_compared"])
+            self.assertEqual(report["coverage"]["compared_profiles"], 2)
+            self.assertEqual(report["coverage"]["matched_source_hashes"], 2)
+            self.assertEqual(report["coverage"]["missing_reference_profiles"], [])
+            self.assertEqual(report["coverage"]["missing_native_profiles"], [])
+            self.assertTrue(
+                report["body_mode_bank"]["body_mode_selection_population_matches"]
+            )
+            self.assertTrue(report["body_mode_bank"]["per_profile_body_arrays_compared"])
+            self.assertTrue(
+                report["body_mode_bank"]["decay_tau_comparable_to_full_reference_corpus"]
+            )
+            self.assertAlmostEqual(
+                report["body_mode_bank"]["decay_tau_error_seconds"]["maximum_absolute_error"],
+                0.05,
+            )
+            self.assertEqual(
+                report["acceptance"]["structural_and_source_integrity"], "pass"
+            )
+            self.assertEqual(
+                report["acceptance"]["acoustic_parity"],
+                "not_evaluated_without_approved_tolerances",
+            )
+
+            # A full-corpus invocation must fail closed when even one native
+            # profile is missing, rather than silently treating the remainder
+            # as a valid subset.
+            native["measurement_quality"]["profiles"].pop()
+            native["source_sha256"].pop("full-61-layer-2.wav")
+            native_path.write_text(json.dumps(native), encoding="utf-8")
+            with patch.object(sys, "argv", arguments):
+                with contextlib.redirect_stdout(io.StringIO()):
+                    exit_code = comparison.main()
+            incomplete_report = json.loads(report_path.read_text(encoding="utf-8"))
+
+        self.assertEqual(exit_code, 2)
+        self.assertEqual(
+            incomplete_report["coverage"]["missing_native_profiles"], [[61, 48]]
+        )
+        self.assertEqual(
+            incomplete_report["acceptance"]["structural_and_source_integrity"], "fail"
+        )
+
+
 if __name__ == "__main__":
     unittest.main()
