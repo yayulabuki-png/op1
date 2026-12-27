@@ -271,14 +271,15 @@ bool writeNcwRawFixture(const std::filesystem::path& path,
                         std::uint32_t sampleRate,
                         const std::vector<std::vector<std::uint32_t>>& source,
                         bool floatingPoint = false,
-                        bool midSide = false) {
+                        bool midSide = false,
+                        bool deltaEncoded = false) {
     constexpr std::uint32_t blockFrames = 512;
-    const std::uint32_t bytesPerSample = depth / 8;
     if ((channels != 1 && channels != 2) ||
         (depth != 16 && depth != 24 && depth != 32) ||
         sampleRate == 0 || source.size() != channels ||
-        (floatingPoint && depth != 32) || source.empty() ||
-        source.front().empty() || source.front().size() > 4 * blockFrames)
+        (floatingPoint && (depth != 32 || deltaEncoded)) ||
+        source.empty() || source.front().empty() ||
+        source.front().size() > 4 * blockFrames)
         return false;
     const std::size_t frames = source.front().size();
     for (const auto& channel : source) {
@@ -286,15 +287,33 @@ bool writeNcwRawFixture(const std::filesystem::path& path,
             return false;
     }
 
+    const std::uint32_t packedBits = deltaEncoded ? 16u : depth;
+    const std::uint32_t packedBytesPerSample = packedBits / 8u;
     const std::uint32_t blocks = static_cast<std::uint32_t>(
         (frames + blockFrames - 1) / blockFrames);
     const std::uint32_t tableOffset = 120;
     const std::uint32_t channelBlockBytes =
-        16u + blockFrames * bytesPerSample;
+        16u + blockFrames * packedBytesPerSample;
     const std::uint32_t groupBytes = channels * channelBlockBytes;
     const std::uint32_t dataOffset =
         tableOffset + (blocks + 1u) * 4u;
     const std::uint32_t dataSize = blocks * groupBytes;
+
+    const auto signedSample = [depth](std::uint32_t raw) {
+        if (depth == 16)
+            return static_cast<std::int32_t>(
+                static_cast<std::int16_t>(raw & 0xffffu));
+        if (depth == 24) {
+            raw &= 0x00ffffffu;
+            const std::int64_t value = (raw & 0x00800000u) != 0
+                ? static_cast<std::int64_t>(raw) - 0x01000000ll
+                : static_cast<std::int64_t>(raw);
+            return static_cast<std::int32_t>(value);
+        }
+        std::int32_t value = 0;
+        std::memcpy(&value, &raw, sizeof(value));
+        return value;
+    };
 
     std::array<unsigned char, 120> header {};
     const unsigned char signature[8] = {
@@ -334,10 +353,23 @@ bool writeNcwRawFixture(const std::filesystem::path& path,
         const std::size_t firstFrame =
             static_cast<std::size_t>(block) * blockFrames;
         for (std::uint32_t channel = 0; channel < channels; ++channel) {
+            const auto sampleAt = [&](std::uint32_t frame) {
+                const std::size_t index = firstFrame + frame;
+                if (index >= frames)
+                    return std::int32_t{0};
+                return signedSample(source[channel][index]);
+            };
+
             stream.write(reinterpret_cast<const char*>(blockSignature), 4);
-            writeLe32(stream, source[channel][firstFrame]);
-            writeLe16(stream, static_cast<std::uint16_t>(
-                -static_cast<std::int16_t>(depth)));
+            const std::uint32_t firstWord = source[channel][firstFrame];
+            const std::int32_t base = floatingPoint
+                ? static_cast<std::int32_t>(firstWord)
+                : signedSample(firstWord);
+            writeLe32(stream, static_cast<std::uint32_t>(base));
+            const std::int16_t storedWidth = deltaEncoded
+                ? static_cast<std::int16_t>(16)
+                : -static_cast<std::int16_t>(depth);
+            writeLe16(stream, static_cast<std::uint16_t>(storedWidth));
             const std::uint16_t channelFlags = static_cast<std::uint16_t>(
                 (floatingPoint ? 0x2u : 0u) | (midSide ? 0x1u : 0u));
             writeLe16(stream, channelFlags);
@@ -345,19 +377,30 @@ bool writeNcwRawFixture(const std::filesystem::path& path,
 
             for (std::uint32_t frame = 0; frame < blockFrames; ++frame) {
                 const std::size_t index = firstFrame + frame;
-                const std::uint32_t value = index < frames
+                const std::uint32_t raw = index < frames
                     ? source[channel][index] : 0u;
-                if (depth == 16) {
-                    writeLe16(stream, static_cast<std::uint16_t>(value));
+                if (deltaEncoded) {
+                    const std::int32_t current = sampleAt(frame);
+                    const std::int32_t next = frame + 1u < blockFrames
+                        ? sampleAt(frame + 1u) : current;
+                    const std::int64_t delta =
+                        static_cast<std::int64_t>(next) - current;
+                    if (delta < std::numeric_limits<std::int16_t>::min() ||
+                        delta > std::numeric_limits<std::int16_t>::max())
+                        return false;
+                    writeLe16(stream, static_cast<std::uint16_t>(
+                        static_cast<std::int16_t>(delta)));
+                } else if (depth == 16) {
+                    writeLe16(stream, static_cast<std::uint16_t>(raw));
                 } else if (depth == 24) {
                     const char bytes[3] = {
-                        static_cast<char>(value & 0xffu),
-                        static_cast<char>((value >> 8) & 0xffu),
-                        static_cast<char>((value >> 16) & 0xffu)
+                        static_cast<char>(raw & 0xffu),
+                        static_cast<char>((raw >> 8) & 0xffu),
+                        static_cast<char>((raw >> 16) & 0xffu)
                     };
                     stream.write(bytes, sizeof(bytes));
                 } else {
-                    writeLe32(stream, value);
+                    writeLe32(stream, raw);
                 }
             }
         }
@@ -439,6 +482,7 @@ int main() {
     const auto ncwPath = root / L"native-raw.ncw";
     const auto deltaNcwPath = root / L"native-delta.ncw";
     const auto stereo24NcwPath = root / L"native-stereo-24.ncw";
+    const auto stereoDelta24NcwPath = root / L"native-stereo-delta-24.ncw";
     const auto stereo32NcwPath = root / L"native-stereo-32.ncw";
     const auto stereoFloatNcwPath = root / L"native-stereo-float.ncw";
     const auto nonFiniteFloatNcwPath = root / L"native-non-finite-float.ncw";
@@ -596,6 +640,8 @@ int main() {
     }
 
     if (!writeNcwRawFixture(stereo24NcwPath, 2, 24, 48000, stereo24) ||
+        !writeNcwRawFixture(stereoDelta24NcwPath, 2, 24, 48000,
+                            stereo24, false, false, true) ||
         !writeNcwRawFixture(stereo32NcwPath, 2, 32, 96000, stereo32) ||
         !writeNcwRawFixture(stereoFloatNcwPath, 2, 32, 44100,
                             stereoFloat, true) ||
@@ -1499,6 +1545,8 @@ int main() {
     };
 
     if (!verifyNcwWords(stereo24NcwPath, stereo24, 24,
+                        AudioEncoding::Pcm24, 48000, false) ||
+        !verifyNcwWords(stereoDelta24NcwPath, stereo24, 24,
                         AudioEncoding::Pcm24, 48000, false) ||
         !verifyNcwWords(stereo32NcwPath, stereo32, 32,
                         AudioEncoding::Pcm32, 96000, false) ||
