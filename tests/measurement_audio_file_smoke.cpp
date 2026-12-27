@@ -1643,7 +1643,7 @@ int main() {
         // full sequential decode above so every packing width uses one oracle.
         constexpr std::size_t seekWindowFrames = 4;
         const std::array<std::size_t, 9> seekStarts = {
-            1u, 7u, 255u, 509u, 510u, 511u, 512u, 513u, 517u
+            1u, 7u, 255u, 509u, 510u, 511u, 512u, 513u, 516u
         };
         std::vector<double> seekWindow(seekWindowFrames * 2u);
         for (const std::size_t start : seekStarts) {
