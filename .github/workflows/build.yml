@@ -227,6 +227,20 @@ jobs:
           restore-keys: |
             pure-piano-fetchcontent-sources-v1-windows-x64-
 
+      - name: Set up sccache compiler cache
+        id: sccache
+        uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
+        with:
+          version: v0.23.0
+        continue-on-error: true
+
+      - name: Enable GitHub Actions cache backend for sccache
+        if: steps.sccache.outcome == 'success'
+        shell: pwsh
+        run: |
+          "SCCACHE_GHA_ENABLED=true" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "SCCACHE_IGNORE_SERVER_IO_ERROR=1" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
       - name: Download measured Meta Piano parameter bank
         uses: actions/download-artifact@v4
         with:
@@ -298,6 +312,23 @@ jobs:
             '-DFMVST_BUILD_VST3=ON',
             '-DBUILD_TESTING=ON'
           )
+          $sccachePath = $env:SCCACHE_PATH
+          if ([string]::IsNullOrWhiteSpace($sccachePath)) {
+            $sccacheCommand = Get-Command sccache -ErrorAction SilentlyContinue
+            if ($sccacheCommand) {
+              $sccachePath = $sccacheCommand.Source
+            }
+          }
+          if ($sccachePath -and (Test-Path -LiteralPath $sccachePath -PathType Leaf)) {
+            $cmakeArgs += "-DCMAKE_C_COMPILER_LAUNCHER=$sccachePath"
+            $cmakeArgs += "-DCMAKE_CXX_COMPILER_LAUNCHER=$sccachePath"
+            # CMP0141 is NEW because this project requires CMake 3.25.
+            # Embedded debug info (/Z7) keeps MSVC compile commands cacheable.
+            $cmakeArgs += '-DCMAKE_MSVC_DEBUG_INFORMATION_FORMAT=Embedded'
+            Write-Host "MSVC C and C++ compilation will use sccache: $sccachePath"
+          } else {
+            Write-Warning 'sccache is unavailable; continuing with the normal MSVC compiler.'
+          }
           if ($env:FETCHCONTENT_SOURCE_CACHE_HIT -eq 'true') {
             $requiredSources = @(
               'build/_deps/libsndfile-src',
@@ -337,6 +368,27 @@ jobs:
         # several targets. Bound concurrent MSVC compiles to avoid C1060
         # compiler heap exhaustion on hosted Windows runners.
         run: cmake --build build --config Release --parallel 2
+
+      - name: Report MSVC compiler cache statistics
+        if: steps.sccache.outcome == 'success'
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          $sccachePath = $env:SCCACHE_PATH
+          if ([string]::IsNullOrWhiteSpace($sccachePath)) {
+            $sccacheCommand = Get-Command sccache -ErrorAction SilentlyContinue
+            if ($sccacheCommand) {
+              $sccachePath = $sccacheCommand.Source
+            }
+          }
+          if (!$sccachePath -or !(Test-Path -LiteralPath $sccachePath -PathType Leaf)) {
+            Write-Warning 'sccache executable not found; cache statistics are unavailable.'
+            exit 0
+          }
+          & $sccachePath --show-stats
+          if ($LASTEXITCODE -ne 0) {
+            Write-Warning "sccache statistics command returned exit code $LASTEXITCODE."
+          }
 
       - name: Run tests
         shell: pwsh
