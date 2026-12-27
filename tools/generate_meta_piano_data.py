@@ -286,6 +286,21 @@ def phase_at_frequency(signal: np.ndarray, sr: int, start_s: float,
     return float(math.atan2(math.sin(phase), math.cos(phase)))
 
 
+def phase_at_spectrum_bin(fft_phase: float, frequency_hz: float,
+                           window_start_s: float, sr: int,
+                           reference_time_s: float) -> float:
+    """Move an FFT-bin sine phase from its sample-aligned window to a reference time.
+
+    fft_profile slices at int(window_start_s * sr), so the FFT phase origin is
+    that integer sample, not the unrounded requested window start.
+    """
+    actual_start_s = int(window_start_s * sr) / float(sr)
+    phase = (float(fft_phase) + 0.5 * math.pi -
+             2.0 * math.pi * frequency_hz *
+             (actual_start_s - reference_time_s))
+    return float(math.atan2(math.sin(phase), math.cos(phase)))
+
+
 def two_peak_spread(freqs, amplitude, centre, tolerance):
     """Return signed unison split (cents) and secondary/primary amplitude ratio."""
     peak = peak_in_band(freqs, amplitude, centre, tolerance)
@@ -883,9 +898,10 @@ def _analyze_wav_audio(
         secondary_phase = 0.0
         if secondary_index is not None:
             secondary_hz = float(freqs[secondary_index])
-            secondary_phase = float(np.angle(np.exp(1j * (
-                stable_phase[secondary_index] + 0.5 * math.pi -
-                2.0 * math.pi * secondary_hz * (stable_start_s - onset_s)))))
+            secondary_phase = phase_at_spectrum_bin(
+                stable_phase[secondary_index], secondary_hz,
+                stable_start_s, sr, onset_s
+            )
         partials.append({
             "stable_ratio": stable_partial["ratio"],
             "frequency_correction": stable_partial["frequency_correction"],
