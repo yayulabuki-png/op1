@@ -30,6 +30,10 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
+          cache: pip
+          cache-dependency-path: |
+            requirements-measurement.txt
+            requirements-kontakt.txt
 
       - name: Install Meta Piano measurement tools
         run: python -m pip install -r requirements-measurement.txt
@@ -214,6 +218,15 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Restore CMake FetchContent dependency sources
+        id: restore-cmake-sources
+        uses: actions/cache/restore@v4
+        with:
+          path: build/_deps/*-src
+          key: pure-piano-fetchcontent-sources-v1-windows-x64-${{ hashFiles('CMakeLists.txt', 'cmake/**') }}
+          restore-keys: |
+            pure-piano-fetchcontent-sources-v1-windows-x64-
+
       - name: Download measured Meta Piano parameter bank
         uses: actions/download-artifact@v4
         with:
@@ -222,6 +235,8 @@ jobs:
 
       - name: Configure with Python removed from PATH
         shell: pwsh
+        env:
+          FETCHCONTENT_SOURCE_CACHE_HIT: ${{ steps.restore-cmake-sources.outputs.cache-hit }}
         run: |
           $blockedDirectories = @()
           foreach ($name in @('python.exe', 'py.exe')) {
@@ -277,11 +292,42 @@ jobs:
               }
             }
           }
-          cmake -B build -DCMAKE_BUILD_TYPE=Release -DFMVST_BUILD_VST3=ON -DBUILD_TESTING=ON
+          $cmakeArgs = @(
+            '-B', 'build',
+            '-DCMAKE_BUILD_TYPE=Release',
+            '-DFMVST_BUILD_VST3=ON',
+            '-DBUILD_TESTING=ON'
+          )
+          if ($env:FETCHCONTENT_SOURCE_CACHE_HIT -eq 'true') {
+            $requiredSources = @(
+              'build/_deps/libsndfile-src',
+              'build/_deps/flac-src',
+              'build/_deps/portaudio-src',
+              'build/_deps/vst3sdk-src'
+            )
+            $missingSources = @($requiredSources | Where-Object {
+              !(Test-Path -LiteralPath $_ -PathType Container)
+            })
+            if ($missingSources.Count -eq 0) {
+              $cmakeArgs += '-DFETCHCONTENT_FULLY_DISCONNECTED=ON'
+              Write-Host 'Exact CMake dependency-source cache restored; FetchContent network updates are disabled.'
+            } else {
+              Write-Warning "The restored CMake source cache is incomplete; FetchContent will repair it online: $($missingSources -join ', ')"
+            }
+          }
+          cmake @cmakeArgs
           if ($LASTEXITCODE -ne 0) {
             throw 'CMake configuration failed with Python removed from PATH.'
           }
           Write-Host 'CMake configured from the restored factory-data artifact without Python.'
+
+      - name: Save CMake FetchContent dependency source cache
+        if: steps.restore-cmake-sources.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        continue-on-error: true
+        with:
+          path: build/_deps/*-src
+          key: pure-piano-fetchcontent-sources-v1-windows-x64-${{ hashFiles('CMakeLists.txt', 'cmake/**') }}
 
       - name: Build Steinberg validator
         run: cmake --build build --config Release --target validator --parallel
@@ -734,8 +780,18 @@ jobs:
             throw 'Could not download the pinned Meta Piano WAV source archive.'
           }
 
+      - name: Restore extracted Meta Piano diagnostic WAV subset
+        id: restore-golden-subset
+        uses: actions/cache/restore@v4
+        continue-on-error: true
+        with:
+          path: build/golden-corpus/samples
+          key: meta-piano-diagnostic-wav-subset-v1.0.1-${{ hashFiles('.github/workflows/build.yml') }}
+
       - name: Extract representative lossless source notes
         shell: pwsh
+        env:
+          DIAGNOSTIC_SAMPLE_CACHE_HIT: ${{ steps.restore-golden-subset.outputs.cache-hit }}
         run: |
           $referencePath = 'build/generated-data/MetaPianoMeasurements.json'
           $sourceZip = 'build/meta-piano-release/meta-open-sound-meta-piano-wav.zip'
@@ -782,27 +838,73 @@ jobs:
           Add-Type -AssemblyName System.IO.Compression
           Add-Type -AssemblyName System.IO.Compression.FileSystem
           $destination = 'build/golden-corpus/samples'
-          New-Item -ItemType Directory -Force -Path $destination | Out-Null
           Copy-Item -LiteralPath $referencePath -Destination 'build/golden-corpus/MetaPianoMeasurements.json'
           Copy-Item -LiteralPath 'build/generated-data/MetaPianoData.provenance.json' -Destination 'build/golden-corpus/MetaPianoData.provenance.json'
 
           $archive = [System.IO.Compression.ZipFile]::OpenRead((Resolve-Path $sourceZip).Path)
           try {
+            $expectedNames = @($nativeInputProfiles | ForEach-Object {
+              [System.IO.Path]::GetFileName([string]$_.file)
+            } | Sort-Object)
+            $cacheHit = $env:DIAGNOSTIC_SAMPLE_CACHE_HIT -eq 'true'
+            if ($cacheHit) {
+              if (!(Test-Path -LiteralPath $destination -PathType Container)) {
+                $cacheHit = $false
+              } else {
+                $actualNames = @(Get-ChildItem -LiteralPath $destination -File |
+                  Select-Object -ExpandProperty Name | Sort-Object)
+                if ($actualNames.Count -ne $expectedNames.Count -or
+                    ($actualNames -join "`n") -cne ($expectedNames -join "`n")) {
+                  $cacheHit = $false
+                }
+              }
+            }
+
+            # Check cached file sizes against the pinned ZIP entries before reuse.
             foreach ($sample in $nativeInputProfiles) {
               $fileName = [System.IO.Path]::GetFileName([string]$sample.file)
               $entries = @($archive.Entries | Where-Object { $_.Name -eq $fileName })
               if ($entries.Count -ne 1) {
                 throw "Expected one source WAV entry for $fileName; found $($entries.Count)."
               }
-              $target = Join-Path $destination $fileName
-              [System.IO.Compression.ZipFileExtensions]::ExtractToFile($entries[0], $target, $true)
+              if ($cacheHit) {
+                $target = Join-Path $destination $fileName
+                if (!(Test-Path -LiteralPath $target -PathType Leaf) -or
+                    (Get-Item -LiteralPath $target).Length -ne $entries[0].Length) {
+                  $cacheHit = $false
+                }
+              }
+            }
+
+            if ($cacheHit) {
+              Write-Host "Restored the cached $($nativeInputProfiles.Count)-file diagnostic WAV subset; archive extraction was skipped."
+            } else {
+              if (Test-Path -LiteralPath $destination) {
+                Remove-Item -LiteralPath $destination -Recurse -Force
+              }
+              New-Item -ItemType Directory -Force -Path $destination | Out-Null
+              foreach ($sample in $nativeInputProfiles) {
+                $fileName = [System.IO.Path]::GetFileName([string]$sample.file)
+                $entry = @($archive.Entries | Where-Object { $_.Name -eq $fileName })[0]
+                $target = Join-Path $destination $fileName
+                [System.IO.Compression.ZipFileExtensions]::ExtractToFile($entry, $target, $true)
+              }
+              Write-Host 'Diagnostic WAV subset cache missed; extracted the pinned source profiles.'
             }
           }
           finally {
             $archive.Dispose()
           }
 
-          Write-Host "Extracted $($selected.Count) representative profiles and $($bodyModeContributors.Count) shared body-mode contributors ($($nativeInputProfiles.Count) unique files)."
+          Write-Host "Prepared $($selected.Count) representative profiles and $($bodyModeContributors.Count) shared body-mode contributors ($($nativeInputProfiles.Count) unique files)."
+
+      - name: Save extracted Meta Piano diagnostic WAV subset cache
+        if: steps.restore-golden-subset.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        continue-on-error: true
+        with:
+          path: build/golden-corpus/samples
+          key: meta-piano-diagnostic-wav-subset-v1.0.1-${{ hashFiles('.github/workflows/build.yml') }}
 
       - name: Run packaged native worker with detailed analysis
         shell: pwsh
