@@ -362,12 +362,6 @@ def main() -> int:
         missing_body_mode_native = []
         integrity_keys = sorted(set(reference_by_key).intersection(native_keys))
     joined = sorted(set(reference_by_key).intersection(native_keys))
-    full_reference_corpus_present = (
-        len(native_profiles) == len(reference["samples"])
-        and set(native_by_key) == set(all_reference_by_key)
-        and not comparison.hash_mismatches
-    )
-
     matched_body_mode_hashes = 0
     selected_hash_keys = expected_keys if expected_keys is not None else set(integrity_keys)
     for key in integrity_keys:
@@ -396,6 +390,12 @@ def main() -> int:
                 comparison.matched_hashes += 1
             if key in body_mode_contributor_keys:
                 matched_body_mode_hashes += 1
+
+    full_reference_corpus_present = (
+        len(native_profiles) == len(reference["samples"])
+        and set(native_by_key) == set(all_reference_by_key)
+        and not comparison.hash_mismatches
+    )
 
     for key in joined:
         compare_profile(comparison, reference_by_key[key], native_by_key[key])
