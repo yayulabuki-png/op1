@@ -138,6 +138,25 @@ The normal pull-request workflow keeps the representative 126-file diagnostic as
 
 The full-corpus job runs only when explicitly requested by workflow dispatch; the regular PR workflow continues to use the smaller representative cohort. Its report remains diagnostic-only: no numeric tolerance file is approved by this option, so a complete structural/hash pass is not evidence of acoustic parity and does not authorize a release.
 
+## Full Meta Piano v1.0.1 corpus diagnostic results
+
+The one-time full-corpus run [#1055](https://github.com/yayulabuki-png/op1/actions/runs/52097130101) completed successfully on December 27, 2026. It restored the pinned source archive, extracted all 352 WAV profiles, and verified every extracted file against its reference SHA-256 before running the packaged native worker.
+
+| Check | Result |
+|---|---:|
+| Reference profiles measured and compared | 352 / 352 |
+| Native profiles received | 352 / 352 |
+| Source SHA-256 matches | 352 / 352 |
+| MIDI keys covered | 88 |
+| Numeric metric entries reported | 189,750 |
+| Structural errors / exact mismatches / source-hash mismatches | 0 / 0 / 0 |
+| Structural and source integrity | pass |
+| Body-mode frequency axes | 24 modes; median, p95, and maximum error all 0 Hz |
+| Per-profile body excitation/stereo arrays compared | true |
+| Body-mode decay tau compared with the full reference | true; maximum error 4.93e-11 s |
+
+The report classification remains `diagnostic_only`. In particular, `acoustic_parity` is still `not_evaluated_without_approved_tolerances`: these full-corpus differences are useful evidence for review, but they do not establish acoustic acceptance or replace independently approved field-level tolerances.
+
 ## Latest implementation and validation notes
 
 The native migration branch now also includes:

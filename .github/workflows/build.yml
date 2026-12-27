@@ -2,7 +2,7 @@ name: build
 
 on:
   push:
-    branches: [main, master, 'improve/**', 'design/native-measurement-engine']
+    branches: [main, master, 'improve/**']
   pull_request:
     branches: [main, master]
   workflow_dispatch:
@@ -915,7 +915,7 @@ jobs:
 
   golden_corpus_diagnostic:
     name: Compare native worker with representative Meta Piano reference corpus
-    if: ${{ (github.event_name != 'workflow_dispatch' || github.event.inputs.run_full_corpus_diagnostic != 'true') && (github.event_name != 'push' || !contains(github.event.head_commit.message, '[full-corpus-once]')) }}
+    if: ${{ github.event_name != 'workflow_dispatch' || github.event.inputs.run_full_corpus_diagnostic != 'true' }}
     needs: [prepare_factory_data, windows]
     runs-on: windows-latest
     steps:
@@ -1186,7 +1186,7 @@ jobs:
 
   golden_corpus_full_diagnostic:
     name: Compare native worker with full Meta Piano reference corpus
-    if: ${{ (github.event_name == 'workflow_dispatch' && github.event.inputs.run_full_corpus_diagnostic == 'true') || (github.event_name == 'push' && github.ref == 'refs/heads/design/native-measurement-engine' && contains(github.event.head_commit.message, '[full-corpus-once]')) }}
+    if: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.run_full_corpus_diagnostic == 'true' }}
     needs: [prepare_factory_data, windows]
     runs-on: windows-latest
     steps:
