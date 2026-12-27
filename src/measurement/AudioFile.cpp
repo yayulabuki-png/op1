@@ -314,6 +314,11 @@ bool decodeNcwBlock(FileHandle file, const std::filesystem::path& path,
             bits < 0 ? -bits : bits);
         const bool thisFloat = (flags & 0x2u) != 0;
         const bool thisMidSide = (flags & 0x1u) != 0;
+        if (thisFloat && bits > 0) {
+            setError(error, "ncw-float-delta-unsupported",
+                "Delta-coded NCW floating-point samples are not in the validated subset.");
+            return false;
+        }
         if (thisFloat && (state.depth != 32 || width != 32)) {
             setError(error, "ncw-float-format-invalid",
                 "NCW IEEE float requires 32-bit samples and block width.");
