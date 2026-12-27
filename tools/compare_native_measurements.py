@@ -248,6 +248,8 @@ def main() -> int:
     parser.add_argument("--body-mode-contributor-layers", type=lambda value: [int(v) for v in value.split(",")],
                         help="Meta Piano layers included to reproduce shared body-mode selection")
     parser.add_argument("--expected-profiles", type=int, default=18)
+    parser.add_argument("--full-corpus", action="store_true",
+                        help="require every profile and source hash in the reference corpus")
     args = parser.parse_args()
     if (args.selected_midi is None) != (args.selected_layers is None):
         raise ValueError("--selected-midi and --selected-layers must be supplied together")
@@ -261,6 +263,10 @@ def main() -> int:
         layer < 1 or layer > 4 for layer in args.body_mode_contributor_layers
     ):
         raise ValueError("body-mode contributor layers must be in the range 1-4")
+    if args.full_corpus and args.selected_midi is not None:
+        raise ValueError("--full-corpus cannot be combined with selected MIDI/layer subsets")
+    if args.full_corpus and args.body_mode_contributor_midi is not None:
+        raise ValueError("--full-corpus already includes the complete body-mode contributor population")
 
     reference = load_json(args.reference)
     native = load_json(args.native_audit)
@@ -297,7 +303,14 @@ def main() -> int:
             raise ValueError(f"duplicate reference MIDI/native-velocity identity: {key}")
         all_reference_by_key[key] = sample
 
-    if args.selected_midi is not None:
+    if args.full_corpus:
+        expected_keys = set(all_reference_by_key)
+        if len(expected_keys) != args.expected_profiles:
+            raise ValueError(
+                f"full reference corpus contains {len(expected_keys)} identities, "
+                f"not --expected-profiles {args.expected_profiles}"
+            )
+    elif args.selected_midi is not None:
         expected_keys = {
             (midi, native_velocity_from_reference_layer(layer))
             for midi in args.selected_midi
@@ -349,6 +362,11 @@ def main() -> int:
         missing_body_mode_native = []
         integrity_keys = sorted(set(reference_by_key).intersection(native_keys))
     joined = sorted(set(reference_by_key).intersection(native_keys))
+    full_reference_corpus_present = (
+        len(native_profiles) == len(reference["samples"])
+        and set(native_by_key) == set(all_reference_by_key)
+        and not comparison.hash_mismatches
+    )
 
     matched_body_mode_hashes = 0
     selected_hash_keys = expected_keys if expected_keys is not None else set(integrity_keys)
@@ -403,11 +421,6 @@ def main() -> int:
         ]
         mode_axes_match = all(
             error <= 1e-3 for error in frequency_errors
-        )
-        full_reference_corpus_present = (
-            len(native_profiles) == len(reference["samples"])
-            and set(native_by_key) == set(all_reference_by_key)
-            and not comparison.hash_mismatches
         )
         contributor_cohort_present = (
             bool(body_mode_contributor_keys)
@@ -483,6 +496,10 @@ def main() -> int:
         "schema_version": 1,
         "comparison_type": "native_cpp_vs_python_reference",
         "classification": "diagnostic_only" if not comparison.tolerances else "tolerance_evaluated",
+        "comparison_scope": (
+            "full_reference_corpus" if args.full_corpus
+            else ("selected_subset" if expected_keys is not None else "unspecified")
+        ),
         "reference": {
             "source_release": reference.get("source_release"),
             "source_archive": reference.get("source_archive"),
@@ -496,6 +513,7 @@ def main() -> int:
         },
         "coverage": {
             "expected_profiles": args.expected_profiles,
+            "full_reference_corpus_compared": full_reference_corpus_present,
             "compared_profiles": comparison.compared_profiles,
             "native_profiles_received": len(native_profiles),
             "expected_native_profiles": (
