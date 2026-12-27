@@ -502,10 +502,14 @@ jobs:
           if ($env:FETCHCONTENT_SOURCE_CACHE_HIT -eq 'true') {
             $requiredSources = @(
               'build/_deps/libsndfile-src',
-              'build/_deps/flac-src',
-              'build/_deps/portaudio-src',
-              'build/_deps/vst3sdk-src'
+              'build/_deps/flac-src'
             )
+            if ($env:BUILD_STANDALONE -eq 'true') {
+              $requiredSources += 'build/_deps/portaudio-src'
+            }
+            if ($env:BUILD_VST3 -eq 'true') {
+              $requiredSources += 'build/_deps/vst3sdk-src'
+            }
             $missingSources = @($requiredSources | Where-Object {
               !(Test-Path -LiteralPath $_ -PathType Container)
             })
