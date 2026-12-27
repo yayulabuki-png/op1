@@ -356,14 +356,22 @@ jobs:
             '-DFMVST_BUILD_VST3=ON',
             '-DBUILD_TESTING=ON'
           )
+          # SCCACHE_PATH on Windows may omit the .exe suffix. Resolve the
+          # actual executable before passing it to CMake's compiler launcher.
           $sccachePath = $env:SCCACHE_PATH
-          if ([string]::IsNullOrWhiteSpace($sccachePath)) {
-            $sccacheCommand = Get-Command sccache -ErrorAction SilentlyContinue
+          if ($sccachePath -and !(Test-Path -LiteralPath $sccachePath -PathType Leaf)) {
+            if (Test-Path -LiteralPath "${sccachePath}.exe" -PathType Leaf) {
+              $sccachePath = "${sccachePath}.exe"
+            }
+          }
+          if (!$sccachePath -or !(Test-Path -LiteralPath $sccachePath -PathType Leaf)) {
+            $sccacheCommand = Get-Command sccache.exe -ErrorAction SilentlyContinue
             if ($sccacheCommand) {
               $sccachePath = $sccacheCommand.Source
             }
           }
           if ($sccachePath -and (Test-Path -LiteralPath $sccachePath -PathType Leaf)) {
+            $sccachePath = (Resolve-Path -LiteralPath $sccachePath).Path
             $cmakeArgs += "-DCMAKE_C_COMPILER_LAUNCHER=$sccachePath"
             $cmakeArgs += "-DCMAKE_CXX_COMPILER_LAUNCHER=$sccachePath"
             # CMake 3.25+ sets CMP0141 to NEW; /Z7 keeps MSVC debug info
@@ -394,6 +402,14 @@ jobs:
           if ($LASTEXITCODE -ne 0) {
             throw 'CMake configuration failed with Python removed from PATH.'
           }
+          if ($sccachePath) {
+            $ninjaFiles = Get-ChildItem -Path build -Recurse -File -Filter '*.ninja'
+            $launcherRules = $ninjaFiles | Select-String -Pattern 'sccache(\.exe)?' -List
+            if (!$launcherRules) {
+              throw 'CMake did not place sccache in the generated Ninja compile rules.'
+            }
+            Write-Host "Verified sccache in $($launcherRules.Count) generated Ninja rule file(s)."
+          }
           Write-Host 'CMake configured from the restored factory-data artifact without Python.'
 
       - name: Save CMake FetchContent dependency source cache
@@ -419,8 +435,13 @@ jobs:
         shell: pwsh
         run: |
           $sccachePath = $env:SCCACHE_PATH
-          if ([string]::IsNullOrWhiteSpace($sccachePath)) {
-            $sccacheCommand = Get-Command sccache -ErrorAction SilentlyContinue
+          if ($sccachePath -and !(Test-Path -LiteralPath $sccachePath -PathType Leaf)) {
+            if (Test-Path -LiteralPath "${sccachePath}.exe" -PathType Leaf) {
+              $sccachePath = "${sccachePath}.exe"
+            }
+          }
+          if (!$sccachePath -or !(Test-Path -LiteralPath $sccachePath -PathType Leaf)) {
+            $sccacheCommand = Get-Command sccache.exe -ErrorAction SilentlyContinue
             if ($sccacheCommand) {
               $sccachePath = $sccacheCommand.Source
             }
@@ -429,6 +450,7 @@ jobs:
             Write-Warning 'sccache executable not found; cache statistics are unavailable.'
             exit 0
           }
+          $sccachePath = (Resolve-Path -LiteralPath $sccachePath).Path
           & $sccachePath --show-stats
           if ($LASTEXITCODE -ne 0) {
             Write-Warning "sccache statistics command returned exit code $LASTEXITCODE."
@@ -741,14 +763,17 @@ jobs:
         shell: pwsh
         run: |
           $validator = Resolve-Path 'build/bin/Release/validator.exe'
-          $bundle = Get-ChildItem -Path build -Recurse -Directory -Filter '*.vst3' |
-            Select-Object -First 1
-          if ($null -eq $bundle) {
-            throw 'VST3 bundle was not produced.'
+          # Validate the configuration that was built. CMake may leave an
+          # empty Debug bundle directory in a multi-config build tree.
+          $bundlePath = 'build/VST3/Release/PURE PIANO.vst3'
+          $modulePath = Join-Path $bundlePath 'Contents/x86_64-win/PURE PIANO.vst3'
+          if (!(Test-Path -LiteralPath $modulePath -PathType Leaf)) {
+            throw "Release VST3 module was not produced at the expected path: $modulePath"
           }
+          $bundle = Resolve-Path -LiteralPath $bundlePath
 
           $log = 'vst3-validator.log'
-          & $validator.Path $bundle.FullName *> $log
+          & $validator.Path $bundle.Path *> $log
           $validatorExitCode = $LASTEXITCODE
           Get-Content $log
 
