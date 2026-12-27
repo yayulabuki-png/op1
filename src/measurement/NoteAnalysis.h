@@ -100,6 +100,15 @@ struct BodyModeBank {
     bool selectedFromMeasurements = false;
 };
 
+struct NoteAnalysisError;
+
+// Collapses same-key/velocity recordings into one measured profile using
+// scalar/trajectory medians and circular phase averaging. Incomplete takes
+// are rejected; PCM and source-file ownership remain with the caller.
+bool aggregateNoteTakes(const std::vector<StableNoteAnalysis>& takes,
+                        StableNoteAnalysis& result,
+                        NoteAnalysisError& error);
+
 BodyModeBank selectBodyModes(
     const std::vector<StableNoteAnalysis>& measurements);
 void applyBodyModes(StableNoteAnalysis& measurement,

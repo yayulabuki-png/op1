@@ -314,6 +314,9 @@ int wmain(int argc, wchar_t** argv) {
     if (!writeEventFixture(eventClose, 0.45, 0.0) ||
         !writeEventFixture(eventRoom, 0.45 * 1.5, 0.005))
         return fail("could not create paired acoustic-event fixtures");
+    const auto secondNoteTake = input / L"A4_vel80_take02.wav";
+    if (!writeToneFixture(secondNoteTake))
+        return fail("could not create the second same-key/velocity note take");
 
     const auto manifestPath = input / L"library-manifest.json";
     {
@@ -351,6 +354,14 @@ int wmain(int argc, wchar_t** argv) {
       "velocity": 80,
       "microphone_id": "close",
       "take_id": "A4_TAKE01"
+    },
+    {
+      "file": "A4_vel80_take02.wav",
+      "kind": "note",
+      "midi": 69,
+      "velocity": 80,
+      "microphone_id": "close",
+      "take_id": "A4_TAKE02"
     },
     {
       "file": "events/pedal_close.wav",
@@ -392,8 +403,9 @@ int wmain(int argc, wchar_t** argv) {
                          std::istreambuf_iterator<char>{});
     if (manifestAudit.find(R"("format_version": 4)") == std::string::npos ||
         manifestAudit.find(R"("acoustic_event_count": 1)") == std::string::npos ||
-        manifestAudit.find(R"("microphone_profile_count": 2)") == std::string::npos)
-        return fail("native manifest audit did not report the V4 event/microphone records");
+        manifestAudit.find(R"("microphone_profile_count": 2)") == std::string::npos ||
+        manifestAudit.find(R"("source_audio_profiles": 1)") == std::string::npos)
+        return fail("native manifest audit did not aggregate the V4 note takes and event/microphone records");
 
     std::ifstream manifestPresetStream(manifestOutput, std::ios::binary);
     char manifestMagic[8] {};

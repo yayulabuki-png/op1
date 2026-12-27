@@ -941,6 +941,264 @@ bool analyzeStablePianoNote(AudioFileReader& reader, int midi, int velocity,
     return true;
 }
 
+bool aggregateNoteTakes(
+    const std::vector<StableNoteAnalysis>& takes,
+    StableNoteAnalysis& result,
+    NoteAnalysisError& error) {
+    error = {};
+    if (takes.empty()) {
+        setError(error, "no-note-takes",
+            "Cannot aggregate an empty set of note recordings.");
+        return false;
+    }
+    const auto& first = takes.front();
+    for (const auto& take : takes) {
+        if (take.midi != first.midi || take.velocity != first.velocity) {
+            setError(error, "note-take-identity-mismatch",
+                "All note takes in an aggregation group must use the same MIDI key and velocity.");
+            return false;
+        }
+        if (!take.stableAnalysisComplete ||
+            !take.timeTrajectoryComplete ||
+            !take.noiseAnalysisComplete) {
+            setError(error, "note-take-analysis-incomplete",
+                "Every note take must complete stable, trajectory, and noise analysis before aggregation.");
+            return false;
+        }
+    }
+
+    try {
+        result = first;
+    } catch (...) {
+        setError(error, "note-take-allocation-failed",
+            "Not enough memory to create an aggregated note profile.");
+        return false;
+    }
+    // Most libraries have one take per MIDI/velocity. Avoid allocating and
+    // sorting many small temporary median vectors for unchanged profiles.
+    if (takes.size() == 1)
+        return true;
+
+    const auto median = [](std::vector<double>& values) {
+        if (values.empty())
+            return 0.0;
+        std::sort(values.begin(), values.end());
+        const std::size_t middle = values.size() / 2;
+        return (values.size() & 1u)
+            ? values[middle]
+            : 0.5 * (values[middle - 1] + values[middle]);
+    };
+    const auto medianField = [&takes, &median](double StableNoteAnalysis::*field) {
+        std::vector<double> values;
+        values.reserve(takes.size());
+        for (const auto& take : takes) {
+            const double value = take.*field;
+            if (std::isfinite(value))
+                values.push_back(value);
+        }
+        return median(values);
+    };
+    const auto medianCount = [&takes, &median](std::size_t StableNoteAnalysis::*field) {
+        std::vector<double> values;
+        values.reserve(takes.size());
+        for (const auto& take : takes)
+            values.push_back(static_cast<double>(take.*field));
+        return static_cast<std::size_t>(std::max(0.0, std::floor(median(values) + 0.5)));
+    };
+    const auto circularMean = [&takes](double StablePartial::*field,
+                                        std::size_t partialIndex) {
+        double sine = 0.0, cosine = 0.0;
+        std::size_t count = 0;
+        for (const auto& take : takes) {
+            const auto& partial = take.partials[partialIndex];
+            const double value = partial.*field;
+            if (!partial.detected || !std::isfinite(value))
+                continue;
+            sine += std::sin(value);
+            cosine += std::cos(value);
+            ++count;
+        }
+        if (count == 0 || std::hypot(sine, cosine) < 1e-12)
+            return 0.0;
+        return std::atan2(sine, cosine);
+    };
+    const auto medianPartialField = [&takes, &median](
+        std::size_t partialIndex, double StablePartial::*field) {
+        std::vector<double> values;
+        values.reserve(takes.size());
+        for (const auto& take : takes) {
+            const auto& partial = take.partials[partialIndex];
+            const double value = partial.*field;
+            if (partial.detected && std::isfinite(value))
+                values.push_back(value);
+        }
+        return median(values);
+    };
+    const auto medianTrajectoryField = [&takes, &median](
+        std::size_t partialIndex, double PartialTrajectory::*field) {
+        std::vector<double> values;
+        values.reserve(takes.size());
+        for (const auto& take : takes) {
+            const auto& partial = take.partials[partialIndex];
+            const double value = partial.trajectory.*field;
+            if (partial.detected && std::isfinite(value))
+                values.push_back(value);
+        }
+        return median(values);
+    };
+
+    result.durationSeconds = medianField(&StableNoteAnalysis::durationSeconds);
+    result.sampleRms = medianField(&StableNoteAnalysis::sampleRms);
+    result.sustainGain = medianField(&StableNoteAnalysis::sustainGain);
+    result.signalPeak = medianField(&StableNoteAnalysis::signalPeak);
+    result.audioPeak = medianField(&StableNoteAnalysis::audioPeak);
+    result.clippingFraction = medianField(&StableNoteAnalysis::clippingFraction);
+    result.stereoCorrelation = medianField(&StableNoteAnalysis::stereoCorrelation);
+    result.stereoWidthDb = medianField(&StableNoteAnalysis::stereoWidthDb);
+    result.frequencyBinSpacingHz = medianField(&StableNoteAnalysis::frequencyBinSpacingHz);
+    result.dcOffset = medianField(&StableNoteAnalysis::dcOffset);
+    result.dcOffsetToRms = medianField(&StableNoteAnalysis::dcOffsetToRms);
+    result.midSideCancellationDb = medianField(&StableNoteAnalysis::midSideCancellationDb);
+    result.spectralCentroidHz = medianField(&StableNoteAnalysis::spectralCentroidHz);
+    result.spectralFlatness = medianField(&StableNoteAnalysis::spectralFlatness);
+    result.onsetSeconds = medianField(&StableNoteAnalysis::onsetSeconds);
+    result.attackSeconds = medianField(&StableNoteAnalysis::attackSeconds);
+    result.decayT20Seconds = medianField(&StableNoteAnalysis::decayT20Seconds);
+    result.pitchCents = medianField(&StableNoteAnalysis::pitchCents);
+    result.inharmonicity = medianField(&StableNoteAnalysis::inharmonicity);
+    result.stableWindowSeconds = medianField(&StableNoteAnalysis::stableWindowSeconds);
+    result.partialWindowSeconds = medianField(&StableNoteAnalysis::partialWindowSeconds);
+    result.frequencyWindowSeconds = medianField(&StableNoteAnalysis::frequencyWindowSeconds);
+    result.detectedPartialCount = medianCount(&StableNoteAnalysis::detectedPartialCount);
+    result.searchablePartialCount = medianCount(&StableNoteAnalysis::searchablePartialCount);
+    result.partialDetectionRatio = medianField(&StableNoteAnalysis::partialDetectionRatio);
+
+    for (std::size_t point = 0; point < kNativeEnvelopePointCount; ++point) {
+        std::vector<double> values;
+        values.reserve(takes.size());
+        for (const auto& take : takes)
+            values.push_back(take.envelope[point]);
+        result.envelope[point] = median(values);
+    }
+    for (std::size_t band = 0; band < kNativeNoiseBandCount; ++band) {
+        for (std::size_t point = 0; point < kNativePartialTrackPointCount; ++point) {
+            std::vector<double> noiseValues, stereoValues;
+            noiseValues.reserve(takes.size());
+            stereoValues.reserve(takes.size());
+            for (const auto& take : takes) {
+                noiseValues.push_back(take.noise[band][point]);
+                stereoValues.push_back(take.noiseStereo[band][point]);
+            }
+            result.noise[band][point] = median(noiseValues);
+            result.noiseStereo[band][point] = median(stereoValues);
+        }
+    }
+
+    for (std::size_t index = 0; index < kNativePartialCount; ++index) {
+        std::size_t detectedTakes = 0;
+        for (const auto& take : takes)
+            detectedTakes += take.partials[index].detected ? 1u : 0u;
+        if (detectedTakes == 0) {
+            result.partials[index] = StablePartial{};
+            continue;
+        }
+        auto& output = result.partials[index];
+        output.detected = true;
+        output.stableRatio = medianPartialField(
+            index, &StablePartial::stableRatio);
+        output.frequencyCorrection = medianPartialField(
+            index, &StablePartial::frequencyCorrection);
+        output.amplitude = medianPartialField(
+            index, &StablePartial::amplitude);
+        output.stereo = medianPartialField(
+            index, &StablePartial::stereo);
+        output.beatCents = medianPartialField(
+            index, &StablePartial::beatCents);
+        output.unisonLevel = medianPartialField(
+            index, &StablePartial::unisonLevel);
+        output.phaseRadians = circularMean(
+            &StablePartial::phaseRadians, index);
+        output.secondaryPhaseRadians = circularMean(
+            &StablePartial::secondaryPhaseRadians, index);
+        output.refinedFrequencyHz = medianPartialField(
+            index, &StablePartial::refinedFrequencyHz);
+        output.trajectory.decayT20Seconds = medianTrajectoryField(
+            index, &PartialTrajectory::decayT20Seconds);
+
+        std::vector<double> fitPoints;
+        std::size_t fittedTakes = 0;
+        for (const auto& take : takes) {
+            const auto& partial = take.partials[index];
+            if (!partial.detected)
+                continue;
+            fitPoints.push_back(static_cast<double>(
+                partial.trajectory.decayFitPoints));
+            fittedTakes += partial.trajectory.decayT20Fitted ? 1u : 0u;
+        }
+        output.trajectory.decayFitPoints = static_cast<std::size_t>(
+            std::max(0.0, std::floor(median(fitPoints) + 0.5)));
+        output.trajectory.decayT20Fitted =
+            fittedTakes * 2 >= detectedTakes;
+
+        for (std::size_t point = 0; point < kNativePartialTrackPointCount; ++point) {
+            std::vector<double> amplitudes, ratios, stereo;
+            amplitudes.reserve(detectedTakes);
+            ratios.reserve(detectedTakes);
+            stereo.reserve(detectedTakes);
+            for (const auto& take : takes) {
+                const auto& partial = take.partials[index];
+                if (!partial.detected)
+                    continue;
+                amplitudes.push_back(partial.trajectory.amplitude[point]);
+                ratios.push_back(partial.trajectory.frequencyRatio[point]);
+                stereo.push_back(partial.trajectory.stereo[point]);
+            }
+            output.trajectory.amplitude[point] = median(amplitudes);
+            output.trajectory.frequencyRatio[point] = median(ratios);
+            output.trajectory.stereo[point] = median(stereo);
+        }
+    }
+
+    // Match the reference implementation: array-valued body spectra are
+    // reduced only when all takes have identical dimensions; otherwise the
+    // first take's spectrum remains the fallback source for common-mode selection.
+    const std::size_t bodyBins = first.bodyFrequenciesHz.size();
+    const bool bodyDimensionsMatch = bodyBins != 0 &&
+        std::all_of(takes.begin(), takes.end(), [bodyBins](const auto& take) {
+            return take.bodyFrequenciesHz.size() == bodyBins &&
+                take.bodyResidual.size() == bodyBins &&
+                take.bodyResidualLeft.size() == bodyBins &&
+                take.bodyResidualRight.size() == bodyBins;
+        });
+    if (bodyDimensionsMatch) {
+        for (std::size_t bin = 0; bin < bodyBins; ++bin) {
+            std::vector<double> frequencies, residual, left, right;
+            frequencies.reserve(takes.size());
+            residual.reserve(takes.size());
+            left.reserve(takes.size());
+            right.reserve(takes.size());
+            for (const auto& take : takes) {
+                frequencies.push_back(take.bodyFrequenciesHz[bin]);
+                residual.push_back(take.bodyResidual[bin]);
+                left.push_back(take.bodyResidualLeft[bin]);
+                right.push_back(take.bodyResidualRight[bin]);
+            }
+            result.bodyFrequenciesHz[bin] = static_cast<float>(median(frequencies));
+            result.bodyResidual[bin] = static_cast<float>(median(residual));
+            result.bodyResidualLeft[bin] = static_cast<float>(median(left));
+            result.bodyResidualRight[bin] = static_cast<float>(median(right));
+        }
+    }
+
+    result.bodyModeAmplitude.fill(0.0);
+    result.bodyModePan.fill(0.0);
+    result.bodyAnalysisComplete = false;
+    result.stableAnalysisComplete = true;
+    result.timeTrajectoryComplete = true;
+    result.noiseAnalysisComplete = true;
+    return true;
+}
+
 BodyModeBank selectBodyModes(
     const std::vector<StableNoteAnalysis>& measurements) {
     constexpr std::array<double, kNativeBodyModeCount> fallback {{

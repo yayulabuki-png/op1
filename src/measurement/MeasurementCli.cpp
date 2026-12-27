@@ -359,21 +359,10 @@ int runMeasurement(const Arguments& args) {
         for (const auto& recording : libraryManifest.recordings)
             auditSourceFiles.push_back(recording.sourcePath);
 
-        std::set<std::pair<int, int>> noteAssignments;
         for (const auto& recording : libraryManifest.recordings) {
             if (recording.kind != LibraryRecordingKind::Note ||
                 recording.microphoneId != libraryManifest.referenceMicrophone)
                 continue;
-            if (!noteAssignments.emplace(recording.midi, recording.velocity).second) {
-                const std::string message =
-                    "Multiple reference-microphone note takes map to the same MIDI/velocity. "
-                    "Native note-take aggregation is not yet enabled: " + recording.relativePath;
-                progress.update("Measurement failed", recording.relativePath,
-                    message, 0, static_cast<int>(libraryManifest.recordings.size()),
-                    0, 1, recording.midi, recording.velocity, true, true);
-                std::cerr << message << '\n';
-                return 2;
-            }
             AudioProfile profile;
             profile.sourcePath = recording.sourcePath;
             profile.relativePath = recording.relativePath;
@@ -850,6 +839,38 @@ int runMeasurement(const Arguments& args) {
             -1, -1, true, true);
         std::cerr << message.str() << '\n';
         return 3;
+    }
+
+    if (!args.manifest.empty()) {
+        std::map<std::pair<int, int>, std::vector<StableNoteAnalysis>> noteTakeGroups;
+        for (auto& measurement : measurements) {
+            noteTakeGroups[{measurement.midi, measurement.velocity}].push_back(
+                std::move(measurement));
+        }
+        std::vector<StableNoteAnalysis> aggregatedProfiles;
+        aggregatedProfiles.reserve(noteTakeGroups.size());
+        for (auto& group : noteTakeGroups) {
+            StableNoteAnalysis aggregated;
+            NoteAnalysisError aggregationError;
+            if (!aggregateNoteTakes(group.second, aggregated, aggregationError)) {
+                const std::string message =
+                    "Could not aggregate note takes for MIDI " +
+                    std::to_string(group.first.first) + ", velocity " +
+                    std::to_string(group.first.second) + ": " +
+                    aggregationError.message;
+                progress.update("Measurement failed", pathToUtf8(args.manifest),
+                    message, completed, total, successes, failures + 1,
+                    group.first.first, group.first.second, true, true);
+                std::cerr << message << '\n';
+                return 3;
+            }
+            aggregatedProfiles.push_back(std::move(aggregated));
+        }
+        measurements = std::move(aggregatedProfiles);
+        progress.update("Note takes aggregated", pathToUtf8(args.manifest),
+            "Collapsed " + std::to_string(successes) + " note captures into " +
+                std::to_string(measurements.size()) + " MIDI/velocity profiles.",
+            completed, total, successes, failures, -1, -1);
     }
 
     PresetWriteOptions presetOptions;

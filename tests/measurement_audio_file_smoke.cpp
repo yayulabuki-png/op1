@@ -452,6 +452,58 @@ int main() {
                "native note analyzer did not publish final progress"))
         return 1;
 
+    // Repeated note takes are collapsed field-by-field. Phase uses a
+    // circular mean so values straddling -pi/+pi remain close to pi.
+    std::vector<StableNoteAnalysis> noteTakes;
+    noteTakes.reserve(3);
+    noteTakes.push_back(noteAnalysis);
+    noteTakes.push_back(noteAnalysis);
+    noteTakes.push_back(noteAnalysis);
+    noteTakes[0].pitchCents = -2.0;
+    noteTakes[1].pitchCents = 1.0;
+    noteTakes[2].pitchCents = 5.0;
+    noteTakes[0].sampleRms = 0.2;
+    noteTakes[1].sampleRms = 0.4;
+    noteTakes[2].sampleRms = 0.3;
+    noteTakes[0].envelope[0] = 0.1;
+    noteTakes[1].envelope[0] = 0.9;
+    noteTakes[2].envelope[0] = 0.5;
+    noteTakes[0].partials[0].phaseRadians = 3.10;
+    noteTakes[1].partials[0].phaseRadians = -3.10;
+    noteTakes[2].partials[0].phaseRadians = 3.12;
+    noteTakes[0].partials[0].trajectory.amplitude[0] = 0.2;
+    noteTakes[1].partials[0].trajectory.amplitude[0] = 0.8;
+    noteTakes[2].partials[0].trajectory.amplitude[0] = 0.4;
+    StableNoteAnalysis aggregatedNote;
+    NoteAnalysisError aggregationError;
+    if (!aggregateNoteTakes(noteTakes, aggregatedNote, aggregationError))
+        return fail("native note take aggregation failed: " + aggregationError.message);
+    if (!check(aggregatedNote.midi == noteAnalysis.midi &&
+               aggregatedNote.velocity == noteAnalysis.velocity &&
+               std::abs(aggregatedNote.pitchCents - 1.0) < 1e-9 &&
+               std::abs(aggregatedNote.sampleRms - 0.3) < 1e-9 &&
+               std::abs(aggregatedNote.envelope[0] - 0.5) < 1e-9 &&
+               std::abs(aggregatedNote.partials[0].trajectory.amplitude[0] - 0.4) < 1e-9,
+               "native note take aggregation did not compute scalar/array medians") ||
+        !check(std::abs(std::abs(aggregatedNote.partials[0].phaseRadians) -
+                        3.14159265358979323846) < 0.05,
+               "native note take aggregation averaged phase across the wrong side of the circle") ||
+        !check(aggregatedNote.stableAnalysisComplete &&
+               aggregatedNote.timeTrajectoryComplete &&
+               aggregatedNote.noiseAnalysisComplete &&
+               !aggregatedNote.bodyAnalysisComplete,
+               "aggregated note take completion flags are incorrect"))
+        return 1;
+
+    auto mismatchedTakes = noteTakes;
+    ++mismatchedTakes.back().midi;
+    StableNoteAnalysis rejectedAggregate;
+    if (!check(!aggregateNoteTakes(mismatchedTakes, rejectedAggregate,
+                                   aggregationError) &&
+               aggregationError.code == "note-take-identity-mismatch",
+               "native note take aggregation accepted different MIDI identities"))
+        return 1;
+
     std::vector<StableNoteAnalysis> bodyCorpus(3);
     constexpr std::size_t bodyBins = 8193;
     constexpr double bodyResolution = 48000.0 / 16384.0;
