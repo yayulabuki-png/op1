@@ -605,6 +605,7 @@ int main() {
     PresetWriteOptions presetOptions;
     presetOptions.outputPath = presetPath;
     presetOptions.presetName = "Native Test";
+    presetOptions.detailedAnalysis = true;
     PresetWriteReport presetReport;
     PresetWriteError presetError;
     if (!writeMeasuredPreset(presetMeasurements, presetOptions,
@@ -621,6 +622,22 @@ int main() {
         !check(presetMeasurements[0].bodyAnalysisComplete,
                "preset writer did not apply the shared body mode bank"))
         return 1;
+    {
+        std::ifstream audit(presetReport.auditPath, std::ios::binary);
+        const std::string auditText(
+            (std::istreambuf_iterator<char>(audit)),
+            std::istreambuf_iterator<char>());
+        if (!check(audit.good() || audit.eof(),
+                   "could not read the detailed native audit sidecar") ||
+            !check(auditText.find("\"detailed_analysis_schema_version\": 1") != std::string::npos &&
+                   auditText.find("\"sample_rms\"") != std::string::npos &&
+                   auditText.find("\"envelope_rms_relative_to_sample_rms\"") != std::string::npos &&
+                   auditText.find("\"partials\"") != std::string::npos &&
+                   auditText.find("\"noise_band_rms_relative_to_sample_rms\"") != std::string::npos &&
+                   auditText.find("\"body_mode_excitation\"") != std::string::npos,
+                   "detailed native audit omitted analysis arrays needed by corpus comparison"))
+            return 1;
+    }
     {
         std::ifstream preset(presetPath, std::ios::binary);
         char magic[8] {};

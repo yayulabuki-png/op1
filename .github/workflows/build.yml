@@ -690,6 +690,150 @@ jobs:
           path: piano.wav
           retention-days: 7
 
+  golden_corpus_diagnostic:
+    name: Compare native worker with representative Meta Piano reference corpus
+    needs: [prepare_factory_data, windows]
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Download measured Meta Piano reference data
+        uses: actions/download-artifact@v4
+        with:
+          name: meta-piano-measured-parameter-bank
+          path: build/generated-data
+
+      - name: Download packaged native Standalone
+        uses: actions/download-artifact@v4
+        with:
+          name: pure-piano-standalone-windows
+          path: build/standalone-package
+
+      - name: Restore pinned Meta Piano WAV source archive
+        id: restore-golden-source
+        uses: actions/cache/restore@v4
+        continue-on-error: true
+        with:
+          path: build/meta-piano-release/meta-open-sound-meta-piano-wav.zip
+          key: meta-piano-source-v1.0.1-windows-v1
+
+      - name: Download pinned Meta Piano WAV source archive on cache miss
+        if: steps.restore-golden-source.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path 'build/meta-piano-release' | Out-Null
+          $sourceZip = 'build/meta-piano-release/meta-open-sound-meta-piano-wav.zip'
+          $sourceUrl = 'https://github.com/facebookincubator/Meta-open-sound/releases/download/meta-piano-v1.0.1/meta-open-sound-meta-piano-wav.zip'
+          & curl.exe --fail --location --retry 5 --retry-all-errors --output $sourceZip $sourceUrl
+          if ($LASTEXITCODE -ne 0 -or !(Test-Path -LiteralPath $sourceZip) -or
+              (Get-Item -LiteralPath $sourceZip).Length -lt 100MB) {
+            throw 'Could not download the pinned Meta Piano WAV source archive.'
+          }
+
+      - name: Extract representative lossless source notes
+        shell: pwsh
+        run: |
+          $referencePath = 'build/generated-data/MetaPianoMeasurements.json'
+          $sourceZip = 'build/meta-piano-release/meta-open-sound-meta-piano-wav.zip'
+          if (!(Test-Path -LiteralPath $referencePath) -or !(Test-Path -LiteralPath $sourceZip)) {
+            throw 'Reference measurements or their pinned source archive are missing.'
+          }
+          $reference = Get-Content -LiteralPath $referencePath -Raw | ConvertFrom-Json
+          $expectedArchiveHash = ([string]$reference.source_zip_sha256).ToLowerInvariant()
+          $actualArchiveHash = (Get-FileHash -LiteralPath $sourceZip -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($actualArchiveHash -ne $expectedArchiveHash) {
+            throw 'Meta Piano source ZIP does not match the SHA-256 recorded by the Python reference measurements.'
+          }
+
+          $selectedMidi = @(21, 32, 43, 54, 65, 76, 87, 98, 108)
+          $selectedLayers = @(1, 4)
+          $selected = @($reference.samples | Where-Object {
+            $selectedMidi -contains [int]$_.midi -and
+            $selectedLayers -contains [int]$_.velocity_layer
+          })
+          if ($selected.Count -ne 18) {
+            throw "Expected 18 representative MIDI/velocity reference profiles; found $($selected.Count)."
+          }
+
+          Add-Type -AssemblyName System.IO.Compression
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          $destination = 'build/golden-corpus/samples'
+          New-Item -ItemType Directory -Force -Path $destination | Out-Null
+          Copy-Item -LiteralPath $referencePath -Destination 'build/golden-corpus/MetaPianoMeasurements.json'
+
+          $archive = [System.IO.Compression.ZipFile]::OpenRead((Resolve-Path $sourceZip).Path)
+          try {
+            foreach ($sample in $selected) {
+              $fileName = [System.IO.Path]::GetFileName([string]$sample.file)
+              $entries = @($archive.Entries | Where-Object { $_.Name -eq $fileName })
+              if ($entries.Count -ne 1) {
+                throw "Expected one source WAV entry for $fileName; found $($entries.Count)."
+              }
+              $target = Join-Path $destination $fileName
+              [System.IO.Compression.ZipFileExtensions]::ExtractToFile($entries[0], $target, $true)
+            }
+          }
+          finally {
+            $archive.Dispose()
+          }
+
+          Write-Host "Extracted $($selected.Count) reference-identified source WAV files."
+
+      - name: Run packaged native worker with detailed analysis
+        shell: pwsh
+        run: |
+          Expand-Archive -LiteralPath 'build/standalone-package/PURE-PIANO-Standalone-Windows-x64.zip' -DestinationPath 'build/standalone' -Force
+          $worker = Get-ChildItem -LiteralPath 'build/standalone' -Recurse -File -Filter 'pure_piano_measurement_cli.exe' |
+            Select-Object -First 1
+          if ($null -eq $worker) {
+            throw 'Packaged Standalone native measurement worker was not found.'
+          }
+          $preset = 'build/golden-corpus/native-reference-check.fmpreset'
+          & $worker.FullName --input 'build/golden-corpus/samples' --output $preset --name 'Meta Piano diagnostic subset' --detailed-audit
+          if ($LASTEXITCODE -ne 0) {
+            throw "Native worker failed on the representative corpus (exit $LASTEXITCODE)."
+          }
+          $audit = "$preset.json"
+          if (!(Test-Path -LiteralPath $audit) -or (Get-Item -LiteralPath $audit).Length -le 0) {
+            throw 'Native worker did not produce its detailed audit sidecar.'
+          }
+          Write-Host "Native detailed audit: $audit"
+
+      - name: Compare native metrics with Python reference
+        shell: pwsh
+        run: |
+          python tools/compare_native_measurements.py --reference 'build/golden-corpus/MetaPianoMeasurements.json' --native-audit 'build/golden-corpus/native-reference-check.fmpreset.json' --expected-profiles 18 --report 'build/golden-corpus/native-vs-reference-report.json'
+          if ($LASTEXITCODE -ne 0) {
+            throw 'Native/reference corpus comparison failed structural or source-integrity validation.'
+          }
+          $report = Get-Content -LiteralPath 'build/golden-corpus/native-vs-reference-report.json' -Raw | ConvertFrom-Json
+          @(
+            '### Native vs Python Meta Piano diagnostic comparison'
+            ''
+            "| Profiles compared | $($report.coverage.compared_profiles) / $($report.coverage.expected_profiles) |"
+            "| Source SHA-256 matches | $($report.coverage.matched_source_hashes) |"
+            "| Structural/source integrity | $($report.acceptance.structural_and_source_integrity) |"
+            "| Acoustic parity | $($report.acceptance.acoustic_parity) |"
+            "| Numeric fields reported | $($report.metrics.Count) |"
+            ''
+            'This job reports numerical differences only. No approved field-level tolerance file was supplied, so it does not claim or gate acoustic parity.'
+          ) | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY
+
+      - name: Upload native/reference diagnostic report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: native-golden-corpus-diagnostic
+          path: |
+            build/golden-corpus/native-vs-reference-report.json
+            build/golden-corpus/native-reference-check.fmpreset.json
+          if-no-files-found: ignore
+          retention-days: 30
+
   validate_release:
     name: Validate and package Windows release candidate
     needs: [windows]

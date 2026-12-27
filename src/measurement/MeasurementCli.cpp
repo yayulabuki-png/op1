@@ -230,13 +230,14 @@ struct Arguments {
     std::filesystem::path manifest;
     std::filesystem::path progressFile;
     std::string presetName = "Measured Tone";
+    bool detailedAudit = false;
 };
 
 void printUsage() {
     std::cout
         << "PURE PIANO native measurement worker\n"
         << "Usage: pure_piano_measurement_cli --input <folder> --output <file.fmpreset> "
-           "[--name <preset name>] [--mapping-csv <file.csv> | --sfz-map <file.sfz> | --kontakt-map <file.nka> | --manifest <file.json>] [--progress <file.json>]\n"
+           "[--name <preset name>] [--mapping-csv <file.csv> | --sfz-map <file.sfz> | --kontakt-map <file.nka> | --manifest <file.json>] [--progress <file.json>] [--detailed-audit]\n"
         << "Supported audio: lossless PCM/IEEE-float WAV, RF64, Wave64, AIFF, AU and CAF; "
            "native FLAC PCM16/PCM24/PCM32; validated standalone NCW subset. "
            "Mapping: MIDI/velocity filenames, CSV, static SFZ, KSP-exported Kontakt zones, "
@@ -249,6 +250,10 @@ bool parseArguments(int argc, wchar_t** argv, Arguments& args) {
         if (option == L"--help" || option == L"-h") {
             printUsage();
             return false;
+        }
+        if (option == L"--detailed-audit") {
+            args.detailedAudit = true;
+            continue;
         }
         if (i + 1 >= argc)
             return false;
@@ -291,6 +296,10 @@ bool parseArguments(int argc, char** argv, Arguments& args) {
         if (option == "--help" || option == "-h") {
             printUsage();
             return false;
+        }
+        if (option == "--detailed-audit") {
+            args.detailedAudit = true;
+            continue;
         }
         if (i + 1 >= argc)
             return false;
@@ -879,6 +888,7 @@ int runMeasurement(const Arguments& args) {
     presetOptions.outputPath = args.output;
     presetOptions.presetName = args.presetName;
     presetOptions.preserveFactoryBodyModes = false;
+    presetOptions.detailedAnalysis = args.detailedAudit;
     presetOptions.inputFolderName = pathToUtf8(args.input.filename());
     if (!args.manifest.empty())
         presetOptions.mappingFile = pathToUtf8(args.manifest.filename());

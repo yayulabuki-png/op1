@@ -589,7 +589,11 @@ bool writeAuditSidecar(const std::vector<StableNoteAnalysis>& measurements,
     jsonString(stream, options.presetName);
     stream << ",\n"
            << "  \"factory_body_modes\": "
-           << (options.preserveFactoryBodyModes ? "true" : "false") << ",\n"
+           << (options.preserveFactoryBodyModes ? "true" : "false") << ",\n";
+    if (options.detailedAnalysis)
+        stream << "  \"detailed_analysis_schema_version\": 1,\n";
+    stream
+
            << "  \"source_audio_profiles\": " << report.profileCount << ",\n"
            << "  \"key_coverage_count\": " << report.keyCount << ",\n"
            << "  \"key_coverage_percent\": ";
@@ -730,6 +734,114 @@ bool writeAuditSidecar(const std::vector<StableNoteAnalysis>& measurements,
                << ratioOutOfRange[index] << ",\n"
                << "        \"duration_seconds\": ";
         jsonNumber(stream, item.durationSeconds);
+
+        if (options.detailedAnalysis) {
+            stream << ",\n        \"sample_rms\": ";
+            jsonNumber(stream, item.sampleRms);
+            stream << ",\n        \"sustain_gain\": ";
+            jsonNumber(stream, item.sustainGain);
+            stream << ",\n        \"onset_seconds\": ";
+            jsonNumber(stream, item.onsetSeconds);
+            stream << ",\n        \"attack_seconds\": ";
+            jsonNumber(stream, item.attackSeconds);
+            stream << ",\n        \"decay_t20_seconds\": ";
+            jsonNumber(stream, item.decayT20Seconds);
+            stream << ",\n        \"stereo_width_db\": ";
+            jsonNumber(stream, item.stereoWidthDb);
+            stream << ",\n        \"stable_fft_window_seconds\": ";
+            jsonNumber(stream, item.stableWindowSeconds);
+            stream << ",\n        \"partial_amplitude_window_seconds\": ";
+            jsonNumber(stream, item.partialWindowSeconds);
+            stream << ",\n        \"frequency_tracking_window_seconds\": ";
+            jsonNumber(stream, item.frequencyWindowSeconds);
+
+            stream << ",\n        \"envelope_rms_relative_to_sample_rms\": [";
+            for (std::size_t point = 0; point < item.envelope.size(); ++point) {
+                if (point != 0)
+                    stream << ", ";
+                jsonNumber(stream, item.envelope[point]);
+            }
+            stream << "],\n        \"partials\": [";
+            for (std::size_t partialIndex = 0;
+                 partialIndex < item.partials.size(); ++partialIndex) {
+                if (partialIndex != 0)
+                    stream << ",";
+                const auto& partial = item.partials[partialIndex];
+                stream << "{\"detected\": "
+                       << (partial.detected ? "true" : "false")
+                       << ", \"stable_ratio\": ";
+                jsonNumber(stream, partial.stableRatio);
+                stream << ", \"frequency_correction\": ";
+                jsonNumber(stream, partial.frequencyCorrection);
+                stream << ", \"stable_stereo\": ";
+                jsonNumber(stream, partial.stereo);
+                stream << ", \"phase\": ";
+                jsonNumber(stream, partial.phaseRadians);
+                stream << ", \"secondary_phase\": ";
+                jsonNumber(stream, partial.secondaryPhaseRadians);
+                stream << ", \"beat\": ";
+                jsonNumber(stream, partial.beatCents);
+                stream << ", \"unison_level\": ";
+                jsonNumber(stream, partial.unisonLevel);
+
+                const auto writeTrack = [&stream](const char* name, const auto& values) {
+                    stream << ", \"" << name << "\": [";
+                    for (std::size_t point = 0; point < values.size(); ++point) {
+                        if (point != 0)
+                            stream << ", ";
+                        jsonNumber(stream, values[point]);
+                    }
+                    stream << "]";
+                };
+                writeTrack("amplitude", partial.trajectory.amplitude);
+                writeTrack("ratio", partial.trajectory.frequencyRatio);
+                writeTrack("stereo", partial.trajectory.stereo);
+                stream << ", \"decay_t20\": ";
+                jsonNumber(stream, partial.trajectory.decayT20Seconds);
+                stream << ", \"decay_fit_points\": "
+                       << partial.trajectory.decayFitPoints
+                       << ", \"decay_t20_fitted\": "
+                       << (partial.trajectory.decayT20Fitted ? "true" : "false")
+                       << "}";
+            }
+            stream << "],\n        \"noise_band_rms_relative_to_sample_rms\": [";
+            for (std::size_t band = 0; band < item.noise.size(); ++band) {
+                if (band != 0)
+                    stream << ", ";
+                stream << "[";
+                for (std::size_t point = 0; point < item.noise[band].size(); ++point) {
+                    if (point != 0)
+                        stream << ", ";
+                    jsonNumber(stream, item.noise[band][point]);
+                }
+                stream << "]";
+            }
+            stream << "],\n        \"noise_band_stereo_balance\": [";
+            for (std::size_t band = 0; band < item.noiseStereo.size(); ++band) {
+                if (band != 0)
+                    stream << ", ";
+                stream << "[";
+                for (std::size_t point = 0; point < item.noiseStereo[band].size(); ++point) {
+                    if (point != 0)
+                        stream << ", ";
+                    jsonNumber(stream, item.noiseStereo[band][point]);
+                }
+                stream << "]";
+            }
+            stream << "],\n        \"body_mode_excitation\": [";
+            for (std::size_t mode = 0; mode < item.bodyModeAmplitude.size(); ++mode) {
+                if (mode != 0)
+                    stream << ", ";
+                jsonNumber(stream, item.bodyModeAmplitude[mode]);
+            }
+            stream << "],\n        \"body_mode_stereo_balance\": [";
+            for (std::size_t mode = 0; mode < item.bodyModePan.size(); ++mode) {
+                if (mode != 0)
+                    stream << ", ";
+                jsonNumber(stream, item.bodyModePan[mode]);
+            }
+            stream << "]";
+        }
         stream << "\n      }";
         if (index + 1 != measurements.size())
             stream << ',';

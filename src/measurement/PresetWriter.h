@@ -16,6 +16,9 @@ struct PresetWriteOptions {
     bool preserveFactoryBodyModes = false;
     std::string inputFolderName;
     std::string mappingFile;
+    // Opt-in full analysis arrays for diagnostic/golden-corpus comparisons.
+    // Normal user sidecars stay compact unless explicitly requested.
+    bool detailedAnalysis = false;
     double elapsedSeconds = 0.0;
     std::vector<std::filesystem::path> sourceFiles;
     std::vector<fmvst::AcousticEventRecord> acousticEvents;
