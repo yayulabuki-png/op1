@@ -243,12 +243,24 @@ def main() -> int:
                         help="comma-separated exact MIDI keys expected in a representative subset")
     parser.add_argument("--selected-layers", type=lambda value: [int(v) for v in value.split(",")],
                         help="comma-separated Meta Piano reference velocity layers expected in the subset")
+    parser.add_argument("--body-mode-contributor-midi", type=lambda value: [int(v) for v in value.split(",")],
+                        help="MIDI keys included to reproduce the shared body-mode selection cohort")
+    parser.add_argument("--body-mode-contributor-layers", type=lambda value: [int(v) for v in value.split(",")],
+                        help="Meta Piano layers included to reproduce shared body-mode selection")
     parser.add_argument("--expected-profiles", type=int, default=18)
     args = parser.parse_args()
     if (args.selected_midi is None) != (args.selected_layers is None):
         raise ValueError("--selected-midi and --selected-layers must be supplied together")
     if args.selected_layers is not None and any(layer < 1 or layer > 4 for layer in args.selected_layers):
         raise ValueError("selected Meta Piano velocity layers must be in the range 1-4")
+    if (args.body_mode_contributor_midi is None) != (args.body_mode_contributor_layers is None):
+        raise ValueError("--body-mode-contributor-midi and --body-mode-contributor-layers must be supplied together")
+    if args.body_mode_contributor_midi is not None and args.selected_midi is None:
+        raise ValueError("body-mode contributors require an explicit selected comparison subset")
+    if args.body_mode_contributor_layers is not None and any(
+        layer < 1 or layer > 4 for layer in args.body_mode_contributor_layers
+    ):
+        raise ValueError("body-mode contributor layers must be in the range 1-4")
 
     reference = load_json(args.reference)
     native = load_json(args.native_audit)
@@ -299,26 +311,50 @@ def main() -> int:
     else:
         expected_keys = None
 
+    body_mode_contributor_keys = set()
+    if args.body_mode_contributor_midi is not None:
+        body_mode_contributor_keys = {
+            (midi, native_velocity_from_reference_layer(layer))
+            for midi in args.body_mode_contributor_midi
+            for layer in args.body_mode_contributor_layers
+        }
+    native_expected_keys = (
+        expected_keys | body_mode_contributor_keys
+        if expected_keys is not None else None
+    )
+
     source_hashes = native.get("source_sha256", {})
-    selected_keys = sorted(native_by_key)
+    native_keys = set(native_by_key)
     if expected_keys is not None:
         reference_by_key = {
             key: all_reference_by_key[key]
             for key in expected_keys if key in all_reference_by_key
         }
         missing_reference = sorted(expected_keys - set(all_reference_by_key))
-        missing_native = sorted(expected_keys - set(native_by_key))
-        unexpected_native = sorted(set(native_by_key) - expected_keys)
+        missing_native = sorted(expected_keys - native_keys)
+        unexpected_native = sorted(native_keys - native_expected_keys)
+        missing_body_mode_reference = sorted(
+            body_mode_contributor_keys - set(all_reference_by_key)
+        )
+        missing_body_mode_native = sorted(
+            body_mode_contributor_keys - native_keys
+        )
+        integrity_keys = sorted(native_expected_keys)
     else:
         reference_by_key = all_reference_by_key
-        missing_reference = [key for key in selected_keys if key not in reference_by_key]
+        missing_reference = [key for key in native_keys if key not in reference_by_key]
         missing_native = []
         unexpected_native = []
-    joined = sorted(set(reference_by_key).intersection(native_by_key))
+        missing_body_mode_reference = []
+        missing_body_mode_native = []
+        integrity_keys = sorted(set(reference_by_key).intersection(native_keys))
+    joined = sorted(set(reference_by_key).intersection(native_keys))
 
-    for key in joined:
-        ref_sample = reference_by_key[key]
-        native_sample = native_by_key[key]
+    matched_body_mode_hashes = 0
+    for key in integrity_keys:
+        ref_sample = all_reference_by_key.get(key)
+        if ref_sample is None or key not in native_by_key:
+            continue
         file_name = Path(str(ref_sample.get("file", ""))).name
         expected_hash = str(ref_sample.get("sha256", "")).lower()
         actual_hash = str(source_hashes.get(file_name, "")).lower()
@@ -337,8 +373,13 @@ def main() -> int:
                 "reason": "source SHA-256 mismatch",
             })
         else:
-            comparison.matched_hashes += 1
-        compare_profile(comparison, ref_sample, native_sample)
+            if key in expected_keys if expected_keys is not None else True:
+                comparison.matched_hashes += 1
+            if key in body_mode_contributor_keys:
+                matched_body_mode_hashes += 1
+
+    for key in joined:
+        compare_profile(comparison, reference_by_key[key], native_by_key[key])
         comparison.compared_profiles += 1
 
     body_mode_bank = None
@@ -359,32 +400,43 @@ def main() -> int:
             abs(float(n) - float(r))
             for r, n in zip(ref_frequencies, native_frequencies)
         ]
-        decay_errors = [
-            abs(float(n) - float(r))
-            for r, n in zip(ref_decay, native_decay)
-        ]
         mode_axes_match = all(
             error <= 1e-3 for error in frequency_errors
+        )
+        decay_tau_comparable = (
+            len(native_profiles) == len(reference["samples"])
+            and set(native_by_key) == set(all_reference_by_key)
+        )
+        decay_errors = (
+            [
+                abs(float(n) - float(r))
+                for r, n in zip(ref_decay, native_decay)
+            ]
+            if decay_tau_comparable else []
         )
         body_mode_bank = {
             "reference_source_release": provenance.get("source_release"),
             "mode_count": len(ref_frequencies),
             "frequency_axis_matches_within_0_001_hz": mode_axes_match,
-            "frequency_error_hz": {
+            "frequency_axis_error_hz": {
                 "median_absolute_error": statistics.median(frequency_errors) if frequency_errors else None,
                 "p95_absolute_error": percentile(frequency_errors, 95.0),
                 "maximum_absolute_error": max(frequency_errors, default=None),
             },
-            "decay_tau_error_seconds": {
+            "decay_tau_comparable_to_full_reference_corpus": decay_tau_comparable,
+            "decay_tau_error_seconds": ({
                 "median_absolute_error": statistics.median(decay_errors) if decay_errors else None,
                 "p95_absolute_error": percentile(decay_errors, 95.0),
                 "maximum_absolute_error": max(decay_errors, default=None),
-            },
+            } if decay_tau_comparable else None),
+            "body_mode_contributor_profiles": len(body_mode_contributor_keys),
+            "matched_body_mode_contributor_source_hashes": matched_body_mode_hashes,
             "per_profile_body_arrays_compared": mode_axes_match,
             "note": (
-                "Per-profile body-mode excitation/stereo arrays are compared only when the selected "
-                "frequency axes match. A representative subset usually selects a different shared "
-                "mode bank from the full reference corpus."
+                "The native modal frequency bank is selected from the supplied contributor profiles. "
+                "Use the same MIDI 48-84 / Meta Piano layer 2-4 cohort as the Python reference to "
+                "compare mode axes and per-profile excitation/stereo arrays. Decay tau is compared "
+                "only when the native audit covers the complete reference corpus."
             ),
         }
         if mode_axes_match:
@@ -400,9 +452,14 @@ def main() -> int:
     summary = summarize(comparison)
     structural_ok = (
         comparison.compared_profiles == args.expected_profiles
-        and len(native_profiles) == args.expected_profiles
+        and len(native_profiles) == (
+            len(native_expected_keys) if native_expected_keys is not None
+            else args.expected_profiles
+        )
         and not missing_reference
         and not missing_native
+        and not missing_body_mode_reference
+        and not missing_body_mode_native
         and not unexpected_native
         and not comparison.structure_errors
         and not comparison.hash_mismatches
@@ -425,6 +482,13 @@ def main() -> int:
         "coverage": {
             "expected_profiles": args.expected_profiles,
             "compared_profiles": comparison.compared_profiles,
+            "native_profiles_received": len(native_profiles),
+            "expected_native_profiles": (
+                len(native_expected_keys) if native_expected_keys is not None
+                else args.expected_profiles
+            ),
+            "body_mode_contributor_profiles": len(body_mode_contributor_keys),
+            "matched_body_mode_contributor_source_hashes": matched_body_mode_hashes,
             "matched_source_hashes": comparison.matched_hashes,
             "reference_layer_to_native_velocity": {
                 str(layer): native_velocity_from_reference_layer(layer)
@@ -433,6 +497,8 @@ def main() -> int:
             "selected_reference_profiles": len(reference_by_key),
             "missing_reference_profiles": [list(key) for key in missing_reference],
             "missing_native_profiles": [list(key) for key in missing_native],
+            "missing_body_mode_reference_profiles": [list(key) for key in missing_body_mode_reference],
+            "missing_body_mode_native_profiles": [list(key) for key in missing_body_mode_native],
             "unexpected_native_profiles": [list(key) for key in unexpected_native],
         },
         "body_mode_bank": body_mode_bank,
@@ -458,6 +524,8 @@ def main() -> int:
     print(json.dumps({
         "classification": report["classification"],
         "compared_profiles": comparison.compared_profiles,
+        "native_profiles_received": len(native_profiles),
+        "matched_body_mode_contributor_source_hashes": matched_body_mode_hashes,
         "matched_source_hashes": comparison.matched_hashes,
         "structural_integrity": report["acceptance"]["structural_and_source_integrity"],
         "acoustic_parity": report["acceptance"]["acoustic_parity"],
