@@ -141,6 +141,49 @@ bool writeWave(const std::filesystem::path& path, std::uint16_t formatTag,
     return stream.good();
 }
 
+bool writeStereoAnalysisWave(const std::filesystem::path& path) {
+    constexpr std::uint16_t channels = 2;
+    constexpr std::uint16_t bitsPerSample = 16;
+    constexpr std::uint32_t sampleRate = 48000;
+    constexpr std::uint32_t frames = 72000; // 1.5 seconds
+    constexpr std::uint16_t bytesPerSample = bitsPerSample / 8;
+    constexpr std::uint16_t blockAlign = channels * bytesPerSample;
+    constexpr std::uint32_t dataBytes = frames * blockAlign;
+
+    std::ofstream stream(path, std::ios::binary | std::ios::trunc);
+    if (!stream)
+        return false;
+    stream.write("RIFF", 4);
+    writeLe32(stream, 36u + dataBytes);
+    stream.write("WAVE", 4);
+    stream.write("fmt ", 4);
+    writeLe32(stream, 16);
+    writeLe16(stream, 1); // PCM
+    writeLe16(stream, channels);
+    writeLe32(stream, sampleRate);
+    writeLe32(stream, sampleRate * blockAlign);
+    writeLe16(stream, blockAlign);
+    writeLe16(stream, bitsPerSample);
+    stream.write("data", 4);
+    writeLe32(stream, dataBytes);
+
+    for (std::uint32_t frame = 0; frame < frames; ++frame) {
+        const double time = static_cast<double>(frame) / sampleRate;
+        const double tone = std::sin(
+            2.0 * 3.14159265358979323846 * 55.0 * time);
+        // The right channel is stronger before 450 ms and weaker afterwards.
+        // A pitch-dependent 0.873 s window centered near 611 ms includes the
+        // early energy; a fixed 240 ms window sees only the weaker segment.
+        const double left = 0.18 * tone;
+        const double right = (time < 0.45 ? 0.90 : 0.12) * tone;
+        writeLe16(stream, static_cast<std::uint16_t>(
+            static_cast<std::int16_t>(std::lround(left * 32767.0))));
+        writeLe16(stream, static_cast<std::uint16_t>(
+            static_cast<std::int16_t>(std::lround(right * 32767.0))));
+    }
+    return stream.good();
+}
+
 bool writeNcwFixture(const std::filesystem::path& path,
                      const std::vector<std::int16_t>& source,
                      bool deltaEncoded = false) {
@@ -452,6 +495,30 @@ int main() {
         !check(!noteEvents.empty() &&
                noteEvents.back().stage == "Partial and noise trajectories complete",
                "native note analyzer did not publish final progress"))
+        return 1;
+
+    const auto stereoAnalysisPath = root / L"stereo-stable-window.wav";
+    if (!writeStereoAnalysisWave(stereoAnalysisPath))
+        return fail("could not write stereo stable-window fixture");
+    AudioFileError stereoOpenError;
+    auto stereoReader = AudioFileReader::open(
+        stereoAnalysisPath, stereoOpenError);
+    if (!check(stereoReader != nullptr,
+               "stereo stable-window WAV was not opened: " +
+               stereoOpenError.message))
+        return 1;
+    StableNoteAnalysis stereoNoteAnalysis;
+    NoteAnalysisError stereoNoteError;
+    if (!analyzeStablePianoNote(
+            *stereoReader, 33, 96, stereoNoteAnalysis, stereoNoteError))
+        return fail("stereo stable-window analysis failed: " +
+                    stereoNoteError.message);
+    if (!check(stereoNoteAnalysis.stableWindowSeconds > 0.80 &&
+               stereoNoteAnalysis.stableWindowSeconds < 0.95,
+               "low-note stable FFT window was not pitch dependent") ||
+        !check(stereoNoteAnalysis.partials[0].detected &&
+               stereoNoteAnalysis.partials[0].stereo > 0.03,
+               "stable stereo balance did not use the full low-note analysis window"))
         return 1;
 
     // Repeated note takes are collapsed field-by-field. Phase uses a
