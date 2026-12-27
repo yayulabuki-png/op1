@@ -233,6 +233,7 @@ struct NcwDecoderState {
     std::uint32_t cachedFrames = 0;
     bool formatKnown = false;
     bool isFloat = false;
+    bool isMidSide = false;
     std::vector<double> cache;
 };
 
@@ -412,9 +413,15 @@ bool decodeNcwBlock(FileHandle file, const std::filesystem::path& path,
             "NCW sample format changes between block groups.");
         return false;
     }
+    if (state.formatKnown && state.isMidSide != groupMidSide) {
+        setError(error, "ncw-channel-layout-changed",
+            "NCW channel layout changes between block groups.");
+        return false;
+    }
     if (!state.formatKnown) {
         state.formatKnown = true;
         state.isFloat = groupFloat;
+        state.isMidSide = groupMidSide;
     }
 
     if (groupMidSide) {
