@@ -265,7 +265,6 @@ bool writeNcwFixture(const std::filesystem::path& path,
     return stream.good();
 }
 
-
 bool writeNcwRawFixture(const std::filesystem::path& path,
                         std::uint16_t channels,
                         std::uint16_t depth,
@@ -1525,9 +1524,15 @@ int main() {
         !check(midSideFrames == 520,
                "NCW Mid/Side fixture returned an incorrect frame count"))
         return fail("could not decode stereo NCW Mid/Side data: " + error.message);
+    const auto signedPcm24 = [](std::uint32_t raw) {
+        raw &= 0x00ffffffu;
+        return (raw & 0x00800000u) != 0
+            ? static_cast<std::int64_t>(raw) - 0x01000000ll
+            : static_cast<std::int64_t>(raw);
+    };
     for (std::size_t index : {0u, 257u, 511u, 512u, 519u}) {
-        const std::int64_t mid = static_cast<std::int32_t>(stereo24[0][index] << 8) >> 8;
-        const std::int64_t side = static_cast<std::int32_t>(stereo24[1][index] << 8) >> 8;
+        const std::int64_t mid = signedPcm24(stereo24[0][index]);
+        const std::int64_t side = signedPcm24(stereo24[1][index]);
         const double expectedLeft = static_cast<double>(mid + side) / 8388608.0;
         const double expectedRight = static_cast<double>(mid - side) / 8388608.0;
         if (!check(std::abs(midSideDecoded[index * 2u] - expectedLeft) < 1e-12 &&
