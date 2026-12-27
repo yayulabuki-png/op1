@@ -12,19 +12,12 @@ The default Windows build includes WinMM, WASAPI Shared, and WASAPI Exclusive. A
 
 ## Optional measurement and preset support
 
-The standalone package includes the offline measurement module. To enable standard lossless-audio measurement, install Python 3.10+ and the core NumPy/SoundFile requirements from the extracted folder:
-
-```powershell
-py -3 -m pip install -r .\requirements-measurement.txt
-```
-
-Static SFZ pitch mapping and optional Kontakt zone-map conversion use SciPy. Install that optional dependency only when using either workflow:
-
-```powershell
-py -3 -m pip install -r .\requirements-kontakt.txt
-```
-
-The standard audio-folder and manifest workflows do not require Kontakt, KSP, an NKA file, or SciPy.
+The Standalone package bundles the native measurement worker at
+`pure_piano_measurement_cli.exe`. It runs outside the real-time audio
+callback and supports filename/CSV mapping, static SFZ regions, the documented
+KSP-exported Kontakt NKA zone map, and JSON-manifest note/event/microphone
+analysis. No Python interpreter, pip packages, NumPy, SoundFile or SciPy
+installation is needed for the installed app.
 
 The Measurement menu accepts lossless WAV/WAVE, AIFF/AIFC, FLAC, CAF and AU notes, plus a conservative experimental subset of standalone NCW audio. It can also measure static SFZ libraries by selecting the .sfz map directly; the SFZ already carries the key/velocity mapping and does not need a separate CSV. Unsupported NCW signatures or block layouts are rejected. Decoded temporary audio is limited to 4 GiB by default; the decoder also rejects unknown header/table layouts. A Kontakt KSP-exported .nka zone map is optional; it supplies zone mapping metadata but does not extract audio. When using that map, its NCW references must have a unique same-basename WAV/AIF/FLAC/CAF/AU export in the selected folder; direct NCW measurement is a separate no-map workflow. SFZ round-robin, sequence, random-selection and switch layers are not emulated by this measurement path and must be flattened to static regions first. NKI/NKM/NKB/NKX instrument and library containers are not parsed, and library protection is not bypassed. See docs/KONTAKT_SAMPLE_MEASUREMENT.md.
 
