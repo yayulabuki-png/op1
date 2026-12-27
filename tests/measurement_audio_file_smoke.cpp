@@ -498,7 +498,9 @@ int main() {
     const auto deltaNcwPath = root / L"native-delta.ncw";
     const auto stereo24NcwPath = root / L"native-stereo-24.ncw";
     const auto stereoDelta24NcwPath = root / L"native-stereo-delta-24.ncw";
+    const auto stereoDelta24WideNcwPath = root / L"native-stereo-delta-24-wide.ncw";
     const auto stereo32NcwPath = root / L"native-stereo-32.ncw";
+    const auto stereo32DeltaNcwPath = root / L"native-stereo-delta-32.ncw";
     const auto stereoFloatNcwPath = root / L"native-stereo-float.ncw";
     const auto stereoFloatDeltaNcwPath = root / L"native-stereo-float-delta.ncw";
     const auto nonFiniteFloatNcwPath = root / L"native-non-finite-float.ncw";
@@ -661,7 +663,11 @@ int main() {
     if (!writeNcwRawFixture(stereo24NcwPath, 2, 24, 48000, stereo24) ||
         !writeNcwRawFixture(stereoDelta24NcwPath, 2, 24, 48000,
                             stereo24, false, false, true) ||
+        !writeNcwRawFixture(stereoDelta24WideNcwPath, 2, 24, 48000,
+                            stereo24, false, false, true, 24) ||
         !writeNcwRawFixture(stereo32NcwPath, 2, 32, 96000, stereo32) ||
+        !writeNcwRawFixture(stereo32DeltaNcwPath, 2, 32, 96000,
+                            stereo32, false, false, true, 32) ||
         !writeNcwRawFixture(stereoFloatNcwPath, 2, 32, 44100,
                             stereoFloat, true) ||
         !writeNcwRawFixture(stereoFloatDeltaNcwPath, 2, 32, 44100,
@@ -1569,7 +1575,11 @@ int main() {
                         AudioEncoding::Pcm24, 48000, false) ||
         !verifyNcwWords(stereoDelta24NcwPath, stereo24, 24,
                         AudioEncoding::Pcm24, 48000, false) ||
+        !verifyNcwWords(stereoDelta24WideNcwPath, stereo24, 24,
+                        AudioEncoding::Pcm24, 48000, false) ||
         !verifyNcwWords(stereo32NcwPath, stereo32, 32,
+                        AudioEncoding::Pcm32, 96000, false) ||
+        !verifyNcwWords(stereo32DeltaNcwPath, stereo32, 32,
                         AudioEncoding::Pcm32, 96000, false) ||
         !verifyNcwWords(stereoFloatNcwPath, stereoFloat, 32,
                         AudioEncoding::Float32, 44100, true))
