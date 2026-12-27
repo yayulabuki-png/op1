@@ -4,6 +4,7 @@ from __future__ import annotations
 import contextlib
 import hashlib
 import io
+import io
 import json
 from pathlib import Path
 import sys
@@ -92,7 +93,7 @@ class SelectedCorpusComparisonTests(unittest.TestCase):
                 "--expected-profiles", "1",
             ]
             with patch.object(sys, "argv", arguments):
-                with contextlib.redirect_stdout(open(Path(directory) / "stdout.txt", "w", encoding="utf-8")):
+                with contextlib.redirect_stdout(io.StringIO()):
                     exit_code = comparison.main()
 
             report = json.loads(report_path.read_text(encoding="utf-8"))
