@@ -871,7 +871,6 @@ jobs:
 
       - name: Upload renderer and Windows audio probe telemetry
         if: always() && env.BUILD_STANDALONE == 'true'
-        if: always()
         uses: actions/upload-artifact@v4
         with:
           name: windows-audio-stress-telemetry
