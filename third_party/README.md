@@ -9,6 +9,25 @@
 - Local license text: [third_party/libsndfile/COPYING](libsndfile/COPYING)
 - CMake target: `SndFile::sndfile`, built as a static library.
 
-The current CMake configuration disables optional Xiph codecs and MPEG codecs. The native reader therefore uses libsndfile for supported PCM/IEEE-float WAV, RF64, Wave64, AIFF, AU and CAF containers. FLAC decoding is intentionally reported as pending until a codec-enabled configuration is added. The application's validated NCW subset still requires a separate native decoder port.
+The native `fmvst_measurement_audio` static library links `SndFile::sndfile`
+and `FLAC::FLAC`. The `pure_piano_measurement_cli.exe` worker links
+`fmvst_measurement_audio`; that worker is included in both the Standalone and
+VST3 Windows packages. Therefore libsndfile is statically linked into the
+shipped measurement worker, not merely into a test-only target.
 
-**Distribution gate:** this dependency is currently used by the native decoder test/library target; it is not yet linked into the Standalone or VST3 application. Before static linking it into a distributed application, review LGPL-2.1 Section 6 and prepare the required relinkable application object files (or select a compliant shared-library packaging strategy), alongside the corresponding source and notices. Do not treat the presence of this notice as a completed legal review.
+The CMake configuration disables libsndfile's optional Xiph and MPEG codecs.
+libsndfile is used for supported PCM/IEEE-float WAV, RF64, Wave64, AIFF, AU and
+CAF containers. FLAC PCM16/24/32 decoding is provided by the separately linked
+libFLAC stream decoder. The reader's standalone NCW subset is implemented by
+a separate native decoder.
+
+**Distribution / legal acceptance gate:** because libsndfile is statically
+linked into the packaged worker, review the applicable LGPL-2.1 terms,
+including Section 6, for the combined application. The current packages carry
+the LGPL text and notices, but that alone does not establish compliance with
+the relinking requirements. A compliant distribution approach (for example,
+appropriate relinkable application object files or a compliant shared-library
+strategy, as applicable) and corresponding source/rebuild materials must be
+verified before any public binary release. This repository has not yet
+established that acceptance gate; do not treat this notice as legal advice or
+as confirmation that the distribution obligations are complete.

@@ -121,6 +121,30 @@ of Iowa catalog and the institution for rights questions.
 See [docs/IOWA_STEINWAY_MODEL_B_PRESET.md](docs/IOWA_STEINWAY_MODEL_B_PRESET.md)
 for the measurement procedure and velocity-layer mapping.
 
+## libsndfile 1.2.2
+
+The native measurement worker statically links libsndfile 1.2.2, pinned to
+upstream commit `72f6af15e8f85157bd622ed45b979025828b7001`:
+
+- Project: https://github.com/libsndfile/libsndfile
+- Version: 1.2.2
+- License: GNU Lesser General Public License, version 2.1 or (at your option) any later version.
+- Full license text: `COPYING.libsndfile.txt` in this package; source copy:
+  [third_party/libsndfile/COPYING](third_party/libsndfile/COPYING).
+
+The `pure_piano_measurement_cli.exe` worker links the static
+`fmvst_measurement_audio` library, which links `SndFile::sndfile`. The worker
+is included in the Standalone and VST3 packages. libsndfile provides supported
+PCM/IEEE-float WAV, RF64, Wave64, AIFF, AU and CAF container decoding; FLAC is
+handled by the separately linked libFLAC decoder.
+
+**Important distribution notice:** the library is statically linked. Including
+this license text and notice does not by itself demonstrate compliance with
+LGPL-2.1 Section 6 or satisfy any applicable relinking obligations. The
+compliant relinking/source delivery method remains a release-acceptance gate;
+no public binary release should proceed until it has been reviewed and verified.
+
+
 ## libFLAC
 
 The native measurement reader uses the Xiph.Org libFLAC stream decoder:

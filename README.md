@@ -37,9 +37,12 @@ synthesizer and DSP; libraries supply measurements, not engine variants.
 ## Offline measurement and custom tone presets
 
 The Windows standalone includes separate **Measurement** and **Presets** menus.
-The measurement worker is an offline Python module and never runs inside the
-real-time audio callback or rewrites the factory parameter bank. It accepts
-authorized, isolated lossless WAV/WAVE, RF64/W64, AIFF/AIFF-C, FLAC, CAF or AU note recordings (mono or stereo, 22.05–192 kHz)
+The Measurement menu launches the bundled native C++ `pure_piano_measurement_cli.exe`
+worker in a separate process; analysis never runs inside the real-time audio
+callback and does not rewrite the factory parameter bank. The installed
+Standalone and VST3 use this native path without requiring Python or pip
+packages. The worker accepts authorized, isolated lossless WAV/WAVE, RF64/W64,
+AIFF/AIFF-C, FLAC, CAF or AU note recordings (mono or stereo, 22.05–192 kHz)
 with MIDI/velocity mapping for keys 21–108 and up to four velocity layers.
 Both Windows editors use the modern folder picker and remember the last
 measurement location. A preflight preview shows the selected library, the
@@ -56,14 +59,10 @@ only for ordinary audio folders whose filenames do not identify a key and layer.
 Dry, unlooped recordings with the complete attack and natural decay are
 recommended.
 
-To enable ordinary WAV/AIFF/FLAC measurement in the extracted standalone package,
-install the core worker dependencies (NumPy and SoundFile):
-
-```powershell
-py -3 -m pip install -r .\\requirements-measurement.txt
-```
-
-Static SFZ pitch/tune transforms and optional Kontakt zone-map root-key conversion use SciPy. Install the optional extra with `py -3 -m pip install -r .\\requirements-kontakt.txt` before using either workflow. Ordinary WAV/AIFF/FLAC and supported standalone NCW folder measurement do not require SciPy.
+No Python, NumPy, SoundFile or SciPy setup is needed for the installed native
+worker. Static SFZ pitch/tune conversion and KSP-exported Kontakt NKA zone-map
+import are implemented in C++; the supported mapping subset and rejected
+dynamic SFZ/Kontakt features are documented below.
 
 The **Measurement** menu creates a separate `.fmpreset` file containing
 measured synthesis parameters only, not the source PCM recordings. The
@@ -78,9 +77,10 @@ parsed directly. For libraries that permit export, use Kontakt's **Collect
 Samples / Batch Compress** feature and choose **Uncompressed WAV / AIF** as
 the destination format. If extraction is restricted or unavailable, render
 isolated notes from Kontakt to WAV/AIFF in a DAW and provide their MIDI/layer
-mapping. Do not bypass library protection. Static SFZ pitch conversion and the separate Kontakt zone-map mode
-additionally use the optional `requirements-kontakt.txt` dependency file. See
-[`measurement_engine/README.md`](measurement_engine/README.md) and
+mapping. Do not bypass library protection. The installed Standalone/VST3 use native
+static SFZ and KSP-exported NKA mapping. The separate Python reference CLI is
+documented in [`measurement_engine/README.md`](measurement_engine/README.md);
+it is not a runtime dependency of the shipped applications. See
 [`docs/KONTAKT_SAMPLE_MEASUREMENT.md`](docs/KONTAKT_SAMPLE_MEASUREMENT.md).
 
 ## VST3 editor and custom tone presets
@@ -91,9 +91,10 @@ Output, continuous Sustain Depth, Soft Pedal, and an interactive 88-key
 keyboard. MIDI routing and audio-device settings remain host-controlled.
 Its **Presets** and **Measurement** menus load measured-tone presets, restore
 the factory piano, and run the separate offline lossless-audio measurement (including the validated NCW subset)
-worker. The worker is packaged inside the VST3 bundle under
-`Contents/Resources`. See [`vst3/INSTALL.md`](vst3/INSTALL.md) for Python
-setup and Kontakt-export workflow.
+worker. The native worker is packaged inside the VST3 bundle under
+`Contents/Resources/pure_piano_measurement_cli.exe`. See
+[`vst3/INSTALL.md`](vst3/INSTALL.md) for native installation and the
+Kontakt-export workflow.
 
 Measured preset data is stored in each VST3 instance and embedded in the
 component state saved by the DAW. Separate plugin instances can therefore use
@@ -162,7 +163,14 @@ the measurement-quality report.
 
 ## Windows build
 
-Requirements: Visual Studio 2022 C++ workload, CMake 3.25+, Git, and Python 3.8+ with NumPy and SoundFile (`python -m pip install numpy soundfile`). The first configure downloads the pinned Meta Piano v1.0.1 24-bit / 48 kHz WAV release and generates a compact measured parameter bank; keep network access available for that first configure.
+Requirements for the native Windows application build: Visual Studio 2022 C++
+workload, CMake 3.25+, and Git. When the generated Meta Piano data header is
+already present (as in the Windows CI artifact restore), the app configures
+and builds with Python removed from PATH. A clean developer build without that
+generated data still uses the documented Python factory-data generator
+fallback; the separate factory-data/reference workflow also uses Python,
+NumPy and SoundFile. Those generation/reference tools are not dependencies of
+the installed Standalone or VST3 measurement worker.
 
 ```powershell
 cmake -S . -B build -A x64 -DFMVST_BUILD_VST3=ON
