@@ -55,6 +55,9 @@ ARRAY_FIELDS = (
     "envelope_rms_relative_to_sample_rms",
     "noise_band_rms_relative_to_sample_rms",
     "noise_band_stereo_balance",
+)
+
+BODY_MODE_ARRAY_FIELDS = (
     "body_mode_excitation",
     "body_mode_stereo_balance",
 )
@@ -234,8 +237,18 @@ def main() -> int:
     parser.add_argument("--native-audit", type=Path, required=True, help="native detailed audit sidecar")
     parser.add_argument("--report", type=Path, required=True, help="output comparison report JSON")
     parser.add_argument("--tolerances", type=Path, help="reviewed JSON mapping metric paths to max absolute error")
+    parser.add_argument("--reference-provenance", type=Path,
+                        help="full-corpus MetaPianoData.provenance.json for the shared body-mode bank")
+    parser.add_argument("--selected-midi", type=lambda value: [int(v) for v in value.split(",")],
+                        help="comma-separated exact MIDI keys expected in a representative subset")
+    parser.add_argument("--selected-layers", type=lambda value: [int(v) for v in value.split(",")],
+                        help="comma-separated Meta Piano reference velocity layers expected in the subset")
     parser.add_argument("--expected-profiles", type=int, default=18)
     args = parser.parse_args()
+    if (args.selected_midi is None) != (args.selected_layers is None):
+        raise ValueError("--selected-midi and --selected-layers must be supplied together")
+    if args.selected_layers is not None and any(layer < 1 or layer > 4 for layer in args.selected_layers):
+        raise ValueError("selected Meta Piano velocity layers must be in the range 1-4")
 
     reference = load_json(args.reference)
     native = load_json(args.native_audit)
@@ -262,22 +275,45 @@ def main() -> int:
             comparison.structure(f"duplicate native profile key {key}")
         native_by_key[key] = profile
 
-    reference_by_key: dict[tuple[int, int], dict[str, Any]] = {}
-    reference_layer_by_native_key: dict[tuple[int, int], int] = {}
+    all_reference_by_key: dict[tuple[int, int], dict[str, Any]] = {}
     for sample in reference["samples"]:
         midi = int(sample["midi"])
         layer = int(sample["velocity_layer"])
         native_velocity = native_velocity_from_reference_layer(layer)
         key = (midi, native_velocity)
-        if key in reference_by_key:
+        if key in all_reference_by_key:
             raise ValueError(f"duplicate reference MIDI/native-velocity identity: {key}")
-        reference_by_key[key] = sample
-        reference_layer_by_native_key[key] = layer
+        all_reference_by_key[key] = sample
+
+    if args.selected_midi is not None:
+        expected_keys = {
+            (midi, native_velocity_from_reference_layer(layer))
+            for midi in args.selected_midi
+            for layer in args.selected_layers
+        }
+        if len(expected_keys) != args.expected_profiles:
+            raise ValueError(
+                f"selected MIDI/layer set defines {len(expected_keys)} identities, "
+                f"not --expected-profiles {args.expected_profiles}"
+            )
+    else:
+        expected_keys = None
 
     source_hashes = native.get("source_sha256", {})
     selected_keys = sorted(native_by_key)
-    missing_reference = [key for key in selected_keys if key not in reference_by_key]
-    missing_native = [key for key in reference_by_key if key not in native_by_key]
+    if expected_keys is not None:
+        reference_by_key = {
+            key: all_reference_by_key[key]
+            for key in expected_keys if key in all_reference_by_key
+        }
+        missing_reference = sorted(expected_keys - set(all_reference_by_key))
+        missing_native = sorted(expected_keys - set(native_by_key))
+        unexpected_native = sorted(set(native_by_key) - expected_keys)
+    else:
+        reference_by_key = all_reference_by_key
+        missing_reference = [key for key in selected_keys if key not in reference_by_key]
+        missing_native = []
+        unexpected_native = []
     joined = sorted(set(reference_by_key).intersection(native_by_key))
 
     for key in joined:
@@ -305,12 +341,69 @@ def main() -> int:
         compare_profile(comparison, ref_sample, native_sample)
         comparison.compared_profiles += 1
 
+    body_mode_bank = None
+    if args.reference_provenance is not None:
+        provenance = load_json(args.reference_provenance)
+        if provenance.get("source_zip_sha256") != reference.get("source_zip_sha256"):
+            raise ValueError("reference provenance and detailed samples refer to different source ZIP hashes")
+        ref_frequencies = provenance.get("body_modes_hz")
+        ref_decay = provenance.get("body_mode_tau_s")
+        native_frequencies = native.get("body_mode_hz")
+        native_decay = native.get("body_mode_tau_s")
+        if not all(isinstance(v, list) for v in
+                   (ref_frequencies, ref_decay, native_frequencies, native_decay)):
+            raise ValueError("reference/native body-mode frequency and decay arrays are missing")
+        if len(ref_frequencies) != len(native_frequencies) or len(ref_decay) != len(native_decay):
+            raise ValueError("reference/native body-mode banks have different dimensions")
+        frequency_errors = [
+            abs(float(n) - float(r))
+            for r, n in zip(ref_frequencies, native_frequencies)
+        ]
+        decay_errors = [
+            abs(float(n) - float(r))
+            for r, n in zip(ref_decay, native_decay)
+        ]
+        mode_axes_match = all(
+            error <= 1e-3 for error in frequency_errors
+        )
+        body_mode_bank = {
+            "reference_source_release": provenance.get("source_release"),
+            "mode_count": len(ref_frequencies),
+            "frequency_axis_matches_within_0_001_hz": mode_axes_match,
+            "frequency_error_hz": {
+                "median_absolute_error": statistics.median(frequency_errors) if frequency_errors else None,
+                "p95_absolute_error": percentile(frequency_errors, 95.0),
+                "maximum_absolute_error": max(frequency_errors, default=None),
+            },
+            "decay_tau_error_seconds": {
+                "median_absolute_error": statistics.median(decay_errors) if decay_errors else None,
+                "p95_absolute_error": percentile(decay_errors, 95.0),
+                "maximum_absolute_error": max(decay_errors, default=None),
+            },
+            "per_profile_body_arrays_compared": mode_axes_match,
+            "note": (
+                "Per-profile body-mode excitation/stereo arrays are compared only when the selected "
+                "frequency axes match. A representative subset usually selects a different shared "
+                "mode bank from the full reference corpus."
+            ),
+        }
+        if mode_axes_match:
+            for key in joined:
+                ref_profile = reference_by_key[key]
+                native_profile = native_by_key[key]
+                for field in BODY_MODE_ARRAY_FIELDS:
+                    compare_array(
+                        comparison, field, ref_profile.get(field),
+                        native_profile.get(field), f"MIDI {key[0]}/velocity {key[1]}"
+                    )
+
     summary = summarize(comparison)
     structural_ok = (
         comparison.compared_profiles == args.expected_profiles
         and len(native_profiles) == args.expected_profiles
         and not missing_reference
         and not missing_native
+        and not unexpected_native
         and not comparison.structure_errors
         and not comparison.hash_mismatches
     )
@@ -337,9 +430,12 @@ def main() -> int:
                 str(layer): native_velocity_from_reference_layer(layer)
                 for layer in range(1, 5)
             },
+            "selected_reference_profiles": len(reference_by_key),
             "missing_reference_profiles": [list(key) for key in missing_reference],
             "missing_native_profiles": [list(key) for key in missing_native],
+            "unexpected_native_profiles": [list(key) for key in unexpected_native],
         },
+        "body_mode_bank": body_mode_bank,
         "source_hash_mismatches": comparison.hash_mismatches,
         "structure_errors": comparison.structure_errors,
         "exact_mismatches": comparison.exact_mismatches,

@@ -764,6 +764,7 @@ jobs:
           $destination = 'build/golden-corpus/samples'
           New-Item -ItemType Directory -Force -Path $destination | Out-Null
           Copy-Item -LiteralPath $referencePath -Destination 'build/golden-corpus/MetaPianoMeasurements.json'
+          Copy-Item -LiteralPath 'build/generated-data/MetaPianoData.provenance.json' -Destination 'build/golden-corpus/MetaPianoData.provenance.json'
 
           $archive = [System.IO.Compression.ZipFile]::OpenRead((Resolve-Path $sourceZip).Path)
           try {
@@ -806,7 +807,7 @@ jobs:
       - name: Compare native metrics with Python reference
         shell: pwsh
         run: |
-          python tools/compare_native_measurements.py --reference 'build/golden-corpus/MetaPianoMeasurements.json' --native-audit 'build/golden-corpus/native-reference-check.fmpreset.json' --expected-profiles 18 --report 'build/golden-corpus/native-vs-reference-report.json'
+          python tools/compare_native_measurements.py --reference 'build/golden-corpus/MetaPianoMeasurements.json' --reference-provenance 'build/golden-corpus/MetaPianoData.provenance.json' --native-audit 'build/golden-corpus/native-reference-check.fmpreset.json' --selected-midi 21,32,43,54,65,76,87,98,108 --selected-layers 1,4 --expected-profiles 18 --report 'build/golden-corpus/native-vs-reference-report.json'
           if ($LASTEXITCODE -ne 0) {
             throw 'Native/reference corpus comparison failed structural or source-integrity validation.'
           }
@@ -819,6 +820,7 @@ jobs:
             "| Structural/source integrity | $($report.acceptance.structural_and_source_integrity) |"
             "| Acoustic parity | $($report.acceptance.acoustic_parity) |"
             "| Numeric fields reported | $($report.metrics.Count) |"
+            "| Body-mode frequency axes match | $($report.body_mode_bank.frequency_axis_matches_within_0_001_hz) |"
             ''
             'This job reports numerical differences only. No approved field-level tolerance file was supplied, so it does not claim or gate acoustic parity.'
           ) | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY
