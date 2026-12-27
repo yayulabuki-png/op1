@@ -787,11 +787,14 @@ jobs:
       - name: Test Windows VST3 installer
         shell: pwsh
         run: |
-          $bundle = Get-ChildItem -Path build -Recurse -Directory -Filter '*.vst3' |
-            Select-Object -First 1
-          if ($null -eq $bundle) {
-            throw 'VST3 bundle was not produced.'
+          # Use the same Release bundle validated above; do not select a
+          # placeholder Debug directory from the multi-config build tree.
+          $bundlePath = 'build/VST3/Release/PURE PIANO.vst3'
+          $modulePath = Join-Path $bundlePath 'Contents/x86_64-win/PURE PIANO.vst3'
+          if (!(Test-Path -LiteralPath $modulePath -PathType Leaf)) {
+            throw "Release VST3 module was not produced at the expected path: $modulePath"
           }
+          $bundle = Resolve-Path -LiteralPath $bundlePath
           Copy-Item -LiteralPath 'THIRD_PARTY_NOTICES.md' -Destination (Join-Path $bundle.FullName 'THIRD_PARTY_NOTICES.md')
           Copy-Item -LiteralPath 'third_party/libsndfile/COPYING' -Destination (Join-Path $bundle.FullName 'COPYING.libsndfile.txt')
 
@@ -805,11 +808,14 @@ jobs:
       - name: Package VST3 with installer scripts
         shell: pwsh
         run: |
-          $bundle = Get-ChildItem -Path build -Recurse -Directory -Filter '*.vst3' |
-            Select-Object -First 1
-          if ($null -eq $bundle) {
-            throw 'VST3 bundle was not produced.'
+          # Use the same Release bundle validated above; do not select a
+          # placeholder Debug directory from the multi-config build tree.
+          $bundlePath = 'build/VST3/Release/PURE PIANO.vst3'
+          $modulePath = Join-Path $bundlePath 'Contents/x86_64-win/PURE PIANO.vst3'
+          if (!(Test-Path -LiteralPath $modulePath -PathType Leaf)) {
+            throw "Release VST3 module was not produced at the expected path: $modulePath"
           }
+          $bundle = Resolve-Path -LiteralPath $bundlePath
 
           $binary = Get-ChildItem -Path $bundle.FullName -Recurse -File |
             Where-Object { $_.Extension -eq '.vst3' } |
