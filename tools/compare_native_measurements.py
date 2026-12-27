@@ -351,6 +351,7 @@ def main() -> int:
     joined = sorted(set(reference_by_key).intersection(native_keys))
 
     matched_body_mode_hashes = 0
+    selected_hash_keys = expected_keys if expected_keys is not None else set(integrity_keys)
     for key in integrity_keys:
         ref_sample = all_reference_by_key.get(key)
         if ref_sample is None or key not in native_by_key:
@@ -373,7 +374,7 @@ def main() -> int:
                 "reason": "source SHA-256 mismatch",
             })
         else:
-            if key in expected_keys if expected_keys is not None else True:
+            if key in selected_hash_keys:
                 comparison.matched_hashes += 1
             if key in body_mode_contributor_keys:
                 matched_body_mode_hashes += 1
