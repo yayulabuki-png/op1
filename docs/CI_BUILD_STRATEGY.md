@@ -33,3 +33,16 @@ No JUCE package is fetched or cached because there is no JUCE dependency in the 
 Standalone and VST3 checks run independently after the common build: Standalone renderer/audio-backend self-tests, and Steinberg VST3 validation plus installer checks. Only the affected host's tests and package are produced for a host-only change.
 
 The Windows package artifacts used by CI are integration-test outputs, not release candidates. Release-candidate assembly and public release publication require **Actions → build → Run workflow** with `publish_release=true`. The separate full 352-profile Meta Piano diagnostic is also explicit via `run_full_corpus_diagnostic=true`; it is not part of ordinary GUI/docs changes.
+
+## Verified incremental Windows CI
+
+The selective Windows workflow was exercised on December 27, 2026:
+
+- [Run #1063](https://github.com/yayulabuki-png/op1/actions/runs/52101508902) executed the combined Standalone, VST3, native-test and measurement-test target set. It completed successfully with 15/15 CTest tests passing, 47/47 VST3 validator tests passing, and the Standalone renderer/audio checks successful.
+- The #1063 MSVC cache report recorded 276 compile requests, zero misses and a 100% compile-cache hit rate.
+- The factory-data preparation step passed 156 Python tests.
+- [Run #1065](https://github.com/yayulabuki-png/op1/actions/runs/52102257667) changed only the workflow file. The change detector succeeded while the factory-data, Windows build, diagnostics and release jobs were all skipped. This demonstrates that workflow-only changes do not start an application build.
+- [PR run #1066](https://github.com/yayulabuki-png/op1/actions/runs/52102261065) completed successfully after the dependency-cache selection was made host-aware.
+
+Release-candidate assembly and public release publication remained skipped throughout these PR validations. They require an explicit manual workflow dispatch with `publish_release=true`.
+
