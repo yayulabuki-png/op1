@@ -265,6 +265,36 @@ bool writeNcwFixture(const std::filesystem::path& path,
     return stream.good();
 }
 
+bool writeMutatedCopy(const std::filesystem::path& source,
+                      const std::filesystem::path& destination,
+                      std::uint64_t offset,
+                      const std::vector<unsigned char>& replacement,
+                      bool truncateFinalByte = false) {
+    std::ifstream input(source, std::ios::binary);
+    if (!input)
+        return false;
+    std::vector<char> bytes(
+        (std::istreambuf_iterator<char>(input)),
+        std::istreambuf_iterator<char>());
+    if (offset > bytes.size() ||
+        replacement.size() > bytes.size() - static_cast<std::size_t>(offset))
+        return false;
+    for (std::size_t i = 0; i < replacement.size(); ++i)
+        bytes[static_cast<std::size_t>(offset) + i] =
+            static_cast<char>(replacement[i]);
+    if (truncateFinalByte) {
+        if (bytes.empty())
+            return false;
+        bytes.pop_back();
+    }
+
+    std::ofstream output(destination, std::ios::binary | std::ios::trunc);
+    if (!output)
+        return false;
+    output.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
+    return output.good();
+}
+
 int fail(const std::string& message) {
     std::cerr << "measurement audio test failed: " << message << '\n';
     return 1;
@@ -308,6 +338,13 @@ int main() {
     const auto flac32Path = root / L"lossless-native-32.flac";
     const auto ncwPath = root / L"native-raw.ncw";
     const auto deltaNcwPath = root / L"native-delta.ncw";
+    const auto badNcwSignaturePath = root / L"bad-signature.ncw";
+    const auto badNcwChannelsPath = root / L"bad-channels.ncw";
+    const auto badNcwFormatPath = root / L"bad-format-word.ncw";
+    const auto badNcwOffsetsPath = root / L"bad-offsets.ncw";
+    const auto outOfRangeNcwOffsetsPath = root / L"out-of-range-offsets.ncw";
+    const auto badNcwBlockSignaturePath = root / L"bad-block-signature.ncw";
+    const auto truncatedNcwPath = root / L"truncated-data.ncw";
 
     if (!writeWave(wavePath, 1, 16, 4800))
         return fail("could not write PCM16 WAV fixture");
@@ -368,6 +405,22 @@ int main() {
             static_cast<int>((i * 97u) % 60001u) - 30000);
     if (!writeNcwFixture(ncwPath, ncwSamples))
         return fail("could not write validated raw NCW fixture");
+
+    // Malformed NCW fixtures exercise the fail-closed checks before and during
+    // block decoding. Keep the valid source fixture unchanged for positive tests.
+    if (!writeMutatedCopy(ncwPath, badNcwSignaturePath, 0, {0x00}) ||
+        !writeMutatedCopy(ncwPath, badNcwChannelsPath, 8, {0x03, 0x00}) ||
+        !writeMutatedCopy(ncwPath, badNcwFormatPath, 32,
+                          {0x02, 0x00, 0x00, 0x00}) ||
+        !writeMutatedCopy(ncwPath, badNcwOffsetsPath, 124,
+                          {0x00, 0x00, 0x00, 0x00}) ||
+        !writeMutatedCopy(ncwPath, outOfRangeNcwOffsetsPath, 124,
+                          {0xff, 0xff, 0xff, 0x7f}) ||
+        !writeMutatedCopy(ncwPath, badNcwBlockSignaturePath, 132,
+                          {0x00}) ||
+        !writeMutatedCopy(ncwPath, truncatedNcwPath, 0, {}, true))
+        return fail("could not create malformed NCW regression fixtures");
+
     std::vector<std::int16_t> deltaSamples(600);
     for (std::size_t i = 0; i < deltaSamples.size(); ++i)
         deltaSamples[i] = static_cast<std::int16_t>(
@@ -1156,6 +1209,38 @@ int main() {
             return 1;
     }
     deltaNcw.reset();
+
+    const auto expectNcwOpenFailure =
+        [&error](const std::filesystem::path& path,
+                 const char* expectedCode,
+                 const char* description) {
+            auto invalid = AudioFileReader::open(path, error);
+            return check(invalid == nullptr && error.code == expectedCode,
+                std::string(description) + " (expected " + expectedCode +
+                ", got " + (invalid ? "accepted" : error.code) + ")");
+        };
+    if (!expectNcwOpenFailure(
+            badNcwSignaturePath, "ncw-signature-unsupported",
+            "NCW decoder accepted an unknown file signature") ||
+        !expectNcwOpenFailure(
+            badNcwChannelsPath, "ncw-channel-count-unsupported",
+            "NCW decoder accepted an unsupported channel count") ||
+        !expectNcwOpenFailure(
+            badNcwFormatPath, "ncw-sample-format-word-unsupported",
+            "NCW decoder accepted an unknown sample-format word") ||
+        !expectNcwOpenFailure(
+            badNcwOffsetsPath, "ncw-offset-table-nonmonotonic",
+            "NCW decoder accepted a non-monotonic block offset table") ||
+        !expectNcwOpenFailure(
+            outOfRangeNcwOffsetsPath, "ncw-offset-table-out-of-range",
+            "NCW decoder accepted an out-of-range block offset") ||
+        !expectNcwOpenFailure(
+            badNcwBlockSignaturePath, "ncw-channel-signature-invalid",
+            "NCW decoder accepted a corrupt channel-block signature") ||
+        !expectNcwOpenFailure(
+            truncatedNcwPath, "ncw-data-region-truncated",
+            "NCW decoder accepted a truncated data region"))
+        return 1;
 
     std::filesystem::remove_all(root, filesystemError);
     std::cout << "Native measurement audio reader smoke test passed.\n";
