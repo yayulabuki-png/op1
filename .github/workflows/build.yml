@@ -910,12 +910,14 @@ jobs:
           }
           $releaseApproval = Get-Content 'release-approval.json' -Raw | ConvertFrom-Json
           $lgplApproval = $releaseApproval.public_binary_release.libsndfile_lgpl_2_1
+          $releaseCommit = (git rev-parse HEAD).Trim()
           if ($null -eq $lgplApproval -or
               $lgplApproval.status -ne 'approved' -or
               [string]::IsNullOrWhiteSpace([string]$lgplApproval.reviewer) -or
-              [string]::IsNullOrWhiteSpace([string]$lgplApproval.evidence_url) -or
+              [string]$lgplApproval.evidence_url -notmatch '^https://\S+$' -or
+              $lgplApproval.reviewed_commit -ne $releaseCommit -or
               $lgplApproval.relinking_materials_verified -ne $true) {
-            throw 'Public release blocked: obtain an evidence-backed LGPL-2.1 Section 6 review and verify relinking/source materials in release-approval.json.'
+            throw "Public release blocked: obtain an evidence-backed LGPL-2.1 Section 6 review for commit $releaseCommit and verify relinking/source materials in release-approval.json."
           }
           if (!(Test-Path 'LICENSE') -and !(Test-Path 'LICENSE.md')) {
             throw 'Public release blocked: confirm redistribution rights and add LICENSE or LICENSE.md first.'

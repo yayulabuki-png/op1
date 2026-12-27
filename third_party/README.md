@@ -32,5 +32,5 @@ verified before any public binary release. This repository has not yet
 established that acceptance gate; do not treat this notice as legal advice or
 as confirmation that the distribution obligations are complete. The public
 release workflow enforces this as a hard gate and requires an explicit,
-evidence-backed approval plus verified relinking/source materials in
-`release-approval.json`.
+evidence-backed approval tied to the exact release commit plus verified
+relinking/source materials in `release-approval.json`.
