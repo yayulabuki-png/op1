@@ -546,6 +546,10 @@ int main() {
     const auto badNcwRawWidthMinus33Path = root / L"unsupported-raw-width-minus-33.ncw";
     const auto badNcwFlagsPath = root / L"unsupported-channel-flags.ncw";
     const auto badSecondBlockNcwPath = root / L"bad-second-block-signature.ncw";
+    const auto badSecondBlockSizeHeaderPath =
+        root / L"bad-second-block-size-header.ncw";
+    const auto badSecondBlockSizeNcwPath =
+        root / L"bad-second-block-size.ncw";
 
     if (!writeWave(wavePath, 1, 16, 4800))
         return fail("could not write PCM16 WAV fixture");
@@ -641,7 +645,15 @@ int main() {
         !writeMutatedCopy(ncwPath, badNcwFlagsPath, 142,
                           {0x04, 0x00}) ||
         !writeMutatedCopy(ncwPath, badSecondBlockNcwPath, 1172,
-                          {0x00}))
+                          {0x00}) ||
+        // The mono PCM16 stream has 1,040 bytes per encoded block. Shorten
+        // the declared data region and terminal offset by one byte so the
+        // first block remains valid but the second block's group is truncated.
+        !writeMutatedCopy(ncwPath, badSecondBlockSizeHeaderPath, 28,
+                          {0x1f, 0x08, 0x00, 0x00}) ||
+        !writeMutatedCopy(badSecondBlockSizeHeaderPath,
+                          badSecondBlockSizeNcwPath, 128,
+                          {0x1f, 0x08, 0x00, 0x00}))
         return fail("could not create malformed NCW regression fixtures");
 
     std::vector<std::int16_t> deltaSamples(600);
@@ -2001,6 +2013,39 @@ int main() {
                "NCW partial read did not stop exactly before the corrupt block"))
         return 1;
     lateCorruptSeekNcw.reset();
+
+    auto shortSecondBlockNcw =
+        AudioFileReader::open(badSecondBlockSizeNcwPath, error);
+    if (!check(shortSecondBlockNcw != nullptr,
+               "NCW reader rejected a later block before it was requested: " +
+                   error.message))
+        return 1;
+    if (!shortSecondBlockNcw->seekFrame(512, error))
+        return fail("could not seek to the short NCW block: " + error.message);
+    double shortBlockSample = 0.0;
+    std::uint64_t shortBlockFrames = 99;
+    if (!check(!shortSecondBlockNcw->readFrames(
+                   &shortBlockSample, 1, shortBlockFrames, error) &&
+               error.code == "ncw-block-group-size-invalid" &&
+               shortBlockFrames == 0 &&
+               shortSecondBlockNcw->tellFrame() == 512,
+               "NCW reader did not detect the short later block at its boundary"))
+        return 1;
+
+    if (!shortSecondBlockNcw->seekFrame(511, error))
+        return fail("could not seek before the short NCW block: " + error.message);
+    double shortBoundarySamples[2] {};
+    std::uint64_t shortBoundaryFrames = 99;
+    if (!check(!shortSecondBlockNcw->readFrames(
+                   shortBoundarySamples, 2, shortBoundaryFrames, error) &&
+               error.code == "ncw-block-group-size-invalid" &&
+               shortBoundaryFrames == 1 &&
+               std::abs(shortBoundarySamples[0] -
+                   static_cast<double>(ncwSamples[511]) / 32768.0) < 1e-12 &&
+               shortSecondBlockNcw->tellFrame() == 512,
+               "NCW short-block read did not stop after the valid preceding frame"))
+        return 1;
+    shortSecondBlockNcw.reset();
 
     const auto expectNcwOpenFailure =
         [&error](const std::filesystem::path& path,
