@@ -92,7 +92,14 @@ class VelocityLayerMappingTests(unittest.TestCase):
         reference = {
             "source_release": "test",
             "source_zip_sha256": "test-source-archive",
-            "samples": [reference_profile, *contributor_profiles],
+            "samples": [
+                reference_profile,
+                *contributor_profiles,
+                make_reference_profile(
+                    62, 1, "not-in-native.wav",
+                    hashlib.sha256(b"not included in this native subset").hexdigest(),
+                ),
+            ],
         }
         native = {
             "format_version": 3,
@@ -155,6 +162,10 @@ class VelocityLayerMappingTests(unittest.TestCase):
         )
         self.assertEqual(
             report["body_mode_bank"]["per_profile_body_arrays_compared"], True
+        )
+        self.assertEqual(
+            report["body_mode_bank"]["body_mode_selection_population_matches"],
+            True,
         )
         self.assertEqual(
             report["body_mode_bank"]["decay_tau_comparable_to_full_reference_corpus"],
