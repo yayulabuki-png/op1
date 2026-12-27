@@ -127,6 +127,17 @@ The first native input layer now exists under `src/measurement/`:
 - C++ smoke tests cover real PCM WAV decoding, FLAC PCM16/24/32 normalization and seeking, valid/corrupt FLAC STREAMINFO MD5, raw/delta NCW blocks, invalid encodings, Unicode paths, filename inference, CSV mappings, duplicate assignments, path traversal, streaming acoustic metrics, FFT peak estimation, frequency refinement, phase/unison behavior, SHA-256 audit reports, body modes, preset serialization, runtime parsing and native CLI execution.
 
 This remains a staged migration, not acceptance-complete or proven acoustic parity. The native FLAC reader supports only mono/stereo signed PCM16/PCM24/PCM32 native FLAC; Ogg FLAC and other bit depths are rejected. Before a profile can be saved, the native analyzer performs a separate bounded whole-file pass to verify that the decoded FLAC frames match the STREAMINFO MD5 checksum, even after random-access spectral analysis. The standalone NCW reader supports only the validated PCM/float subset and fails closed on unknown variants. A CMake cache miss for the generated Meta Piano factory-data header still uses a developer-side Python fallback; the Windows app build job restores that artifact and verifies configuration with Python and `py.exe` removed from PATH. Python remains in the separate optional factory-data generation/reference-test job, not in the application build or shipped packages. The packaged worker statically links libsndfile 1.2.2; both app packages now carry its complete LGPL-2.1 text and a pinned-version notice. This does not resolve the LGPL-2.1 Section 6 relinking/source-delivery review gate. The public release workflow also requires an explicit reviewer, HTTPS evidence URL, approval tied to the exact reviewed code commit, recorded by a separate approval-only commit, and verified relinking-materials approval in the root `release-approval.json` file. Native acoustic parity still needs authorized golden-corpus comparison across all keys and velocities before replacing the legacy reference.
+## Full Meta Piano corpus diagnostic
+
+The normal pull-request workflow keeps the representative 126-file diagnostic as a fast structural/source-integrity check. A separate, opt-in full-corpus diagnostic is available from **Actions → build → Run workflow** by enabling `run_full_corpus_diagnostic`. This path:
+
+1. restores or downloads the pinned Meta Piano v1.0.1 source archive and verifies its SHA-256 against the measurement manifest;
+2. extracts and individually SHA-256 verifies all 352 source WAV profiles;
+3. runs the packaged native measurement worker over the complete reference corpus;
+4. invokes `tools/compare_native_measurements.py --full-corpus --expected-profiles 352` to require every reference MIDI/layer identity and source hash, compare per-profile body-mode arrays, and compare shared body-mode decay tau against the full-corpus reference provenance.
+
+The full-corpus job runs only when explicitly requested by workflow dispatch; the regular PR workflow continues to use the smaller representative cohort. Its report remains diagnostic-only: no numeric tolerance file is approved by this option, so a complete structural/hash pass is not evidence of acoustic parity and does not authorize a release.
+
 ## Latest implementation and validation notes
 
 The native migration branch now also includes:
