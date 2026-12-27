@@ -77,6 +77,8 @@ if(WIN32)
 
     add_library(fmvst_measurement_audio STATIC
       "${CMAKE_CURRENT_SOURCE_DIR}/src/measurement/AudioFile.cpp"
+      "${CMAKE_CURRENT_SOURCE_DIR}/src/measurement/AcousticAnalysis.cpp"
+      "${CMAKE_CURRENT_SOURCE_DIR}/src/measurement/LibraryManifest.cpp"
       "${CMAKE_CURRENT_SOURCE_DIR}/src/measurement/Profiles.cpp"
       "${CMAKE_CURRENT_SOURCE_DIR}/src/measurement/SignalAnalysis.cpp"
       "${CMAKE_CURRENT_SOURCE_DIR}/src/measurement/SpectralAnalysis.cpp"
@@ -375,6 +377,26 @@ if(BUILD_TESTING)
     )
     add_test(NAME piano_measurement_profiles_smoke
       COMMAND piano_measurement_profiles_tests
+    )
+
+    add_executable(piano_measurement_acoustic_tests
+      tests/measurement_acoustic_smoke.cpp
+    )
+    target_link_libraries(piano_measurement_acoustic_tests PRIVATE
+      fmvst_measurement_audio
+    )
+    add_test(NAME piano_measurement_acoustic_smoke
+      COMMAND piano_measurement_acoustic_tests
+    )
+
+    add_executable(piano_measurement_manifest_tests
+      tests/measurement_manifest_smoke.cpp
+    )
+    target_link_libraries(piano_measurement_manifest_tests PRIVATE
+      fmvst_measurement_audio
+    )
+    add_test(NAME piano_measurement_manifest_smoke
+      COMMAND piano_measurement_manifest_tests
     )
 
     add_executable(piano_measurement_sfz_tests

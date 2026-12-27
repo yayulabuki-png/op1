@@ -80,6 +80,55 @@ bool writeToneFixture(const std::filesystem::path& path) {
     return stream.good();
 }
 
+bool writeEventFixture(const std::filesystem::path& path,
+                       double amplitudeScale, double delaySeconds) {
+    constexpr std::uint32_t sampleRate = 48000;
+    constexpr std::uint32_t frames = sampleRate * 2;
+    constexpr std::uint16_t channels = 2;
+    constexpr std::uint16_t bits = 16;
+    constexpr std::uint16_t blockAlign = channels * bits / 8;
+    constexpr std::uint32_t bytes = frames * blockAlign;
+    std::filesystem::create_directories(path.parent_path());
+    std::ofstream stream(path, std::ios::binary | std::ios::trunc);
+    if (!stream)
+        return false;
+    stream.write("RIFF", 4);
+    writeLe32(stream, 36u + bytes);
+    stream.write("WAVE", 4);
+    stream.write("fmt ", 4);
+    writeLe32(stream, 16);
+    writeLe16(stream, 1);
+    writeLe16(stream, channels);
+    writeLe32(stream, sampleRate);
+    writeLe32(stream, sampleRate * blockAlign);
+    writeLe16(stream, blockAlign);
+    writeLe16(stream, bits);
+    stream.write("data", 4);
+    writeLe32(stream, bytes);
+
+    for (std::uint32_t frame = 0; frame < frames; ++frame) {
+        const double time = static_cast<double>(frame) / sampleRate;
+        const double local = time - 0.050 - delaySeconds;
+        double sample = 0.0;
+        if (local >= 0.0) {
+            const double attack = std::min(1.0, local / 0.003);
+            const double decay = std::exp(-local / 0.55);
+            const double envelope = attack * decay;
+            sample = amplitudeScale * envelope *
+                (0.45 * std::sin(2.0 * kPi * 880.0 * local) +
+                 0.18 * std::sin(2.0 * kPi * 2380.0 * local) +
+                 0.06 * std::sin(2.0 * kPi * 5100.0 * local));
+        }
+        const auto left = static_cast<std::int16_t>(std::lround(
+            std::clamp(sample * 0.8, -0.98, 0.98) * 32767.0));
+        const auto right = static_cast<std::int16_t>(std::lround(
+            std::clamp(sample, -0.98, 0.98) * 32767.0));
+        writeLe16(stream, static_cast<std::uint16_t>(left));
+        writeLe16(stream, static_cast<std::uint16_t>(right));
+    }
+    return stream.good();
+}
+
 std::wstring quoteArgument(const std::wstring& value) {
     std::wstring result = L"\"";
     std::size_t slashes = 0;
@@ -108,7 +157,8 @@ bool runWorker(const std::filesystem::path& executable,
                std::string& failure,
                const std::filesystem::path& sfzMap = {},
                const std::filesystem::path& kontaktMap = {},
-               DWORD expectedExitCode = 0) {
+               DWORD expectedExitCode = 0,
+               const std::filesystem::path& manifestPath = {}) {
     std::wstring command = quoteArgument(executable.wstring());
     command += L" --input " + quoteArgument(input.wstring());
     command += L" --output " + quoteArgument(output.wstring());
@@ -118,6 +168,8 @@ bool runWorker(const std::filesystem::path& executable,
         command += L" --sfz-map " + quoteArgument(sfzMap.wstring());
     if (!kontaktMap.empty())
         command += L" --kontakt-map " + quoteArgument(kontaktMap.wstring());
+    if (!manifestPath.empty())
+        command += L" --manifest " + quoteArgument(manifestPath.wstring());
     std::vector<wchar_t> mutableCommand(command.begin(), command.end());
     mutableCommand.push_back(L'\0');
 
@@ -253,6 +305,135 @@ int wmain(int argc, wchar_t** argv) {
         !fmvst::detail::RuntimePresetStore::loadBytes(
             bytes.data(), bytes.size(), &loaderError))
         return fail("runtime loader rejected native CLI output: " + loaderError);
+
+
+    // A paired-microphone manifest exercises note analysis, acoustic-event
+    // extraction, microphone transfer measurement, V4 serialization and runtime loading.
+    const auto eventClose = input / L"events" / L"pedal_close.wav";
+    const auto eventRoom = input / L"events" / L"pedal_room.wav";
+    if (!writeEventFixture(eventClose, 0.45, 0.0) ||
+        !writeEventFixture(eventRoom, 0.45 * 1.5, 0.005))
+        return fail("could not create paired acoustic-event fixtures");
+
+    const auto manifestPath = input / L"library-manifest.json";
+    {
+        std::ofstream manifestStream(manifestPath, std::ios::binary | std::ios::trunc);
+        manifestStream << R"json({
+  "schema_version": 1,
+  "reference_microphone": "close",
+  "microphones": [
+    {
+      "id": "close",
+      "type": "condenser",
+      "model": "E2E close mic",
+      "directivity": "cardioid",
+      "position": "under lid",
+      "distance_m": 0.3,
+      "azimuth_deg": 10.0,
+      "elevation_deg": 18.0
+    },
+    {
+      "id": "room",
+      "type": "omnidirectional",
+      "model": "E2E room mic",
+      "directivity": "omnidirectional",
+      "position": "room",
+      "distance_m": 2.5,
+      "azimuth_deg": 0.0,
+      "elevation_deg": 0.0
+    }
+  ],
+  "recordings": [
+    {
+      "file": "A4_vel80.wav",
+      "kind": "note",
+      "midi": 69,
+      "velocity": 80,
+      "microphone_id": "close",
+      "take_id": "A4_TAKE01"
+    },
+    {
+      "file": "events/pedal_close.wav",
+      "kind": "event",
+      "event_type": "pedal_sustain_down",
+      "midi": 0,
+      "velocity": 0,
+      "microphone_id": "close",
+      "take_id": "PEDAL_TAKE01"
+    },
+    {
+      "file": "events/pedal_room.wav",
+      "kind": "event",
+      "event_type": "pedal_sustain_down",
+      "midi": 0,
+      "velocity": 0,
+      "microphone_id": "room",
+      "take_id": "PEDAL_TAKE01"
+    }
+  ]
+})json";
+        if (!manifestStream.good())
+            return fail("could not write paired note/event library manifest fixture");
+    }
+    const auto manifestOutput =
+        root / L"Output Preset" / L"Native Manifest.fmpreset";
+    const auto manifestProgress =
+        root / L"Output Preset" / L"Native Manifest.progress.json";
+    workerError.clear();
+    if (!runWorker(worker, input, manifestOutput, manifestProgress,
+                   workerError, {}, {}, 0, manifestPath))
+        return fail("native paired-microphone manifest CLI invocation failed: " + workerError);
+
+    auto manifestAuditPath = manifestOutput;
+    manifestAuditPath += ".json";
+    std::ifstream manifestAuditStream(manifestAuditPath, std::ios::binary);
+    std::string manifestAudit;
+    manifestAudit.assign(std::istreambuf_iterator<char>{manifestAuditStream},
+                         std::istreambuf_iterator<char>{});
+    if (manifestAudit.find(R"("format_version": 4)") == std::string::npos ||
+        manifestAudit.find(R"("acoustic_event_count": 1)") == std::string::npos ||
+        manifestAudit.find(R"("microphone_profile_count": 2)") == std::string::npos)
+        return fail("native manifest audit did not report the V4 event/microphone records");
+
+    std::ifstream manifestPresetStream(manifestOutput, std::ios::binary);
+    char manifestMagic[8] {};
+    manifestPresetStream.read(manifestMagic, sizeof(manifestMagic));
+    const char expectedV4Magic[8] = {'F','M','V','S','T','P','4','\0'};
+    if (!manifestPresetStream.good() ||
+        std::memcmp(manifestMagic, expectedV4Magic, sizeof(expectedV4Magic)) != 0)
+        return fail("native manifest CLI did not write the FMVSTP4 signature");
+
+    std::ifstream manifestPresetBytesStream(manifestOutput, std::ios::binary);
+    std::vector<char> manifestPresetBytes(
+        (std::istreambuf_iterator<char>{manifestPresetBytesStream}),
+        std::istreambuf_iterator<char>{});
+    fmvst::detail::RuntimePresetStore manifestStore;
+    {
+        fmvst::detail::RuntimePresetStore::Scope scope(manifestStore);
+        std::string manifestLoadError;
+        if (!fmvst::detail::RuntimePresetStore::loadBytes(
+                manifestPresetBytes.data(), manifestPresetBytes.size(),
+                &manifestLoadError))
+            return fail("runtime loader rejected native manifest FMVSTP4 output: " +
+                        manifestLoadError);
+        auto view = fmvst::detail::RuntimePresetStore::acquire();
+        fmvst::AcousticEventModel loadedPedal;
+        fmvst::AcousticMicrophoneProfile loadedRoom;
+        if (!view.findAcousticEvent(fmvst::kAcousticPedalSustainDown,
+                                    0, 1, 0, loadedPedal) ||
+            loadedPedal.envelopeCount != fmvst::kAcousticEnvelopePoints ||
+            loadedPedal.bandCount != fmvst::kAcousticBands ||
+            loadedPedal.masterGain <= 0.0f ||
+            view.microphoneCount() != 2 ||
+            view.referenceMicrophoneIndex() != 0 ||
+            !view.microphoneProfile(1, loadedRoom) ||
+            loadedRoom.id != "room" || loadedRoom.reference ||
+            loadedRoom.transfer.bandCount != fmvst::kAcousticBands ||
+            std::abs(loadedRoom.transfer.relativeGainDb -
+                     static_cast<float>(20.0 * std::log10(1.5))) > 0.5f ||
+            std::abs(loadedRoom.transfer.relativeDelayMs - 5.0f) > 1.0f)
+            return fail("native manifest acoustic event/microphone data did not survive runtime loading");
+    }
 
     // Model the host/user race where Cancel is clicked just after process
     // creation, before the worker's polling thread has started. The worker
@@ -411,6 +592,6 @@ int wmain(int argc, wchar_t** argv) {
             kontaktBankError);
 
     std::filesystem::remove_all(root, ec);
-    std::cout << "Native measurement CLI filename, SFZ and Kontakt end-to-end tests passed.\n";
+    std::cout << "Native measurement CLI filename, acoustic manifest, SFZ and Kontakt end-to-end tests passed.\n";
     return 0;
 }

@@ -1,7 +1,9 @@
 #include "src/measurement/NoteAnalysis.h"
+#include "src/measurement/AcousticAnalysis.h"
 #include "src/measurement/KontaktMap.h"
 #include "src/measurement/PresetWriter.h"
 #include "src/measurement/Profiles.h"
+#include "src/measurement/LibraryManifest.h"
 #include "src/measurement/Sfz.h"
 
 #include <algorithm>
@@ -13,9 +15,12 @@
 #include <iomanip>
 #include <iostream>
 #include <memory>
+#include <map>
 #include <sstream>
+#include <set>
 #include <string>
 #include <thread>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -222,6 +227,7 @@ struct Arguments {
     std::filesystem::path mappingCsv;
     std::filesystem::path sfzMap;
     std::filesystem::path kontaktMap;
+    std::filesystem::path manifest;
     std::filesystem::path progressFile;
     std::string presetName = "Measured Tone";
 };
@@ -230,9 +236,9 @@ void printUsage() {
     std::cout
         << "PURE PIANO native measurement worker\n"
         << "Usage: pure_piano_measurement_cli --input <folder> --output <file.fmpreset> "
-           "[--name <preset name>] [--mapping-csv <file.csv> | --sfz-map <file.sfz> | --kontakt-map <file.nka>] [--progress <file.json>]\n"
+           "[--name <preset name>] [--mapping-csv <file.csv> | --sfz-map <file.sfz> | --kontakt-map <file.nka> | --manifest <file.json>] [--progress <file.json>]\n"
         << "Supported input at this stage: lossless PCM/IEEE-float WAV, RF64, Wave64, "
-           "AIFF, AU and CAF with MIDI/velocity filenames, CSV, static SFZ, or KSP-exported Kontakt zones.\n";
+           "AIFF, AU and CAF with MIDI/velocity filenames, CSV, static SFZ, KSP-exported Kontakt zones, or multi-microphone note/event manifests.\n";
 }
 
 bool parseArguments(int argc, wchar_t** argv, Arguments& args) {
@@ -255,6 +261,8 @@ bool parseArguments(int argc, wchar_t** argv, Arguments& args) {
             args.sfzMap = value;
         else if (option == L"--kontakt-map")
             args.kontaktMap = value;
+        else if (option == L"--manifest")
+            args.manifest = value;
         else if (option == L"--progress")
             args.progressFile = value;
         else if (option == L"--name")
@@ -265,7 +273,8 @@ bool parseArguments(int argc, wchar_t** argv, Arguments& args) {
     if (args.input.empty() || args.output.empty() ||
         (static_cast<int>(!args.mappingCsv.empty()) +
          static_cast<int>(!args.sfzMap.empty()) +
-         static_cast<int>(!args.kontaktMap.empty()) > 1))
+         static_cast<int>(!args.kontaktMap.empty()) +
+         static_cast<int>(!args.manifest.empty()) > 1))
         return false;
     if (args.progressFile.empty()) {
         args.progressFile = args.output;
@@ -294,6 +303,8 @@ bool parseArguments(int argc, char** argv, Arguments& args) {
             args.sfzMap = std::filesystem::u8path(value);
         else if (option == "--kontakt-map")
             args.kontaktMap = std::filesystem::u8path(value);
+        else if (option == "--manifest")
+            args.manifest = std::filesystem::u8path(value);
         else if (option == "--progress")
             args.progressFile = std::filesystem::u8path(value);
         else if (option == "--name")
@@ -304,7 +315,8 @@ bool parseArguments(int argc, char** argv, Arguments& args) {
     if (args.input.empty() || args.output.empty() ||
         (static_cast<int>(!args.mappingCsv.empty()) +
          static_cast<int>(!args.sfzMap.empty()) +
-         static_cast<int>(!args.kontaktMap.empty()) > 1))
+         static_cast<int>(!args.kontaktMap.empty()) +
+         static_cast<int>(!args.manifest.empty()) > 1))
         return false;
     if (args.progressFile.empty()) {
         args.progressFile = args.output;
@@ -327,7 +339,264 @@ int runMeasurement(const Arguments& args) {
     std::unique_ptr<ScopedDirectory> kontaktTemporary;
     KontaktMapResult kontaktMapped;
     KontaktMapOptions kontaktOptions;
-    if (!args.kontaktMap.empty()) {
+    LibraryManifest libraryManifest;
+    std::vector<fmvst::AcousticEventRecord> libraryEvents;
+    std::vector<fmvst::AcousticMicrophoneProfile> libraryMicrophones;
+    if (!args.manifest.empty()) {
+        progress.update("Validating library manifest", pathToUtf8(args.manifest.filename()),
+            "Checking schema, source paths, note/event assignments, and source hashes.",
+            0, 0, 0, 0, -1, -1);
+        LibraryManifestError manifestError;
+        if (!loadLibraryManifest(args.input, args.manifest,
+                                 libraryManifest, manifestError)) {
+            const std::string message = "Library manifest validation failed: " +
+                manifestError.message;
+            progress.update("Measurement failed", pathToUtf8(args.manifest),
+                message, 0, 0, 0, 1, -1, -1, true, true);
+            std::cerr << message << '\n';
+            return 2;
+        }
+        for (const auto& recording : libraryManifest.recordings)
+            auditSourceFiles.push_back(recording.sourcePath);
+
+        std::set<std::pair<int, int>> noteAssignments;
+        for (const auto& recording : libraryManifest.recordings) {
+            if (recording.kind != LibraryRecordingKind::Note ||
+                recording.microphoneId != libraryManifest.referenceMicrophone)
+                continue;
+            if (!noteAssignments.emplace(recording.midi, recording.velocity).second) {
+                const std::string message =
+                    "Multiple reference-microphone note takes map to the same MIDI/velocity. "
+                    "Native note-take aggregation is not yet enabled: " + recording.relativePath;
+                progress.update("Measurement failed", recording.relativePath,
+                    message, 0, static_cast<int>(libraryManifest.recordings.size()),
+                    0, 1, recording.midi, recording.velocity, true, true);
+                std::cerr << message << '\n';
+                return 2;
+            }
+            AudioProfile profile;
+            profile.sourcePath = recording.sourcePath;
+            profile.relativePath = recording.relativePath;
+            profile.midi = recording.midi;
+            profile.velocity = recording.velocity;
+            profiles.push_back(std::move(profile));
+        }
+        if (profiles.empty()) {
+            const std::string message =
+                "The reference microphone has no note recordings to measure.";
+            progress.update("Measurement failed", pathToUtf8(args.manifest),
+                message, 0, 0, 0, 1, -1, -1, true, true);
+            std::cerr << message << '\n';
+            return 2;
+        }
+
+        using EventIdentity = std::tuple<std::uint32_t, int, int>;
+        std::map<EventIdentity, std::uint32_t> eventVariants;
+        for (const auto& recording : libraryManifest.recordings) {
+            if (recording.kind != LibraryRecordingKind::Event ||
+                recording.microphoneId != libraryManifest.referenceMicrophone)
+                continue;
+            if (cancellation.cancelled()) {
+                progress.update("Measurement cancelled", recording.relativePath,
+                    "Event analysis was cancelled before the preset was written.",
+                    0, static_cast<int>(profiles.size()), 0, 0,
+                    recording.midi, recording.velocity, true, false, true);
+                return 5;
+            }
+            progress.update("Analyzing acoustic event", recording.relativePath,
+                "Measuring transient envelope, spectral bands, resonances, and stereo pan.",
+                0, static_cast<int>(profiles.size()), 0, 0,
+                recording.midi, recording.velocity);
+            AudioFileError audioError;
+            auto reader = AudioFileReader::open(recording.sourcePath, audioError);
+            if (!reader) {
+                const std::string message =
+                    recording.relativePath + ": " + audioError.message;
+                progress.update("Measurement failed", recording.relativePath,
+                    message, 0, static_cast<int>(profiles.size()), 0, 1,
+                    recording.midi, recording.velocity, true, true);
+                std::cerr << message << '\n';
+                return 2;
+            }
+            fmvst::AcousticEventModel model;
+            AcousticAnalysisError analysisError;
+            if (!analyzeAcousticEvent(
+                    *reader, model, analysisError, &cancel,
+                    [&progress, &recording, &profiles](const AcousticAnalysisProgress& update) {
+                        progress.update(update.stage, recording.relativePath,
+                            "Analyzing mechanical/acoustic event.",
+                            0, static_cast<int>(profiles.size()), 0, 0,
+                            recording.midi, recording.velocity);
+                    })) {
+                const bool wasCancelled = cancellation.cancelled() ||
+                    analysisError.code == "cancelled";
+                const std::string message =
+                    recording.relativePath + ": " + analysisError.message;
+                progress.update(wasCancelled ? "Measurement cancelled" : "Measurement failed",
+                    recording.relativePath, message, 0,
+                    static_cast<int>(profiles.size()), 0,
+                    wasCancelled ? 0 : 1, recording.midi, recording.velocity,
+                    true, !wasCancelled, wasCancelled);
+                if (!wasCancelled)
+                    std::cerr << message << '\n';
+                return wasCancelled ? 5 : 2;
+            }
+            const EventIdentity identity(
+                recording.eventId, recording.midi, recording.velocity);
+            const std::uint32_t variant = eventVariants[identity]++;
+            if (variant > 65535u) {
+                const std::string message =
+                    "Too many takes for one acoustic event identity: " +
+                    recording.relativePath;
+                progress.update("Measurement failed", recording.relativePath,
+                    message, 0, static_cast<int>(profiles.size()), 0, 1,
+                    recording.midi, recording.velocity, true, true);
+                std::cerr << message << '\n';
+                return 2;
+            }
+            fmvst::AcousticEventRecord event;
+            event.eventId = recording.eventId;
+            event.midi = static_cast<std::uint32_t>(recording.midi);
+            event.velocity = static_cast<std::uint32_t>(recording.velocity);
+            event.variant = variant;
+            event.model = model;
+            libraryEvents.push_back(std::move(event));
+        }
+
+        // Match note/event takes across microphones by their physical capture
+        // identity. Only a capture containing the declared reference mic can
+        // contribute to a relative transfer measurement.
+        using CaptureIdentity = std::tuple<int, std::uint32_t, int, int, std::string>;
+        std::map<CaptureIdentity,
+                 std::map<std::string, const LibraryRecording*>> captures;
+        for (const auto& recording : libraryManifest.recordings) {
+            const int kind = recording.kind == LibraryRecordingKind::Note ? 0 : 1;
+            captures[CaptureIdentity(kind, recording.eventId, recording.midi,
+                                     recording.velocity, recording.takeId)]
+                [recording.microphoneId] = &recording;
+        }
+        std::map<std::string, std::vector<fmvst::MicrophoneTransferModel>> transfers;
+        for (const auto& capture : captures) {
+            const auto reference = capture.second.find(
+                libraryManifest.referenceMicrophone);
+            if (reference == capture.second.end())
+                continue;
+            for (const auto& microphoneCapture : capture.second) {
+                if (microphoneCapture.first == libraryManifest.referenceMicrophone)
+                    continue;
+                if (cancellation.cancelled()) {
+                    progress.update("Measurement cancelled", "",
+                        "Microphone transfer analysis was cancelled.",
+                        0, static_cast<int>(profiles.size()), 0, 0,
+                        -1, -1, true, false, true);
+                    return 5;
+                }
+                const auto& referenceRecording = *reference->second;
+                const auto& targetRecording = *microphoneCapture.second;
+                AudioFileError referenceOpenError, targetOpenError;
+                auto referenceReader = AudioFileReader::open(
+                    referenceRecording.sourcePath, referenceOpenError);
+                if (!referenceReader) {
+                    const std::string message =
+                        referenceRecording.relativePath + ": " + referenceOpenError.message;
+                    progress.update("Measurement failed", referenceRecording.relativePath,
+                        message, 0, static_cast<int>(profiles.size()), 0, 1,
+                        -1, -1, true, true);
+                    std::cerr << message << '\n';
+                    return 2;
+                }
+                auto targetReader = AudioFileReader::open(
+                    targetRecording.sourcePath, targetOpenError);
+                if (!targetReader) {
+                    const std::string message =
+                        targetRecording.relativePath + ": " + targetOpenError.message;
+                    progress.update("Measurement failed", targetRecording.relativePath,
+                        message, 0, static_cast<int>(profiles.size()), 0, 1,
+                        -1, -1, true, true);
+                    std::cerr << message << '\n';
+                    return 2;
+                }
+                fmvst::MicrophoneTransferModel transfer;
+                AcousticAnalysisError transferError;
+                if (!compareMicrophoneCaptures(
+                        *referenceReader, *targetReader, transfer, transferError,
+                        &cancel)) {
+                    const bool wasCancelled = cancellation.cancelled() ||
+                        transferError.code == "cancelled";
+                    const std::string message =
+                        targetRecording.relativePath + ": " + transferError.message;
+                    progress.update(wasCancelled ? "Measurement cancelled" : "Measurement failed",
+                        targetRecording.relativePath, message, 0,
+                        static_cast<int>(profiles.size()), 0,
+                        wasCancelled ? 0 : 1, -1, -1, true, !wasCancelled, wasCancelled);
+                    if (!wasCancelled)
+                        std::cerr << message << '\n';
+                    return wasCancelled ? 5 : 2;
+                }
+                transfers[microphoneCapture.first].push_back(transfer);
+            }
+        }
+
+        const auto medianValue = [](std::vector<double> values) {
+            if (values.empty())
+                return 0.0;
+            std::sort(values.begin(), values.end());
+            const std::size_t middle = values.size() / 2;
+            return values.size() & 1u
+                ? values[middle]
+                : 0.5 * (values[middle - 1] + values[middle]);
+        };
+        for (const auto& source : libraryManifest.microphones) {
+            fmvst::AcousticMicrophoneProfile microphone;
+            microphone.id = source.id;
+            microphone.type = source.type;
+            microphone.model = source.model;
+            microphone.directivity = source.directivity;
+            microphone.position = source.position;
+            microphone.distanceM = static_cast<float>(source.distanceM);
+            microphone.azimuthDeg = static_cast<float>(source.azimuthDeg);
+            microphone.elevationDeg = static_cast<float>(source.elevationDeg);
+            microphone.reference = source.reference;
+            if (!source.reference) {
+                const auto found = transfers.find(source.id);
+                if (found != transfers.end() && !found->second.empty()) {
+                    const auto& takes = found->second;
+                    std::vector<double> gains, delays;
+                    for (const auto& take : takes) {
+                        gains.push_back(take.relativeGainDb);
+                        delays.push_back(take.relativeDelayMs);
+                    }
+                    microphone.transfer.relativeGainDb =
+                        static_cast<float>(medianValue(std::move(gains)));
+                    microphone.transfer.relativeDelayMs =
+                        static_cast<float>(medianValue(std::move(delays)));
+                    int bandCount = fmvst::kAcousticBands;
+                    for (const auto& take : takes)
+                        bandCount = std::min(bandCount, take.bandCount);
+                    microphone.transfer.bandCount = bandCount;
+                    for (int band = 0; band < bandCount; ++band) {
+                        std::vector<double> centers, gainsForBand;
+                        for (const auto& take : takes) {
+                            centers.push_back(take.bandCenterHz[band]);
+                            gainsForBand.push_back(take.bandGainDb[band]);
+                        }
+                        microphone.transfer.bandCenterHz[band] =
+                            static_cast<float>(medianValue(std::move(centers)));
+                        microphone.transfer.bandGainDb[band] =
+                            static_cast<float>(medianValue(std::move(gainsForBand)));
+                    }
+                }
+            }
+            libraryMicrophones.push_back(std::move(microphone));
+        }
+
+        progress.update("Library manifest validated", pathToUtf8(args.manifest),
+            "Measured " + std::to_string(profiles.size()) +
+                " reference-microphone note recordings, " +
+                std::to_string(libraryEvents.size()) + " acoustic events, and " +
+                std::to_string(libraryMicrophones.size()) + " microphone profiles.",
+            0, static_cast<int>(profiles.size()), 0, 0, -1, -1);
+    } else if (!args.kontaktMap.empty()) {
         const auto nonce = Clock::now().time_since_epoch().count();
         const auto temporaryPath = std::filesystem::temp_directory_path() /
             (L"pure-piano-native-kontakt-" + std::to_wstring(nonce));
@@ -557,7 +826,9 @@ int runMeasurement(const Arguments& args) {
     presetOptions.presetName = args.presetName;
     presetOptions.preserveFactoryBodyModes = false;
     presetOptions.inputFolderName = pathToUtf8(args.input.filename());
-    if (!args.mappingCsv.empty())
+    if (!args.manifest.empty())
+        presetOptions.mappingFile = pathToUtf8(args.manifest.filename());
+    else if (!args.mappingCsv.empty())
         presetOptions.mappingFile = pathToUtf8(args.mappingCsv.filename());
     else if (!args.sfzMap.empty())
         presetOptions.mappingFile = pathToUtf8(args.sfzMap.filename());
@@ -566,10 +837,12 @@ int runMeasurement(const Arguments& args) {
     presetOptions.elapsedSeconds =
         std::chrono::duration<double>(Clock::now() - measurementStarted).count();
     presetOptions.sourceFiles = auditSourceFiles;
+    presetOptions.acousticEvents = libraryEvents;
+    presetOptions.microphones = libraryMicrophones;
     PresetWriteReport report;
     PresetWriteError presetError;
     progress.update("Saving measured preset", "",
-        "Aggregating body modes and writing the compatible FMVSTP3 preset.",
+        "Aggregating body modes and writing the compatible measured preset.",
         completed, total, successes, failures, -1, -1);
     if (!writeMeasuredPreset(measurements, presetOptions,
                              report, presetError)) {
@@ -595,7 +868,8 @@ int runMeasurement(const Arguments& args) {
     std::ostringstream done;
     done << "Saved " << report.profileCount << " measured profiles across "
          << report.keyCount << " keys (" << report.bytesWritten
-         << " bytes). No source PCM audio was copied into the preset.";
+         << " bytes, FMVSTP" << report.formatVersion
+         << "). No source PCM audio was copied into the preset.";
     done << " JSON audit report: " << pathToUtf8(report.auditPath)
          << " (SHA-256 " << report.sha256 << ").";
     if (!args.kontaktMap.empty())
