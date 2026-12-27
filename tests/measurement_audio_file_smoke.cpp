@@ -537,6 +537,9 @@ int main() {
     const auto emptyNcwPath = root / L"empty-frame-stream.ncw";
     const auto unsupportedDepthNcwPath = root / L"unsupported-bit-depth.ncw";
     const auto badNcwWidthPath = root / L"unsupported-block-width.ncw";
+    const auto badNcwWidthOnePath = root / L"unsupported-block-width-one.ncw";
+    const auto badNcwWidth33Path = root / L"unsupported-block-width-33.ncw";
+    const auto badNcwRawWidthMinus33Path = root / L"unsupported-raw-width-minus-33.ncw";
     const auto badNcwFlagsPath = root / L"unsupported-channel-flags.ncw";
     const auto badSecondBlockNcwPath = root / L"bad-second-block-signature.ncw";
 
@@ -623,6 +626,12 @@ int main() {
                           {0x08, 0x00}) ||
         !writeMutatedCopy(ncwPath, badNcwWidthPath, 140,
                           {0x00, 0x00}) ||
+        !writeMutatedCopy(ncwPath, badNcwWidthOnePath, 140,
+                          {0x01, 0x00}) ||
+        !writeMutatedCopy(ncwPath, badNcwWidth33Path, 140,
+                          {0x21, 0x00}) ||
+        !writeMutatedCopy(ncwPath, badNcwRawWidthMinus33Path, 140,
+                          {0xdf, 0xff}) ||
         !writeMutatedCopy(ncwPath, badNcwFlagsPath, 142,
                           {0x04, 0x00}) ||
         !writeMutatedCopy(ncwPath, badSecondBlockNcwPath, 1172,
@@ -1813,6 +1822,15 @@ int main() {
         !expectNcwOpenFailure(
             badNcwWidthPath, "ncw-block-width-unsupported",
             "NCW decoder accepted an unsupported packed block width") ||
+        !expectNcwOpenFailure(
+            badNcwWidthOnePath, "ncw-block-width-unsupported",
+            "NCW decoder accepted a 1-bit delta block") ||
+        !expectNcwOpenFailure(
+            badNcwWidth33Path, "ncw-block-width-unsupported",
+            "NCW decoder accepted a 33-bit delta block") ||
+        !expectNcwOpenFailure(
+            badNcwRawWidthMinus33Path, "ncw-block-width-unsupported",
+            "NCW decoder accepted a -33-bit raw block") ||
         !expectNcwOpenFailure(
             badNcwFlagsPath, "ncw-channel-flags-unsupported",
             "NCW decoder accepted reserved channel flag bits"))
