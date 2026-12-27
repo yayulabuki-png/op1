@@ -279,8 +279,7 @@ bool writeNcwRawFixture(const std::filesystem::path& path,
         (depth != 16 && depth != 24 && depth != 32) ||
         sampleRate == 0 || source.size() != channels ||
         (floatingPoint && depth != 32) ||
-        (deltaEncoded && deltaWidth != 16 && deltaWidth != 24 &&
-         deltaWidth != 32) ||
+        (deltaEncoded && (deltaWidth < 2 || deltaWidth > 32)) ||
         source.empty() || source.front().empty() ||
         source.front().size() > 4 * blockFrames)
         return false;
@@ -291,12 +290,13 @@ bool writeNcwRawFixture(const std::filesystem::path& path,
     }
 
     const std::uint32_t packedBits = deltaEncoded ? deltaWidth : depth;
-    const std::uint32_t packedBytesPerSample = packedBits / 8u;
+    const std::uint32_t packedPayloadBytes =
+        blockFrames * packedBits / 8u;
     const std::uint32_t blocks = static_cast<std::uint32_t>(
         (frames + blockFrames - 1) / blockFrames);
     const std::uint32_t tableOffset = 120;
     const std::uint32_t channelBlockBytes =
-        16u + blockFrames * packedBytesPerSample;
+        16u + packedPayloadBytes;
     const std::uint32_t groupBytes = channels * channelBlockBytes;
     const std::uint32_t dataOffset =
         tableOffset + (blocks + 1u) * 4u;
@@ -383,6 +383,14 @@ bool writeNcwRawFixture(const std::filesystem::path& path,
             writeLe16(stream, channelFlags);
             writeLe32(stream, 0);
 
+            std::uint64_t deltaAccumulator = 0;
+            unsigned deltaAvailable = 0;
+            const std::uint64_t deltaMask =
+                (std::uint64_t{1} << deltaWidth) - 1u;
+            const std::int64_t deltaLower =
+                -(std::int64_t{1} << (deltaWidth - 1u));
+            const std::int64_t deltaUpper =
+                (std::int64_t{1} << (deltaWidth - 1u)) - 1;
             for (std::uint32_t frame = 0; frame < blockFrames; ++frame) {
                 const std::size_t index = firstFrame + frame;
                 const std::uint32_t raw = index < frames
@@ -393,30 +401,16 @@ bool writeNcwRawFixture(const std::filesystem::path& path,
                         ? sampleAt(frame + 1u) : current;
                     const std::int64_t delta =
                         static_cast<std::int64_t>(next) - current;
-                    if (deltaWidth == 16) {
-                        if (delta < std::numeric_limits<std::int16_t>::min() ||
-                            delta > std::numeric_limits<std::int16_t>::max())
-                            return false;
-                        writeLe16(stream, static_cast<std::uint16_t>(
-                            static_cast<std::int16_t>(delta)));
-                    } else if (deltaWidth == 24) {
-                        if (delta < -8388608ll || delta > 8388607ll)
-                            return false;
-                        const std::uint32_t packedDelta =
-                            static_cast<std::uint32_t>(
-                                static_cast<std::int32_t>(delta)) & 0x00ffffffu;
-                        const char bytes[3] = {
-                            static_cast<char>(packedDelta & 0xffu),
-                            static_cast<char>((packedDelta >> 8) & 0xffu),
-                            static_cast<char>((packedDelta >> 16) & 0xffu)
-                        };
-                        stream.write(bytes, sizeof(bytes));
-                    } else {
-                        if (delta < std::numeric_limits<std::int32_t>::min() ||
-                            delta > std::numeric_limits<std::int32_t>::max())
-                            return false;
-                        writeLe32(stream, static_cast<std::uint32_t>(
-                            static_cast<std::int32_t>(delta)));
+                    if (delta < deltaLower || delta > deltaUpper)
+                        return false;
+                    deltaAccumulator |=
+                        (static_cast<std::uint64_t>(delta) & deltaMask)
+                        << deltaAvailable;
+                    deltaAvailable += deltaWidth;
+                    while (deltaAvailable >= 8u) {
+                        stream.put(static_cast<char>(deltaAccumulator & 0xffu));
+                        deltaAccumulator >>= 8u;
+                        deltaAvailable -= 8u;
                     }
                 } else if (depth == 16) {
                     writeLe16(stream, static_cast<std::uint16_t>(raw));
@@ -431,6 +425,8 @@ bool writeNcwRawFixture(const std::filesystem::path& path,
                     writeLe32(stream, raw);
                 }
             }
+            if (deltaEncoded && (deltaAvailable != 0 || deltaAccumulator != 0))
+                return false;
         }
     }
     return stream.good();
@@ -512,6 +508,8 @@ int main() {
     const auto stereo24NcwPath = root / L"native-stereo-24.ncw";
     const auto stereoDelta24NcwPath = root / L"native-stereo-delta-24.ncw";
     const auto stereoDelta24WideNcwPath = root / L"native-stereo-delta-24-wide.ncw";
+    const auto stereoDelta7NcwPath = root / L"native-stereo-delta-7.ncw";
+    const auto stereoDelta17NcwPath = root / L"native-stereo-delta-17.ncw";
     const auto stereo32NcwPath = root / L"native-stereo-32.ncw";
     const auto stereo32DeltaNcwPath = root / L"native-stereo-delta-32.ncw";
     const auto stereoFloatNcwPath = root / L"native-stereo-float.ncw";
@@ -637,6 +635,7 @@ int main() {
         return fail("could not write validated delta-packed NCW fixture");
 
     std::vector<std::vector<std::uint32_t>> stereo24(2);
+    std::vector<std::vector<std::uint32_t>> stereoDeltaOdd(2);
     std::vector<std::vector<std::uint32_t>> stereo32(2);
     std::vector<std::vector<std::uint32_t>> stereoFloat(2);
     std::vector<std::vector<std::uint32_t>> stereoFloatDelta(2);
@@ -662,6 +661,20 @@ int main() {
         nonFiniteFloat[0].push_back(leftBits);
         nonFiniteFloat[1].push_back(rightBits);
     }
+    std::int32_t oddLeft = -250000;
+    std::int32_t oddRight = 350000;
+    for (std::size_t i = 0; i < 520; ++i) {
+        stereoDeltaOdd[0].push_back(
+            static_cast<std::uint32_t>(oddLeft) & 0x00ffffffu);
+        stereoDeltaOdd[1].push_back(
+            static_cast<std::uint32_t>(oddRight) & 0x00ffffffu);
+        switch (i % 4u) {
+        case 0: oddLeft += 31; oddRight -= 63; break;
+        case 1: oddLeft -= 47; oddRight += 62; break;
+        case 2: oddLeft += 5;  oddRight -= 17; break;
+        default: oddLeft -= 2; oddRight += 8; break;
+        }
+    }
     stereoFloatDelta[0].assign(520, 0x3e800000u); // 0.25f
     stereoFloatDelta[1].assign(520, 0x3f000000u); // 0.5f
     std::uint32_t infinityBits = 0x7f800000u;
@@ -678,6 +691,10 @@ int main() {
                             stereo24, false, false, true) ||
         !writeNcwRawFixture(stereoDelta24WideNcwPath, 2, 24, 48000,
                             stereo24, false, false, true, 24) ||
+        !writeNcwRawFixture(stereoDelta7NcwPath, 2, 24, 48000,
+                            stereoDeltaOdd, false, false, true, 7) ||
+        !writeNcwRawFixture(stereoDelta17NcwPath, 2, 24, 48000,
+                            stereoDeltaOdd, false, false, true, 17) ||
         !writeNcwRawFixture(stereo32NcwPath, 2, 32, 96000, stereo32) ||
         !writeNcwRawFixture(stereo32DeltaNcwPath, 2, 32, 96000,
                             stereo32, false, false, true, 32) ||
@@ -1589,6 +1606,10 @@ int main() {
         !verifyNcwWords(stereoDelta24NcwPath, stereo24, 24,
                         AudioEncoding::Pcm24, 48000, false) ||
         !verifyNcwWords(stereoDelta24WideNcwPath, stereo24, 24,
+                        AudioEncoding::Pcm24, 48000, false) ||
+        !verifyNcwWords(stereoDelta7NcwPath, stereoDeltaOdd, 24,
+                        AudioEncoding::Pcm24, 48000, false) ||
+        !verifyNcwWords(stereoDelta17NcwPath, stereoDeltaOdd, 24,
                         AudioEncoding::Pcm24, 48000, false) ||
         !verifyNcwWords(stereo32NcwPath, stereo32, 32,
                         AudioEncoding::Pcm32, 96000, false) ||
