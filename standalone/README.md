@@ -34,8 +34,6 @@ For each source file, provide one isolated note recording with its full attack a
 
 No Python installation or package setup is required for the installed Standalone. The native worker validates supported source encodings and writes the measured synthesis parameters (partials, tuning, envelopes, residual-noise bands, stereo curves, decay and body-mode data), not the source PCM recordings. A JSON sidecar contains source names, SHA-256 hashes, key/velocity coverage and measurement summary. Note-only measurements retain FMVSTP3; manifest-based event/microphone data uses FMVSTP4. Presets are independent files; creating or loading one never overwrites the factory data.
 
-The generated `.fmpreset` stores the measured synthesis parameters (partials, tuning, envelopes, residual-noise bands, stereo curves, decay and body-mode data), not the source PCM recordings. A JSON sidecar contains source names, SHA-256 hashes, key/velocity coverage and measurement summary. Presets are independent files; creating or loading one never overwrites the factory data.
-
 ### Optional SFZ and Kontakt pitch mapping
 
 Static SFZ maps can be selected directly from the Measurement menu; their sample paths, root keys, key ranges and velocity ranges replace a separate CSV mapping. The native worker applies the supported static SFZ pitch/tune transforms and imports Kontakt zone metadata from a KSP-exported NKA map without SciPy or another Python dependency. Dynamic SFZ round-robin, sequence, random and switch behavior must be flattened before measurement.
