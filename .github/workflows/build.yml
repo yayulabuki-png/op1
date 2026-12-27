@@ -887,6 +887,8 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
 
       - name: Download Windows release candidate
         uses: actions/download-artifact@v4
@@ -910,14 +912,18 @@ jobs:
           }
           $releaseApproval = Get-Content 'release-approval.json' -Raw | ConvertFrom-Json
           $lgplApproval = $releaseApproval.public_binary_release.libsndfile_lgpl_2_1
-          $releaseCommit = (git rev-parse HEAD).Trim()
+          $approvalCommitFiles = @(git diff-tree --no-commit-id --name-only -r HEAD)
+          $reviewedCodeCommit = (git rev-parse HEAD^).Trim()
+          if ($approvalCommitFiles.Count -ne 1 -or $approvalCommitFiles[0] -ne 'release-approval.json') {
+            throw 'Public release blocked: the approval commit must change only release-approval.json, so the reviewed code cannot change with the approval.'
+          }
           if ($null -eq $lgplApproval -or
               $lgplApproval.status -ne 'approved' -or
               [string]::IsNullOrWhiteSpace([string]$lgplApproval.reviewer) -or
-              [string]$lgplApproval.evidence_url -notmatch '^https://\S+$' -or
-              $lgplApproval.reviewed_commit -ne $releaseCommit -or
+              $lgplApproval.evidence_url -notmatch '^https://\S+$' -or
+              $lgplApproval.reviewed_commit -ne $reviewedCodeCommit -or
               $lgplApproval.relinking_materials_verified -ne $true) {
-            throw "Public release blocked: obtain an evidence-backed LGPL-2.1 Section 6 review for commit $releaseCommit and verify relinking/source materials in release-approval.json."
+            throw "Public release blocked: obtain an evidence-backed LGPL-2.1 Section 6 review for code commit $reviewedCodeCommit and verify relinking/source materials in release-approval.json."
           }
           if (!(Test-Path 'LICENSE') -and !(Test-Path 'LICENSE.md')) {
             throw 'Public release blocked: confirm redistribution rights and add LICENSE or LICENSE.md first.'
