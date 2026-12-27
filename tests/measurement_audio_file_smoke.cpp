@@ -759,6 +759,31 @@ int main() {
     stereoFloatDelta[1].assign(520, 0x3f000000u); // 0.5f
     std::uint32_t infinityBits = 0x7f800000u;
     nonFiniteFloat[1][17] = infinityBits;
+
+    // Preserve edge-case IEEE-754 encodings exactly through the NCW float path:
+    // signed zero, subnormals, the normal/subnormal boundary, and finite extrema.
+    constexpr std::array<std::uint32_t, 7> leftFloatEdges = {
+        0x80000000u, // negative zero
+        0x00000001u, // smallest positive subnormal
+        0x80000001u, // smallest negative subnormal
+        0x7f7fffffu, // largest positive finite
+        0xff7fffffu, // largest negative finite
+        0x00800000u, // smallest positive normal
+        0x80800000u  // smallest negative normal
+    };
+    constexpr std::array<std::uint32_t, 7> rightFloatEdges = {
+        0x00000000u, // positive zero
+        0x007fffffu, // largest positive subnormal
+        0x807fffffu, // largest negative subnormal
+        0x3f800000u, // positive one
+        0xbf800000u, // negative one
+        0x7f000000u, // large finite positive
+        0xff000000u  // large finite negative
+    };
+    for (std::size_t index = 0; index < leftFloatEdges.size(); ++index) {
+        stereoFloat[0][index] = leftFloatEdges[index];
+        stereoFloat[1][index] = rightFloatEdges[index];
+    }
     laterNonFiniteFloat[0].assign(1024, 0x3e000000u); // 0.125f in block 0
     std::fill(laterNonFiniteFloat[0].begin() + 512,
               laterNonFiniteFloat[0].end(), 0x3f000000u); // 0.5f in block 1
@@ -1820,8 +1845,10 @@ int main() {
                         static_cast<double>(scaleBits);
                 }
                 const std::size_t sampleAt = index * 2u + channel;
-                if (!check(std::abs(decoded[sampleAt] - expected) < 1e-12,
-                           "NCW stereo sample normalization/interleave is wrong at frame " +
+                const bool zeroSignMatches = expected != 0.0 ||
+                    std::signbit(decoded[sampleAt]) == std::signbit(expected);
+                if (!check(decoded[sampleAt] == expected && zeroSignMatches,
+                           "NCW stereo sample normalization/interleave is not exact at frame " +
                                std::to_string(index) + ", channel " +
                                std::to_string(channel)))
                     return false;
