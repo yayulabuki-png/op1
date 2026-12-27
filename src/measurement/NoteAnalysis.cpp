@@ -333,13 +333,31 @@ bool analyzePartialTrajectories(
             }
 
             if (timeIndex == 0) {
-                double measuredPhase = 0.0;
+                // Match the reference analyzer: refine the first-trajectory
+                // peak against this exact time window before estimating its
+                // onset-referenced phase. Using the raw FFT-bin frequency here
+                // accumulates phase error proportional to the window offset,
+                // most noticeably on upper partials in long bass windows.
+                double phaseFrequency = picked.frequencyHz;
                 SignalAnalysisError phaseError;
+                const double phaseWindowSeconds =
+                    partialSpectrum.stopSeconds - partialSpectrum.startSeconds;
+                if (!refineFrequencyPeak(
+                        reader, result.analysisChannel, partialSpectrum,
+                        picked.frequencyHz, phaseFrequency,
+                        std::max(2.0 / std::max(phaseWindowSeconds, 0.03), 0.5),
+                        5, &phaseError, cancel) &&
+                    phaseError.code == "cancelled") {
+                    setError(error, phaseError.code.c_str(), phaseError.message);
+                    return false;
+                }
+
+                double measuredPhase = 0.0;
                 if (phaseAtFrequency(
                         reader, result.analysisChannel,
                         partialSpectrum.startSeconds,
                         partialSpectrum.stopSeconds,
-                        picked.frequencyHz, result.onsetSeconds,
+                        phaseFrequency, result.onsetSeconds,
                         measuredPhase, phaseError, cancel)) {
                     result.partials[h].phaseRadians = measuredPhase;
                 } else if (phaseError.code == "cancelled") {
