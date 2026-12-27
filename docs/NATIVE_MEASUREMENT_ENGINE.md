@@ -161,7 +161,7 @@ The report classification remains `diagnostic_only`. In particular, `acoustic_pa
 
 The native migration branch now also includes:
 
-- A bounded 512-frame NCW block reader for the validated PCM16/24/32 and float32 subset, including seek/read support and per-file diagnostics.
+- A bounded 512-frame NCW block reader for mono/stereo PCM16/24/32 and raw float32, plus signed integer delta blocks packed LSB-first at widths 2–32. Validated Mid/Side reconstruction is limited to PCM16/PCM24; float delta, float Mid/Side, and unvalidated header/channel/block variants are rejected. Seek/read support and per-file diagnostics are included.
 - A native importer for the shipped KSP Kontakt zone-map export, with sample-root containment, MIDI/velocity expansion, pitch resampling, actual progress totals, and an atomic `.kontaktbank` writer compatible with the runtime parser.
 - Python-free application package contents: the Standalone and VST3 packages carry the native worker and no longer copy Python measurement sources or requirements files.
 - A Windows CI job that restores the versioned Meta Piano factory-data artifact, removes Python launchers from PATH before CMake configuration, then builds, tests, validates, and packages the applications.
