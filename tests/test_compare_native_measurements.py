@@ -35,6 +35,138 @@ class VelocityLayerMappingTests(unittest.TestCase):
                     comparison.native_velocity_from_reference_layer(invalid)
 
 
+    def test_body_mode_contributor_cohort_is_hash_checked_and_compared_separately(self):
+        def make_reference_profile(midi, layer, file_name, source_hash):
+            return {
+                "file": file_name,
+                "midi": midi,
+                "velocity_layer": layer,
+                "sha256": source_hash,
+            }
+
+        selected_hash = hashlib.sha256(b"selected source audio").hexdigest()
+        contributor_profiles = []
+        contributor_native = []
+        source_hashes = {"selected.wav": selected_hash}
+        for layer in (2, 3, 4):
+            velocity = comparison.native_velocity_from_reference_layer(layer)
+            file_name = f"body-{layer}.wav"
+            source_hash = hashlib.sha256(file_name.encode("ascii")).hexdigest()
+            contributor_profiles.append(
+                make_reference_profile(61, layer, file_name, source_hash)
+            )
+            contributor_native.append({"midi": 61, "velocity": velocity})
+            source_hashes[file_name] = source_hash
+
+        reference_profile = make_reference_profile(
+            60, 2, "selected.wav", selected_hash
+        )
+        reference_profile.update({
+            "sample_rate": 48000,
+            "channels": 2,
+            "partials": [],
+            "partial_decay_fit_points": [],
+            "partial_decay_t20_fitted": [],
+            "body_mode_excitation": [0.2, 0.4],
+            "body_mode_stereo_balance": [-0.1, 0.3],
+        })
+        for field in comparison.SCALAR_FIELDS:
+            reference_profile[field] = 0.5
+        for field in comparison.ARRAY_FIELDS:
+            reference_profile[field] = [0.25, 0.75]
+
+        native_profile = {
+            "midi": 60,
+            "velocity": 48,
+            "sample_rate_hz": 48000,
+            "channels": 2,
+            "partials": [],
+            "body_mode_excitation": [0.2, 0.4],
+            "body_mode_stereo_balance": [-0.1, 0.3],
+        }
+        for field in comparison.SCALAR_FIELDS:
+            native_profile[field] = 0.5
+        for field in comparison.ARRAY_FIELDS:
+            native_profile[field] = [0.25, 0.75]
+
+        reference = {
+            "source_release": "test",
+            "source_zip_sha256": "test-source-archive",
+            "samples": [reference_profile, *contributor_profiles],
+        }
+        native = {
+            "format_version": 3,
+            "detailed_analysis_schema_version": 1,
+            "measurement_quality": {
+                "profiles": [native_profile, *contributor_native]
+            },
+            "source_sha256": source_hashes,
+            "body_mode_hz": [80.0, 500.0],
+            # A subset cannot be compared with the full-corpus decay median.
+            "body_mode_tau_s": [0.20, 0.15],
+        }
+        provenance = {
+            "source_release": "test",
+            "source_zip_sha256": "test-source-archive",
+            "body_modes_hz": [80.0, 500.0],
+            "body_mode_tau_s": [0.30, 0.25],
+        }
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            reference_path = root / "reference.json"
+            native_path = root / "native.json"
+            provenance_path = root / "provenance.json"
+            report_path = root / "report.json"
+            reference_path.write_text(json.dumps(reference), encoding="utf-8")
+            native_path.write_text(json.dumps(native), encoding="utf-8")
+            provenance_path.write_text(json.dumps(provenance), encoding="utf-8")
+
+            arguments = [
+                "compare_native_measurements.py",
+                "--reference", str(reference_path),
+                "--native-audit", str(native_path),
+                "--reference-provenance", str(provenance_path),
+                "--report", str(report_path),
+                "--selected-midi", "60",
+                "--selected-layers", "2",
+                "--body-mode-contributor-midi", "61",
+                "--body-mode-contributor-layers", "2,3,4",
+                "--expected-profiles", "1",
+            ]
+            with patch.object(sys, "argv", arguments):
+                with contextlib.redirect_stdout(io.StringIO()):
+                    exit_code = comparison.main()
+
+            report = json.loads(report_path.read_text(encoding="utf-8"))
+
+        self.assertEqual(exit_code, 0)
+        self.assertEqual(report["coverage"]["compared_profiles"], 1)
+        self.assertEqual(report["coverage"]["native_profiles_received"], 4)
+        self.assertEqual(report["coverage"]["expected_native_profiles"], 4)
+        self.assertEqual(report["coverage"]["matched_source_hashes"], 1)
+        self.assertEqual(
+            report["coverage"]["matched_body_mode_contributor_source_hashes"], 3
+        )
+        self.assertEqual(report["coverage"]["missing_body_mode_native_profiles"], [])
+        self.assertEqual(
+            report["body_mode_bank"]["frequency_axis_matches_within_0_001_hz"],
+            True,
+        )
+        self.assertEqual(
+            report["body_mode_bank"]["per_profile_body_arrays_compared"], True
+        )
+        self.assertEqual(
+            report["body_mode_bank"]["decay_tau_comparable_to_full_reference_corpus"],
+            False,
+        )
+        self.assertIsNone(report["body_mode_bank"]["decay_tau_error_seconds"])
+        self.assertEqual(report["structure_errors"], [])
+        self.assertEqual(report["exact_mismatches"], [])
+        self.assertEqual(
+            report["acceptance"]["structural_and_source_integrity"], "pass"
+        )
+
 class SelectedCorpusComparisonTests(unittest.TestCase):
     def test_reference_layer_matches_native_velocity_and_source_hash(self):
         source_name = "representative-note.wav"
