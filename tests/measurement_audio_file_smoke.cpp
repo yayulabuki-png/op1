@@ -271,7 +271,8 @@ bool writeNcwRawFixture(const std::filesystem::path& path,
                         std::uint16_t depth,
                         std::uint32_t sampleRate,
                         const std::vector<std::vector<std::uint32_t>>& source,
-                        bool floatingPoint = false) {
+                        bool floatingPoint = false,
+                        bool midSide = false) {
     constexpr std::uint32_t blockFrames = 512;
     const std::uint32_t bytesPerSample = depth / 8;
     if ((channels != 1 && channels != 2) ||
@@ -338,7 +339,9 @@ bool writeNcwRawFixture(const std::filesystem::path& path,
             writeLe32(stream, source[channel][firstFrame]);
             writeLe16(stream, static_cast<std::uint16_t>(
                 -static_cast<std::int16_t>(depth)));
-            writeLe16(stream, floatingPoint ? 0x2u : 0u);
+            const std::uint16_t channelFlags = static_cast<std::uint16_t>(
+                (floatingPoint ? 0x2u : 0u) | (midSide ? 0x1u : 0u));
+            writeLe16(stream, channelFlags);
             writeLe32(stream, 0);
 
             for (std::uint32_t frame = 0; frame < blockFrames; ++frame) {
@@ -440,6 +443,9 @@ int main() {
     const auto stereo32NcwPath = root / L"native-stereo-32.ncw";
     const auto stereoFloatNcwPath = root / L"native-stereo-float.ncw";
     const auto nonFiniteFloatNcwPath = root / L"native-non-finite-float.ncw";
+    const auto stereoMidSide24NcwPath = root / L"native-stereo-midside-24.ncw";
+    const auto stereoMidSideOverflowNcwPath = root / L"native-stereo-midside-overflow.ncw";
+    const auto stereoFloatMidSideNcwPath = root / L"native-stereo-float-midside.ncw";
     const auto changedMidSideChannel0Path = root / L"changed-midside-channel0.ncw";
     const auto changedMidSideNcwPath = root / L"changed-midside-layout.ncw";
     const auto badNcwSignaturePath = root / L"bad-signature.ncw";
@@ -581,12 +587,24 @@ int main() {
     std::uint32_t infinityBits = 0x7f800000u;
     nonFiniteFloat[1][17] = infinityBits;
 
+    std::vector<std::vector<std::uint32_t>> midSideOverflow(2);
+    for (std::size_t i = 0; i < 520; ++i) {
+        midSideOverflow[0].push_back(7000000u);
+        midSideOverflow[1].push_back(2000000u);
+    }
+
     if (!writeNcwRawFixture(stereo24NcwPath, 2, 24, 48000, stereo24) ||
         !writeNcwRawFixture(stereo32NcwPath, 2, 32, 96000, stereo32) ||
         !writeNcwRawFixture(stereoFloatNcwPath, 2, 32, 44100,
                             stereoFloat, true) ||
         !writeNcwRawFixture(nonFiniteFloatNcwPath, 2, 32, 44100,
                             nonFiniteFloat, true) ||
+        !writeNcwRawFixture(stereoMidSide24NcwPath, 2, 24, 48000,
+                            stereo24, false, true) ||
+        !writeNcwRawFixture(stereoMidSideOverflowNcwPath, 2, 24, 48000,
+                            midSideOverflow, false, true) ||
+        !writeNcwRawFixture(stereoFloatMidSideNcwPath, 2, 32, 44100,
+                            stereoFloat, true, true) ||
         // The second PCM24 block starts at 132 + 2 * (16 + 512 * 3).
         // Set Mid/Side on both channel headers only in that later block.
         !writeMutatedCopy(stereo24NcwPath, changedMidSideChannel0Path,
@@ -1494,6 +1512,45 @@ int main() {
                "NCW decoder accepted a Mid/Side layout change between block groups"))
         return 1;
     changedLayoutReader.reset();
+
+    auto midSideReader = AudioFileReader::open(stereoMidSide24NcwPath, error);
+    if (!check(midSideReader != nullptr,
+               "NCW reader rejected a validated stereo Mid/Side fixture: " +
+                   error.message))
+        return 1;
+    std::vector<double> midSideDecoded(520 * 2u);
+    std::uint64_t midSideFrames = 0;
+    if (!midSideReader->readFrames(
+            midSideDecoded.data(), 520, midSideFrames, error) ||
+        !check(midSideFrames == 520,
+               "NCW Mid/Side fixture returned an incorrect frame count"))
+        return fail("could not decode stereo NCW Mid/Side data: " + error.message);
+    for (std::size_t index : {0u, 257u, 511u, 512u, 519u}) {
+        const std::int64_t mid = static_cast<std::int32_t>(stereo24[0][index] << 8) >> 8;
+        const std::int64_t side = static_cast<std::int32_t>(stereo24[1][index] << 8) >> 8;
+        const double expectedLeft = static_cast<double>(mid + side) / 8388608.0;
+        const double expectedRight = static_cast<double>(mid - side) / 8388608.0;
+        if (!check(std::abs(midSideDecoded[index * 2u] - expectedLeft) < 1e-12 &&
+                   std::abs(midSideDecoded[index * 2u + 1u] - expectedRight) < 1e-12,
+                   "NCW Mid/Side reconstruction is incorrect at frame " +
+                       std::to_string(index)))
+            return 1;
+    }
+    midSideReader.reset();
+
+    auto midSideOverflowReader =
+        AudioFileReader::open(stereoMidSideOverflowNcwPath, error);
+    if (!check(midSideOverflowReader == nullptr &&
+               error.code == "ncw-mid-side-out-of-range",
+               "NCW Mid/Side decoder accepted reconstruction beyond PCM24"))
+        return 1;
+
+    auto floatMidSideReader =
+        AudioFileReader::open(stereoFloatMidSideNcwPath, error);
+    if (!check(floatMidSideReader == nullptr &&
+               error.code == "ncw-mid-side-float-unsupported",
+               "NCW decoder accepted unvalidated floating-point Mid/Side"))
+        return 1;
 
     auto nonFiniteFloatReader =
         AudioFileReader::open(nonFiniteFloatNcwPath, error);
