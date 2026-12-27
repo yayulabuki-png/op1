@@ -404,10 +404,23 @@ def main() -> int:
         mode_axes_match = all(
             error <= 1e-3 for error in frequency_errors
         )
-        decay_tau_comparable = (
+        full_reference_corpus_present = (
             len(native_profiles) == len(reference["samples"])
             and set(native_by_key) == set(all_reference_by_key)
+            and not comparison.hash_mismatches
         )
+        contributor_cohort_present = (
+            bool(body_mode_contributor_keys)
+            and not missing_body_mode_reference
+            and not missing_body_mode_native
+            and matched_body_mode_hashes == len(body_mode_contributor_keys)
+            and not comparison.hash_mismatches
+        )
+        body_mode_population_matches = (
+            full_reference_corpus_present or contributor_cohort_present
+        )
+        decay_tau_comparable = full_reference_corpus_present
+        body_arrays_comparable = mode_axes_match and body_mode_population_matches
         decay_errors = (
             [
                 abs(float(n) - float(r))
@@ -432,7 +445,8 @@ def main() -> int:
             } if decay_tau_comparable else None),
             "body_mode_contributor_profiles": len(body_mode_contributor_keys),
             "matched_body_mode_contributor_source_hashes": matched_body_mode_hashes,
-            "per_profile_body_arrays_compared": mode_axes_match,
+            "body_mode_selection_population_matches": body_mode_population_matches,
+            "per_profile_body_arrays_compared": body_arrays_comparable,
             "note": (
                 "The native modal frequency bank is selected from the supplied contributor profiles. "
                 "Use the same MIDI 48-84 / Meta Piano layer 2-4 cohort as the Python reference to "
@@ -440,7 +454,7 @@ def main() -> int:
                 "only when the native audit covers the complete reference corpus."
             ),
         }
-        if mode_axes_match:
+        if body_arrays_comparable:
             for key in joined:
                 ref_profile = reference_by_key[key]
                 native_profile = native_by_key[key]
