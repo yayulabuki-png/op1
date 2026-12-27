@@ -398,6 +398,18 @@ bool writeNcwRawFixture(const std::filesystem::path& path,
                             return false;
                         writeLe16(stream, static_cast<std::uint16_t>(
                             static_cast<std::int16_t>(delta)));
+                    } else if (deltaWidth == 24) {
+                        if (delta < -8388608ll || delta > 8388607ll)
+                            return false;
+                        const std::uint32_t packedDelta =
+                            static_cast<std::uint32_t>(
+                                static_cast<std::int32_t>(delta)) & 0x00ffffffu;
+                        const char bytes[3] = {
+                            static_cast<char>(packedDelta & 0xffu),
+                            static_cast<char>((packedDelta >> 8) & 0xffu),
+                            static_cast<char>((packedDelta >> 16) & 0xffu)
+                        };
+                        stream.write(bytes, sizeof(bytes));
                     } else {
                         if (delta < std::numeric_limits<std::int32_t>::min() ||
                             delta > std::numeric_limits<std::int32_t>::max())
