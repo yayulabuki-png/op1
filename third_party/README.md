@@ -30,4 +30,7 @@ appropriate relinkable application object files or a compliant shared-library
 strategy, as applicable) and corresponding source/rebuild materials must be
 verified before any public binary release. This repository has not yet
 established that acceptance gate; do not treat this notice as legal advice or
-as confirmation that the distribution obligations are complete.
+as confirmation that the distribution obligations are complete. The public
+release workflow enforces this as a hard gate and requires an explicit,
+evidence-backed approval plus verified relinking/source materials in
+`release-approval.json`.

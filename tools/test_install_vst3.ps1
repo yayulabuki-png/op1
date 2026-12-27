@@ -19,6 +19,16 @@ try {
     if (-not (Test-Path -LiteralPath $installedNotices -PathType Leaf)) {
         throw 'Installed VST3 bundle does not contain THIRD_PARTY_NOTICES.md.'
     }
+    $installedLicense = Join-Path $installed 'COPYING.libsndfile.txt'
+    if (-not (Test-Path -LiteralPath $installedLicense -PathType Leaf)) {
+        throw 'Installed VST3 bundle is missing the complete libsndfile LGPL license text.'
+    }
+    $sourceLicense = Resolve-Path (Join-Path $PSScriptRoot '..\third_party\libsndfile\COPYING')
+    $sourceLicenseHash = (Get-FileHash -LiteralPath $sourceLicense.Path -Algorithm SHA256).Hash
+    $installedLicenseHash = (Get-FileHash -LiteralPath $installedLicense -Algorithm SHA256).Hash
+    if ($sourceLicenseHash -ne $installedLicenseHash) {
+        throw 'Installed VST3 bundle libsndfile license text does not match the pinned source license.'
+    }
     $measurementResources = Join-Path $installed 'Contents/Resources'
     $installedWorker = Join-Path $measurementResources 'pure_piano_measurement_cli.exe'
     if (-not (Test-Path -LiteralPath $installedWorker -PathType Leaf)) {
@@ -44,8 +54,11 @@ try {
 
     $workerOutput = & $installedWorker --help 2>&1 | Out-String
     $workerExitCode = $LASTEXITCODE
-    if ($workerExitCode -ne 64 -or $workerOutput -notmatch 'PURE PIANO native measurement worker') {
-        throw "Installed native measurement worker did not start correctly (exit $workerExitCode). Output: $workerOutput"
+    if ($workerExitCode -ne 64 -or
+        $workerOutput -notmatch 'PURE PIANO native measurement worker' -or
+        $workerOutput -notmatch 'FLAC PCM16/PCM24/PCM32' -or
+        $workerOutput -notmatch 'validated standalone NCW subset') {
+        throw "Installed native measurement worker did not report its supported audio formats correctly (exit $workerExitCode). Output: $workerOutput"
     }
     $installedBinary = Get-ChildItem -LiteralPath (Join-Path $installed 'Contents') -Recurse -File |
         Where-Object { $_.Extension -eq '.vst3' } |

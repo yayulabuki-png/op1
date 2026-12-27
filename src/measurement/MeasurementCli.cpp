@@ -237,8 +237,10 @@ void printUsage() {
         << "PURE PIANO native measurement worker\n"
         << "Usage: pure_piano_measurement_cli --input <folder> --output <file.fmpreset> "
            "[--name <preset name>] [--mapping-csv <file.csv> | --sfz-map <file.sfz> | --kontakt-map <file.nka> | --manifest <file.json>] [--progress <file.json>]\n"
-        << "Supported input at this stage: lossless PCM/IEEE-float WAV, RF64, Wave64, "
-           "AIFF, AU and CAF with MIDI/velocity filenames, CSV, static SFZ, KSP-exported Kontakt zones, or multi-microphone note/event manifests.\n";
+        << "Supported audio: lossless PCM/IEEE-float WAV, RF64, Wave64, AIFF, AU and CAF; "
+           "native FLAC PCM16/PCM24/PCM32; validated standalone NCW subset. "
+           "Mapping: MIDI/velocity filenames, CSV, static SFZ, KSP-exported Kontakt zones, "
+           "or multi-microphone note/event manifests.\n";
 }
 
 bool parseArguments(int argc, wchar_t** argv, Arguments& args) {

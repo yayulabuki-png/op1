@@ -770,6 +770,20 @@ jobs:
             }
           }
 
+          # Confirm each package carries the exact full LGPL text corresponding
+          # to the pinned libsndfile source copy, not an abbreviated notice.
+          $licenseSourceHash = (Get-FileHash -LiteralPath 'third_party/libsndfile/COPYING' -Algorithm SHA256).Hash
+          foreach ($licensePath in @(
+            "$vst3Root/COPYING.libsndfile.txt",
+            'release-assets/verify-vst3/COPYING.libsndfile.txt',
+            'release-assets/verify-standalone/COPYING.libsndfile.txt'
+          )) {
+            $packagedLicenseHash = (Get-FileHash -LiteralPath $licensePath -Algorithm SHA256).Hash
+            if ($packagedLicenseHash -ne $licenseSourceHash) {
+              throw "Packaged libsndfile license does not match its source: $licensePath"
+            }
+          }
+
           # The shipped application is native-only. Reject accidental Python
           # sources, bytecode, requirements manifests, or legacy package trees.
           foreach ($packageRoot in @($vst3Root, 'release-assets/verify-standalone')) {
@@ -887,6 +901,21 @@ jobs:
         run: |
           if ($env:GITHUB_REF -ne 'refs/heads/main') {
             throw 'Public releases must be published from the main branch.'
+          }
+          # Static libsndfile linkage requires a documented LGPL-2.1 Section 6
+          # distribution/relinking review. An explicit, evidence-backed approval
+          # is required before public binary publication can proceed.
+          if (!(Test-Path 'release-approval.json')) {
+            throw 'Public release blocked: release-approval.json is missing.'
+          }
+          $releaseApproval = Get-Content 'release-approval.json' -Raw | ConvertFrom-Json
+          $lgplApproval = $releaseApproval.public_binary_release.libsndfile_lgpl_2_1
+          if ($null -eq $lgplApproval -or
+              $lgplApproval.status -ne 'approved' -or
+              [string]::IsNullOrWhiteSpace([string]$lgplApproval.reviewer) -or
+              [string]::IsNullOrWhiteSpace([string]$lgplApproval.evidence_url) -or
+              $lgplApproval.relinking_materials_verified -ne $true) {
+            throw 'Public release blocked: obtain an evidence-backed LGPL-2.1 Section 6 review and verify relinking/source materials in release-approval.json.'
           }
           if (!(Test-Path 'LICENSE') -and !(Test-Path 'LICENSE.md')) {
             throw 'Public release blocked: confirm redistribution rights and add LICENSE or LICENSE.md first.'

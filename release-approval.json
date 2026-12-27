@@ -1,0 +1,11 @@
+{
+  "public_binary_release": {
+    "libsndfile_lgpl_2_1": {
+      "status": "blocked",
+      "reviewer": "",
+      "evidence_url": "",
+      "relinking_materials_verified": false,
+      "note": "Do not change to approved until the LGPL-2.1 Section 6 review is complete and the applicable relinking/source-delivery materials have been independently verified."
+    }
+  }
+}
