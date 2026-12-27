@@ -804,6 +804,14 @@ jobs:
           }
           Write-Host "Native detailed audit: $audit"
 
+      - name: Test native/reference comparison contract
+        shell: pwsh
+        run: |
+          python -m unittest discover --start-directory tests --pattern test_compare_native_measurements.py --verbose
+          if ($LASTEXITCODE -ne 0) {
+            throw 'Native/reference comparison contract tests failed.'
+          }
+
       - name: Compare native metrics with Python reference
         shell: pwsh
         run: |
