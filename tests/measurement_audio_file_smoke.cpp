@@ -1630,13 +1630,32 @@ int main() {
 
         const std::size_t frameCount = words.front().size();
         std::vector<double> decoded(frameCount * 2u);
-        std::uint64_t decodedFrames = 0;
-        if (!sourceReader->readFrames(
-                decoded.data(), frameCount, decodedFrames, error))
-            return fail("could not read valid stereo NCW fixture: " + error.message), false;
-        if (!check(decodedFrames == frameCount &&
+        // Deliberately use uneven read sizes. The 244-frame request crosses
+        // the 512-frame boundary after the preceding requests total 266.
+        constexpr std::array<std::uint64_t, 7> readChunks = {
+            1u, 7u, 255u, 3u, 244u, 1u, 9u
+        };
+        std::size_t decodedAt = 0;
+        std::size_t chunkAt = 0;
+        while (decodedAt < frameCount) {
+            const std::uint64_t request = std::min<std::uint64_t>(
+                readChunks[chunkAt % readChunks.size()],
+                frameCount - decodedAt);
+            std::uint64_t decodedFrames = 0;
+            if (!sourceReader->readFrames(
+                    decoded.data() + decodedAt * 2u,
+                    request, decodedFrames, error))
+                return fail("could not read valid stereo NCW fixture in chunks: " +
+                            error.message), false;
+            if (!check(decodedFrames == request,
+                       "stereo NCW chunked read returned a short frame count"))
+                return false;
+            decodedAt += static_cast<std::size_t>(decodedFrames);
+            ++chunkAt;
+        }
+        if (!check(decodedAt == frameCount &&
                    sourceReader->tellFrame() == frameCount,
-                   "stereo NCW fixture returned an incorrect frame count"))
+                   "stereo NCW chunked read returned an incorrect total frame count"))
             return false;
 
         const std::uint64_t scaleBits = std::uint64_t{1} << (depth - 1u);
