@@ -1676,6 +1676,70 @@ int main() {
                 }
             }
         }
+
+        // Invalid reads and seeks must not disturb the reader's current frame.
+        if (!sourceReader->seekFrame(13, error))
+            return fail("could not position NCW reader for invalid-read tests: " +
+                        error.message), false;
+        std::uint64_t zeroFramesRead = 99;
+        if (!sourceReader->readFrames(
+                nullptr, 0, zeroFramesRead, error))
+            return fail("zero-frame NCW read should succeed: " + error.message), false;
+        if (!check(zeroFramesRead == 0 && error.code.empty() &&
+                   sourceReader->tellFrame() == 13,
+                   "zero-frame NCW read changed the reader position"))
+            return false;
+
+        std::uint64_t invalidFramesRead = 99;
+        if (!check(!sourceReader->readFrames(
+                       nullptr, 1, invalidFramesRead, error) &&
+                   error.code == "invalid-read-buffer" &&
+                   invalidFramesRead == 0 &&
+                   sourceReader->tellFrame() == 13,
+                   "invalid NCW buffer changed the reader position"))
+            return false;
+
+        double afterInvalidRead[2] {};
+        std::uint64_t recoveryFramesRead = 0;
+        if (!sourceReader->readFrames(
+                afterInvalidRead, 1, recoveryFramesRead, error))
+            return fail("NCW reader did not recover after invalid read: " +
+                        error.message), false;
+        if (!check(recoveryFramesRead == 1 &&
+                   std::abs(afterInvalidRead[0] - decoded[26]) < 1e-12 &&
+                   std::abs(afterInvalidRead[1] - decoded[27]) < 1e-12,
+                   "NCW reader returned wrong data after an invalid read"))
+            return false;
+
+        std::uint64_t overflowFramesRead = 99;
+        double overflowDestination = 0.0;
+        if (!check(!sourceReader->readFrames(
+                       &overflowDestination,
+                       std::numeric_limits<std::uint64_t>::max(),
+                       overflowFramesRead, error) &&
+                   error.code == "read-size-overflow" &&
+                   overflowFramesRead == 0 &&
+                   sourceReader->tellFrame() == 14,
+                   "oversized NCW read was not rejected without advancing"))
+            return false;
+
+        if (!check(!sourceReader->seekFrame(frameCount + 1u, error) &&
+                   error.code == "seek-out-of-range" &&
+                   sourceReader->tellFrame() == 14,
+                   "out-of-range NCW seek changed the current read position"))
+            return false;
+
+        if (!sourceReader->seekFrame(frameCount, error))
+            return fail("could not seek to end of NCW fixture: " +
+                        error.message), false;
+        double eofSamples[2] {};
+        std::uint64_t eofFramesRead = 99;
+        if (!sourceReader->readFrames(
+                eofSamples, 1, eofFramesRead, error))
+            return fail("NCW read at EOF should succeed: " + error.message), false;
+        if (!check(eofFramesRead == 0 && sourceReader->tellFrame() == frameCount,
+                   "NCW read at EOF advanced beyond the final frame"))
+            return false;
         return true;
     };
 
