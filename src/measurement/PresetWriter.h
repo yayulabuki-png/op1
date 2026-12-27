@@ -1,6 +1,7 @@
 #pragma once
 
 #include "src/measurement/NoteAnalysis.h"
+#include "src/engine/ParametricAcoustics.h"
 
 #include <cstdint>
 #include <filesystem>
@@ -17,6 +18,8 @@ struct PresetWriteOptions {
     std::string mappingFile;
     double elapsedSeconds = 0.0;
     std::vector<std::filesystem::path> sourceFiles;
+    std::vector<fmvst::AcousticEventRecord> acousticEvents;
+    std::vector<fmvst::AcousticMicrophoneProfile> microphones;
 };
 
 struct PresetWriteReport {
