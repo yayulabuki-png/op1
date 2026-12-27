@@ -1637,6 +1637,45 @@ int main() {
                     return false;
             }
         }
+
+        // Exercise independent seek/read windows at packed-bit offsets and on
+        // both sides of the 512-frame NCW block boundary. Compare against the
+        // full sequential decode above so every packing width uses one oracle.
+        constexpr std::size_t seekWindowFrames = 4;
+        const std::array<std::size_t, 9> seekStarts = {
+            1u, 7u, 255u, 509u, 510u, 511u, 512u, 513u, 517u
+        };
+        std::vector<double> seekWindow(seekWindowFrames * 2u);
+        for (const std::size_t start : seekStarts) {
+            if (!check(start + seekWindowFrames <= frameCount,
+                       "NCW random-access test window exceeds the fixture"))
+                return false;
+            if (!sourceReader->seekFrame(start, error))
+                return fail("could not seek within NCW packed fixture: " +
+                            error.message), false;
+            std::uint64_t seekFramesRead = 0;
+            if (!sourceReader->readFrames(
+                    seekWindow.data(), seekWindowFrames,
+                    seekFramesRead, error))
+                return fail("could not read NCW packed seek window: " +
+                            error.message), false;
+            if (!check(seekFramesRead == seekWindowFrames &&
+                       sourceReader->tellFrame() == start + seekWindowFrames,
+                       "NCW packed seek returned an incorrect frame count or position"))
+                return false;
+            for (std::size_t frame = 0; frame < seekWindowFrames; ++frame) {
+                for (std::size_t channel = 0; channel < 2; ++channel) {
+                    const double expected =
+                        decoded[(start + frame) * 2u + channel];
+                    const double actual = seekWindow[frame * 2u + channel];
+                    if (!check(std::abs(actual - expected) < 1e-12,
+                               "NCW packed seek/read mismatch at frame " +
+                                   std::to_string(start + frame) +
+                                   ", channel " + std::to_string(channel)))
+                        return false;
+                }
+            }
+        }
         return true;
     };
 
