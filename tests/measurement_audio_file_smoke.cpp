@@ -351,6 +351,7 @@ int main() {
     const auto unsupportedDepthNcwPath = root / L"unsupported-bit-depth.ncw";
     const auto badNcwWidthPath = root / L"unsupported-block-width.ncw";
     const auto badNcwFlagsPath = root / L"unsupported-channel-flags.ncw";
+    const auto badSecondBlockNcwPath = root / L"bad-second-block-signature.ncw";
 
     if (!writeWave(wavePath, 1, 16, 4800))
         return fail("could not write PCM16 WAV fixture");
@@ -436,7 +437,9 @@ int main() {
         !writeMutatedCopy(ncwPath, badNcwWidthPath, 140,
                           {0x00, 0x00}) ||
         !writeMutatedCopy(ncwPath, badNcwFlagsPath, 142,
-                          {0x04, 0x00}))
+                          {0x04, 0x00}) ||
+        !writeMutatedCopy(ncwPath, badSecondBlockNcwPath, 1172,
+                          {0x00}))
         return fail("could not create malformed NCW regression fixtures");
 
     std::vector<std::int16_t> deltaSamples(600);
@@ -1206,6 +1209,31 @@ int main() {
                    static_cast<double>(ncwSamples[513]) / 32768.0) < 1e-12,
                "native NCW random access across blocks returned wrong samples"))
         return 1;
+
+    if (!check(!ncw->seekFrame(601, error) &&
+               error.code == "seek-out-of-range" &&
+               ncw->tellFrame() == 514,
+               "out-of-range NCW seek changed the current read position"))
+        return 1;
+    if (!ncw->seekFrame(600, error))
+        return fail("could not seek to the NCW end-of-file position: " + error.message);
+    std::uint64_t eofFrames = 99;
+    if (!check(ncw->readFrames(nullptr, 0, eofFrames, error) &&
+               eofFrames == 0 && error.code.empty(),
+               "zero-frame NCW read should succeed without a destination buffer"))
+        return 1;
+    double eofSample = 0.0;
+    eofFrames = 99;
+    if (!check(ncw->readFrames(&eofSample, 1, eofFrames, error) &&
+               eofFrames == 0 && ncw->tellFrame() == 600,
+               "NCW read past EOF should return zero frames without advancing"))
+        return 1;
+    eofFrames = 99;
+    if (!check(!ncw->readFrames(nullptr, 1, eofFrames, error) &&
+               error.code == "invalid-read-buffer" &&
+               eofFrames == 0 && ncw->tellFrame() == 600,
+               "invalid NCW read buffer should fail without advancing"))
+        return 1;
     ncw.reset();
 
     auto deltaNcw = AudioFileReader::open(deltaNcwPath, error);
@@ -1227,6 +1255,23 @@ int main() {
             return 1;
     }
     deltaNcw.reset();
+
+    auto lateCorruptNcw = AudioFileReader::open(badSecondBlockNcwPath, error);
+    if (!check(lateCorruptNcw != nullptr,
+               "NCW reader should defer validation of later blocks until read: " +
+                   error.message))
+        return 1;
+    std::vector<double> lateCorruptSamples(600);
+    std::uint64_t lateCorruptFrames = 0;
+    if (!check(!lateCorruptNcw->readFrames(
+                   lateCorruptSamples.data(), lateCorruptSamples.size(),
+                   lateCorruptFrames, error) &&
+               error.code == "ncw-channel-signature-invalid" &&
+               lateCorruptFrames == 512 &&
+               lateCorruptNcw->tellFrame() == 512,
+               "NCW decoder did not stop at the first malformed later block"))
+        return 1;
+    lateCorruptNcw.reset();
 
     const auto expectNcwOpenFailure =
         [&error](const std::filesystem::path& path,
