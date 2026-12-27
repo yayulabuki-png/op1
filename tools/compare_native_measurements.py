@@ -76,6 +76,17 @@ def circular_error(left: float, right: float) -> float:
     return abs(math.atan2(math.sin(left - right), math.cos(left - right)))
 
 
+def native_velocity_from_reference_layer(layer: Any) -> int:
+    """Map Meta Piano's 1-4 velocity layer to the native midpoint velocity.
+
+    Profiles.cpp::measurementVelocityFromLayer uses layer * 32 - 16:
+    layers 1, 2, 3, 4 therefore become MIDI velocities 16, 48, 80, 112.
+    """
+    if isinstance(layer, bool) or not isinstance(layer, int) or not 1 <= layer <= 4:
+        raise ValueError(f"unsupported Meta Piano velocity layer: {layer!r}")
+    return layer * 32 - 16
+
+
 def percentile(values: list[float], percent: float) -> float | None:
     if not values:
         return None
@@ -252,14 +263,21 @@ def main() -> int:
         native_by_key[key] = profile
 
     reference_by_key: dict[tuple[int, int], dict[str, Any]] = {}
+    reference_layer_by_native_key: dict[tuple[int, int], int] = {}
     for sample in reference["samples"]:
-        key = (int(sample["midi"]), int(sample["velocity_layer"]))
+        midi = int(sample["midi"])
+        layer = int(sample["velocity_layer"])
+        native_velocity = native_velocity_from_reference_layer(layer)
+        key = (midi, native_velocity)
+        if key in reference_by_key:
+            raise ValueError(f"duplicate reference MIDI/native-velocity identity: {key}")
         reference_by_key[key] = sample
+        reference_layer_by_native_key[key] = layer
 
     source_hashes = native.get("source_sha256", {})
     selected_keys = sorted(native_by_key)
     missing_reference = [key for key in selected_keys if key not in reference_by_key]
-    missing_native = [key for key in reference_by_key if key in native_by_key]  # explicitly report joined coverage
+    missing_native = [key for key in reference_by_key if key not in native_by_key]
     joined = sorted(set(reference_by_key).intersection(native_by_key))
 
     for key in joined:
@@ -292,6 +310,7 @@ def main() -> int:
         comparison.compared_profiles == args.expected_profiles
         and len(native_profiles) == args.expected_profiles
         and not missing_reference
+        and not missing_native
         and not comparison.structure_errors
         and not comparison.hash_mismatches
     )
@@ -314,7 +333,12 @@ def main() -> int:
             "expected_profiles": args.expected_profiles,
             "compared_profiles": comparison.compared_profiles,
             "matched_source_hashes": comparison.matched_hashes,
+            "reference_layer_to_native_velocity": {
+                str(layer): native_velocity_from_reference_layer(layer)
+                for layer in range(1, 5)
+            },
             "missing_reference_profiles": [list(key) for key in missing_reference],
+            "missing_native_profiles": [list(key) for key in missing_native],
         },
         "source_hash_mismatches": comparison.hash_mismatches,
         "structure_errors": comparison.structure_errors,
