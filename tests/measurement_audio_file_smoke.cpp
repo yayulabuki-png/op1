@@ -359,7 +359,9 @@ bool writeNcwRawFixture(const std::filesystem::path& path,
             const auto sampleAt = [&](std::uint32_t frame) {
                 const std::size_t index = firstFrame + frame;
                 if (index >= frames)
-                    return std::int32_t{0};
+                    return deltaEncoded
+                        ? signedSample(source[channel].back())
+                        : std::int32_t{0};
                 return signedSample(source[channel][index]);
             };
 
