@@ -345,6 +345,12 @@ int main() {
     const auto outOfRangeNcwOffsetsPath = root / L"out-of-range-offsets.ncw";
     const auto badNcwBlockSignaturePath = root / L"bad-block-signature.ncw";
     const auto truncatedNcwPath = root / L"truncated-data.ncw";
+    const auto oversizedNcwPath = root / L"oversized-decoded-data.ncw";
+    const auto invalidRateNcwPath = root / L"invalid-sample-rate.ncw";
+    const auto emptyNcwPath = root / L"empty-frame-stream.ncw";
+    const auto unsupportedDepthNcwPath = root / L"unsupported-bit-depth.ncw";
+    const auto badNcwWidthPath = root / L"unsupported-block-width.ncw";
+    const auto badNcwFlagsPath = root / L"unsupported-channel-flags.ncw";
 
     if (!writeWave(wavePath, 1, 16, 4800))
         return fail("could not write PCM16 WAV fixture");
@@ -418,7 +424,19 @@ int main() {
                           {0xff, 0xff, 0xff, 0x7f}) ||
         !writeMutatedCopy(ncwPath, badNcwBlockSignaturePath, 132,
                           {0x00}) ||
-        !writeMutatedCopy(ncwPath, truncatedNcwPath, 0, {}, true))
+        !writeMutatedCopy(ncwPath, truncatedNcwPath, 0, {}, true) ||
+        !writeMutatedCopy(ncwPath, oversizedNcwPath, 16,
+                          {0xff, 0xff, 0xff, 0xff}) ||
+        !writeMutatedCopy(ncwPath, invalidRateNcwPath, 12,
+                          {0x01, 0xb8, 0x0b, 0x00}) ||
+        !writeMutatedCopy(ncwPath, emptyNcwPath, 16,
+                          {0x00, 0x00, 0x00, 0x00}) ||
+        !writeMutatedCopy(ncwPath, unsupportedDepthNcwPath, 10,
+                          {0x08, 0x00}) ||
+        !writeMutatedCopy(ncwPath, badNcwWidthPath, 140,
+                          {0x00, 0x00}) ||
+        !writeMutatedCopy(ncwPath, badNcwFlagsPath, 142,
+                          {0x04, 0x00}))
         return fail("could not create malformed NCW regression fixtures");
 
     std::vector<std::int16_t> deltaSamples(600);
@@ -1239,7 +1257,25 @@ int main() {
             "NCW decoder accepted a corrupt channel-block signature") ||
         !expectNcwOpenFailure(
             truncatedNcwPath, "ncw-data-region-truncated",
-            "NCW decoder accepted a truncated data region"))
+            "NCW decoder accepted a truncated data region") ||
+        !expectNcwOpenFailure(
+            oversizedNcwPath, "ncw-decoded-size-limit",
+            "NCW decoder accepted a stream above the decoded-byte limit") ||
+        !expectNcwOpenFailure(
+            invalidRateNcwPath, "ncw-audio-metadata-invalid",
+            "NCW decoder accepted an out-of-range sample rate") ||
+        !expectNcwOpenFailure(
+            emptyNcwPath, "ncw-audio-metadata-invalid",
+            "NCW decoder accepted an empty frame stream") ||
+        !expectNcwOpenFailure(
+            unsupportedDepthNcwPath, "ncw-bit-depth-unsupported",
+            "NCW decoder accepted an unsupported sample bit depth") ||
+        !expectNcwOpenFailure(
+            badNcwWidthPath, "ncw-block-width-unsupported",
+            "NCW decoder accepted an unsupported packed block width") ||
+        !expectNcwOpenFailure(
+            badNcwFlagsPath, "ncw-channel-flags-unsupported",
+            "NCW decoder accepted reserved channel flag bits"))
         return 1;
 
     std::filesystem::remove_all(root, filesystemError);
