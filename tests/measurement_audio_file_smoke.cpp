@@ -265,6 +265,104 @@ bool writeNcwFixture(const std::filesystem::path& path,
     return stream.good();
 }
 
+
+bool writeNcwRawFixture(const std::filesystem::path& path,
+                        std::uint16_t channels,
+                        std::uint16_t depth,
+                        std::uint32_t sampleRate,
+                        const std::vector<std::vector<std::uint32_t>>& source,
+                        bool floatingPoint = false) {
+    constexpr std::uint32_t blockFrames = 512;
+    const std::uint32_t bytesPerSample = depth / 8;
+    if ((channels != 1 && channels != 2) ||
+        (depth != 16 && depth != 24 && depth != 32) ||
+        sampleRate == 0 || source.size() != channels ||
+        (floatingPoint && depth != 32) || source.empty() ||
+        source.front().empty() || source.front().size() > 4 * blockFrames)
+        return false;
+    const std::size_t frames = source.front().size();
+    for (const auto& channel : source) {
+        if (channel.size() != frames)
+            return false;
+    }
+
+    const std::uint32_t blocks = static_cast<std::uint32_t>(
+        (frames + blockFrames - 1) / blockFrames);
+    const std::uint32_t tableOffset = 120;
+    const std::uint32_t channelBlockBytes =
+        16u + blockFrames * bytesPerSample;
+    const std::uint32_t groupBytes = channels * channelBlockBytes;
+    const std::uint32_t dataOffset =
+        tableOffset + (blocks + 1u) * 4u;
+    const std::uint32_t dataSize = blocks * groupBytes;
+
+    std::array<unsigned char, 120> header {};
+    const unsigned char signature[8] = {
+        0x01, 0xa8, 0x9e, 0xd6, 0x31, 0x01, 0x00, 0x00
+    };
+    std::copy(std::begin(signature), std::end(signature), header.begin());
+    auto put16 = [&header](std::size_t offset, std::uint16_t value) {
+        header[offset] = static_cast<unsigned char>(value & 0xffu);
+        header[offset + 1] = static_cast<unsigned char>((value >> 8) & 0xffu);
+    };
+    auto put32 = [&header](std::size_t offset, std::uint32_t value) {
+        for (unsigned i = 0; i < 4; ++i)
+            header[offset + i] =
+                static_cast<unsigned char>((value >> (8u * i)) & 0xffu);
+    };
+    put16(8, channels);
+    put16(10, depth);
+    put32(12, sampleRate);
+    put32(16, static_cast<std::uint32_t>(frames));
+    put32(20, tableOffset);
+    put32(24, dataOffset);
+    put32(28, dataSize);
+    put32(32, 0);
+
+    std::ofstream stream(path, std::ios::binary | std::ios::trunc);
+    if (!stream)
+        return false;
+    stream.write(reinterpret_cast<const char*>(header.data()),
+                 static_cast<std::streamsize>(header.size()));
+    for (std::uint32_t block = 0; block <= blocks; ++block)
+        writeLe32(stream, block * groupBytes);
+
+    const unsigned char blockSignature[4] = {
+        0x16, 0x0c, 0x9a, 0x3e
+    };
+    for (std::uint32_t block = 0; block < blocks; ++block) {
+        const std::size_t firstFrame =
+            static_cast<std::size_t>(block) * blockFrames;
+        for (std::uint32_t channel = 0; channel < channels; ++channel) {
+            stream.write(reinterpret_cast<const char*>(blockSignature), 4);
+            writeLe32(stream, source[channel][firstFrame]);
+            writeLe16(stream, static_cast<std::uint16_t>(
+                -static_cast<std::int16_t>(depth)));
+            writeLe16(stream, floatingPoint ? 0x2u : 0u);
+            writeLe32(stream, 0);
+
+            for (std::uint32_t frame = 0; frame < blockFrames; ++frame) {
+                const std::size_t index = firstFrame + frame;
+                const std::uint32_t value = index < frames
+                    ? source[channel][index] : 0u;
+                if (depth == 16) {
+                    writeLe16(stream, static_cast<std::uint16_t>(value));
+                } else if (depth == 24) {
+                    const char bytes[3] = {
+                        static_cast<char>(value & 0xffu),
+                        static_cast<char>((value >> 8) & 0xffu),
+                        static_cast<char>((value >> 16) & 0xffu)
+                    };
+                    stream.write(bytes, sizeof(bytes));
+                } else {
+                    writeLe32(stream, value);
+                }
+            }
+        }
+    }
+    return stream.good();
+}
+
 bool writeMutatedCopy(const std::filesystem::path& source,
                       const std::filesystem::path& destination,
                       std::uint64_t offset,
@@ -338,6 +436,10 @@ int main() {
     const auto flac32Path = root / L"lossless-native-32.flac";
     const auto ncwPath = root / L"native-raw.ncw";
     const auto deltaNcwPath = root / L"native-delta.ncw";
+    const auto stereo24NcwPath = root / L"native-stereo-24.ncw";
+    const auto stereo32NcwPath = root / L"native-stereo-32.ncw";
+    const auto stereoFloatNcwPath = root / L"native-stereo-float.ncw";
+    const auto nonFiniteFloatNcwPath = root / L"native-non-finite-float.ncw";
     const auto badNcwSignaturePath = root / L"bad-signature.ncw";
     const auto badNcwChannelsPath = root / L"bad-channels.ncw";
     const auto badNcwFormatPath = root / L"bad-format-word.ncw";
@@ -448,6 +550,42 @@ int main() {
             -5000 + static_cast<int>(i) * 13);
     if (!writeNcwFixture(deltaNcwPath, deltaSamples, true))
         return fail("could not write validated delta-packed NCW fixture");
+
+    std::vector<std::vector<std::uint32_t>> stereo24(2);
+    std::vector<std::vector<std::uint32_t>> stereo32(2);
+    std::vector<std::vector<std::uint32_t>> stereoFloat(2);
+    std::vector<std::vector<std::uint32_t>> nonFiniteFloat(2);
+    for (std::int32_t i = 0; i < 520; ++i) {
+        const std::int32_t left24 = -4000000 + i * 5000;
+        const std::int32_t right24 = 3500000 - i * 4000;
+        const std::int32_t left32 = -1000000000 + i * 1000000;
+        const std::int32_t right32 = 900000000 - i * 750000;
+        stereo24[0].push_back(static_cast<std::uint32_t>(left24) & 0x00ffffffu);
+        stereo24[1].push_back(static_cast<std::uint32_t>(right24) & 0x00ffffffu);
+        stereo32[0].push_back(static_cast<std::uint32_t>(left32));
+        stereo32[1].push_back(static_cast<std::uint32_t>(right32));
+
+        const float leftFloat = static_cast<float>(-0.75 + i * 0.002);
+        const float rightFloat = static_cast<float>(0.65 - i * 0.0015);
+        std::uint32_t leftBits = 0;
+        std::uint32_t rightBits = 0;
+        std::memcpy(&leftBits, &leftFloat, sizeof(leftBits));
+        std::memcpy(&rightBits, &rightFloat, sizeof(rightBits));
+        stereoFloat[0].push_back(leftBits);
+        stereoFloat[1].push_back(rightBits);
+        nonFiniteFloat[0].push_back(leftBits);
+        nonFiniteFloat[1].push_back(rightBits);
+    }
+    std::uint32_t infinityBits = 0x7f800000u;
+    nonFiniteFloat[1][17] = infinityBits;
+
+    if (!writeNcwRawFixture(stereo24NcwPath, 2, 24, 48000, stereo24) ||
+        !writeNcwRawFixture(stereo32NcwPath, 2, 32, 96000, stereo32) ||
+        !writeNcwRawFixture(stereoFloatNcwPath, 2, 32, 44100,
+                            stereoFloat, true) ||
+        !writeNcwRawFixture(nonFiniteFloatNcwPath, 2, 32, 44100,
+                            nonFiniteFloat, true))
+        return fail("could not write stereo PCM24/PCM32/float32 NCW fixtures");
 
     AudioFileError error;
     auto reader = AudioFileReader::open(wavePath, error);
@@ -1255,6 +1393,89 @@ int main() {
             return 1;
     }
     deltaNcw.reset();
+
+    const auto verifyNcwWords = [&](const std::filesystem::path& fixturePath,
+                                    const std::vector<std::vector<std::uint32_t>>& words,
+                                    std::uint32_t depth,
+                                    AudioEncoding expectedEncoding,
+                                    std::uint32_t expectedRate,
+                                    bool floatingPoint) {
+        auto sourceReader = AudioFileReader::open(fixturePath, error);
+        if (!check(sourceReader != nullptr,
+                   "native NCW reader rejected a valid stereo fixture: " +
+                       error.message))
+            return false;
+        const auto& sourceInfo = sourceReader->info();
+        if (!check(sourceInfo.channels == 2 && sourceInfo.bitsPerSample == depth &&
+                   sourceInfo.encoding == expectedEncoding &&
+                   sourceInfo.sampleRate == expectedRate &&
+                   sourceInfo.frames == words.front().size(),
+                   "native NCW stereo fixture metadata is incorrect"))
+            return false;
+
+        const std::size_t frameCount = words.front().size();
+        std::vector<double> decoded(frameCount * 2u);
+        std::uint64_t decodedFrames = 0;
+        if (!sourceReader->readFrames(
+                decoded.data(), frameCount, decodedFrames, error))
+            return fail("could not read valid stereo NCW fixture: " + error.message), false;
+        if (!check(decodedFrames == frameCount &&
+                   sourceReader->tellFrame() == frameCount,
+                   "stereo NCW fixture returned an incorrect frame count"))
+            return false;
+
+        const std::uint64_t scaleBits = std::uint64_t{1} << (depth - 1u);
+        for (std::size_t index : {0u, 1u, 257u, 511u, 512u, 519u}) {
+            for (std::size_t channel = 0; channel < 2; ++channel) {
+                double expected = 0.0;
+                if (floatingPoint) {
+                    float value = 0.0f;
+                    const std::uint32_t raw = words[channel][index];
+                    std::memcpy(&value, &raw, sizeof(value));
+                    expected = static_cast<double>(value);
+                } else {
+                    const std::uint32_t raw = words[channel][index];
+                    std::int64_t signedValue = 0;
+                    if (depth == 24) {
+                        const std::uint32_t extended =
+                            (raw & 0x00800000u) != 0
+                                ? (raw | 0xff000000u) : raw;
+                        std::int32_t converted = 0;
+                        std::memcpy(&converted, &extended, sizeof(converted));
+                        signedValue = converted;
+                    } else {
+                        std::int32_t converted = 0;
+                        std::memcpy(&converted, &raw, sizeof(converted));
+                        signedValue = converted;
+                    }
+                    expected = static_cast<double>(signedValue) /
+                        static_cast<double>(scaleBits);
+                }
+                const std::size_t sampleAt = index * 2u + channel;
+                if (!check(std::abs(decoded[sampleAt] - expected) < 1e-12,
+                           "NCW stereo sample normalization/interleave is wrong at frame " +
+                               std::to_string(index) + ", channel " +
+                               std::to_string(channel)))
+                    return false;
+            }
+        }
+        return true;
+    };
+
+    if (!verifyNcwWords(stereo24NcwPath, stereo24, 24,
+                        AudioEncoding::Pcm24, 48000, false) ||
+        !verifyNcwWords(stereo32NcwPath, stereo32, 32,
+                        AudioEncoding::Pcm32, 96000, false) ||
+        !verifyNcwWords(stereoFloatNcwPath, stereoFloat, 32,
+                        AudioEncoding::Float32, 44100, true))
+        return 1;
+
+    auto nonFiniteFloatReader =
+        AudioFileReader::open(nonFiniteFloatNcwPath, error);
+    if (!check(nonFiniteFloatReader == nullptr &&
+               error.code == "ncw-non-finite-sample",
+               "NCW float decoder accepted an infinite stereo sample"))
+        return 1;
 
     auto lateCorruptNcw = AudioFileReader::open(badSecondBlockNcwPath, error);
     if (!check(lateCorruptNcw != nullptr,
