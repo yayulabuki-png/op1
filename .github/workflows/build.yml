@@ -794,7 +794,7 @@ jobs:
           if (!(Test-Path -LiteralPath $modulePath -PathType Leaf)) {
             throw "Release VST3 module was not produced at the expected path: $modulePath"
           }
-          $bundle = Resolve-Path -LiteralPath $bundlePath
+          $bundle = Get-Item -LiteralPath $bundlePath
           Copy-Item -LiteralPath 'THIRD_PARTY_NOTICES.md' -Destination (Join-Path $bundle.FullName 'THIRD_PARTY_NOTICES.md')
           Copy-Item -LiteralPath 'third_party/libsndfile/COPYING' -Destination (Join-Path $bundle.FullName 'COPYING.libsndfile.txt')
 
@@ -815,7 +815,7 @@ jobs:
           if (!(Test-Path -LiteralPath $modulePath -PathType Leaf)) {
             throw "Release VST3 module was not produced at the expected path: $modulePath"
           }
-          $bundle = Resolve-Path -LiteralPath $bundlePath
+          $bundle = Get-Item -LiteralPath $bundlePath
 
           $binary = Get-ChildItem -Path $bundle.FullName -Recurse -File |
             Where-Object { $_.Extension -eq '.vst3' } |
