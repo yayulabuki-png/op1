@@ -45,6 +45,14 @@ void writeLe32(std::ostream& stream, std::uint32_t value) {
     stream.write(bytes, sizeof(bytes));
 }
 
+void writeBe16(std::ostream& stream, std::uint16_t value) {
+    const char bytes[2] = {
+        static_cast<char>((value >> 8) & 0xffu),
+        static_cast<char>(value & 0xffu)
+    };
+    stream.write(bytes, sizeof(bytes));
+}
+
 void writeBe32(std::ostream& stream, std::uint32_t value) {
     const char bytes[4] = {
         static_cast<char>((value >> 24) & 0xffu),
@@ -195,6 +203,48 @@ bool writePcm8ContainerFixture(
         const unsigned char byte = raw;
         stream.write(reinterpret_cast<const char*>(&byte), 1);
     }
+    return stream.good();
+}
+
+bool writeAiffPcm8Fixture(
+    const std::filesystem::path& path,
+    const std::vector<std::uint8_t>& rawSamples) {
+    if (rawSamples.empty() ||
+        rawSamples.size() > std::numeric_limits<std::uint32_t>::max())
+        return false;
+
+    const auto dataBytes = static_cast<std::uint32_t>(rawSamples.size());
+    const auto paddingBytes = dataBytes & 1u;
+    std::ofstream stream(path, std::ios::binary | std::ios::trunc);
+    if (!stream)
+        return false;
+
+    // AIFF stores 8-bit linear PCM as signed two's-complement samples.
+    // The 80-bit extended value below is the exact representation of 48 kHz.
+    static constexpr unsigned char sampleRate80[10] = {
+        0x40, 0x0e, 0xbb, 0x80, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00
+    };
+    stream.write("FORM", 4);
+    writeBe32(stream, 46u + dataBytes + paddingBytes);
+    stream.write("AIFF", 4);
+    stream.write("COMM", 4);
+    writeBe32(stream, 18u);
+    writeBe16(stream, 1u);
+    writeBe32(stream, dataBytes);
+    writeBe16(stream, 8u);
+    stream.write(reinterpret_cast<const char*>(sampleRate80),
+                 sizeof(sampleRate80));
+    stream.write("SSND", 4);
+    writeBe32(stream, 8u + dataBytes);
+    writeBe32(stream, 0u); // offset
+    writeBe32(stream, 0u); // block size
+
+    for (const std::uint8_t raw : rawSamples) {
+        const unsigned char byte = raw;
+        stream.write(reinterpret_cast<const char*>(&byte), 1);
+    }
+    if (paddingBytes != 0)
+        stream.put('\0');
     return stream.good();
 }
 
@@ -556,6 +606,7 @@ int main() {
     const auto wavePath = root / L"피아노-440.wav";
     const auto unsigned8WavePath = root / L"pcm-unsigned-8.wav";
     const auto signed8AuPath = root / L"pcm-signed-8.au";
+    const auto signed8AiffPath = root / L"pcm-signed-8.aiff";
     std::vector<std::uint8_t> pcm8RawSamples(256);
     for (std::size_t value = 0; value < pcm8RawSamples.size(); ++value)
         pcm8RawSamples[value] = static_cast<std::uint8_t>(value);
@@ -626,8 +677,9 @@ int main() {
     if (!writePcm8ContainerFixture(
             unsigned8WavePath, false, pcm8RawSamples) ||
         !writePcm8ContainerFixture(
-            signed8AuPath, true, pcm8RawSamples))
-        return fail("could not write unsigned WAV8 / signed AU8 fixtures");
+            signed8AuPath, true, pcm8RawSamples) ||
+        !writeAiffPcm8Fixture(signed8AiffPath, pcm8RawSamples))
+        return fail("could not write WAV unsigned8 / AU signed8 / AIFF signed8 fixtures");
     if (!writeWave(compandedPath, 7, 8, 256))
         return fail("could not write μ-law WAV fixture");
     if (!writeWave(fakeMp3Path, 1, 16, 128))
@@ -1634,6 +1686,9 @@ int main() {
             AudioEncoding::PcmUnsigned8, true) ||
         !verifyPcm8Container(
             signed8AuPath, AudioContainer::Au,
+            AudioEncoding::PcmSigned8, false) ||
+        !verifyPcm8Container(
+            signed8AiffPath, AudioContainer::Aiff,
             AudioEncoding::PcmSigned8, false))
         return 1;
 
