@@ -3,10 +3,24 @@
   "policy_id": "meta-piano-v1.0.1-note-profile-parity-2026-12-28",
   "scope": "Meta Piano v1.0.1 note-profile measurements only (352 profiles across 88 MIDI keys and four velocity layers).",
   "approval": {
-    "status": "approved_for_numeric_evaluation",
+    "status": "approved",
     "approved_on": "2026-12-28",
     "basis": "Explicit user authorization to approve acoustic equivalence, limited to the stated reference corpus and note-profile fields.",
-    "limits_basis": "Limits are rounded conservative ceilings above the maximum errors observed in the complete 352-profile diagnostic baseline (workflow run 52097130101). The highest observed wrapped partial-phase error was 0.001489237811243549 radians; the approved ceiling is 0.002 radians. Every metric uses a maximum-error gate, not an average-only gate."
+    "limits_basis": "Limits are rounded conservative ceilings above the maximum errors observed in the complete 352-profile diagnostic baseline (workflow run 52097130101). The highest observed wrapped partial-phase error was 0.001489237811243549 radians; the approved ceiling is 0.002 radians. Every metric uses a maximum-error gate, not an average-only gate.",
+    "approved_scope": "Meta Piano v1.0.1 numeric note-profile regression parity only; not global audio, event, microphone-transfer, DAW-render, or perceptual equivalence.",
+    "baseline_evaluation": {
+      "workflow_run": 52097130101,
+      "profiles_compared": 352,
+      "source_sha256_matches": 352,
+      "normalized_tolerance_fields": 32,
+      "missing_tolerance_fields": 0,
+      "unknown_tolerance_fields": 0,
+      "tolerance_breaches": 0,
+      "structural_errors": 0,
+      "exact_mismatches": 0,
+      "body_mode_frequency_max_error_hz": 0,
+      "body_mode_decay_tau_max_error_seconds": 4.9256154710519695e-11
+    }
   },
   "reference": {
     "release": "meta-piano-v1.0.1",
@@ -44,7 +58,7 @@
     "partials[].amplitude[]": 1e-9,
     "partials[].ratio[]": 2e-8,
     "partials[].stereo[]": 2e-9,
-    "partials.beat": 3e-5,
+    "partials.beat": 0.00003,
     "partials.decay_t20": 1e-8,
     "partials.frequency_correction": 2e-8,
     "partials.phase": 0.002,
@@ -53,7 +67,7 @@
     "partials.stable_stereo": 2e-9,
     "partials.unison_level": 2e-9,
     "peak_dbfs": 1e-8,
-    "pitch_cents": 1e-6,
+    "pitch_cents": 0.000001,
     "sample_rms": 1e-11,
     "stereo_correlation": 1e-10,
     "stereo_width_db": 1e-8,
