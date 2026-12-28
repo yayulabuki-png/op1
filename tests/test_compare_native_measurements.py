@@ -242,7 +242,7 @@ class ToleranceCoverageTests(unittest.TestCase):
         )
         policy = comparison.load_json(policy_path)
         limits = policy["max_abs_error"]
-        self.assertEqual(policy["approval"]["status"], "approved_for_numeric_evaluation")
+        self.assertEqual(policy["approval"]["status"], "approved")
         self.assertGreaterEqual(len(limits), 30)
         for field, tolerance in limits.items():
             with self.subTest(field=field):
