@@ -1,9 +1,13 @@
 # PURE PIANO Measurement Engine
 
-The measurement engine is a separate offline module. It does not run in the
-audio callback and does not modify the factory parameter bank. It converts
-user-owned lossless audio note recordings into versioned `.fmpreset` files that
-contain measured synthesis parameters only (no PCM audio).
+This directory contains the legacy Python reference/developer measurement
+workflow. It is retained for reference comparisons, factory-data generation,
+and development scripts; it is **not** launched by the shipped Standalone or
+VST3 applications. Those hosts launch the bundled native C++ worker
+`pure_piano_measurement_cli.exe` instead, with no Python runtime dependency.
+The Python CLI below can still be used deliberately for legacy comparisons
+and developer tooling. It converts authorized lossless audio into versioned
+`.fmpreset` files containing measured synthesis parameters (no PCM audio).
 
 ## Input audio
 
@@ -68,6 +72,21 @@ exported, provided you are authorized to render the instrument.
 
 ## Run
 
+### Host progress reporting
+
+The Windows Standalone and VST3 hosts open a dedicated native measurement progress window. The worker can publish atomic JSON snapshots with `--progress-file PATH`. Snapshots report the current stage and file, MIDI key/velocity, completed and total profiles, success/failure counts, elapsed time, estimated remaining time, and the latest diagnostic. The native window polls this small status file; it does not perform analysis or block the audio callback.
+
+Example:
+
+```powershell
+python -m measurement_engine.cli --input-dir .\\MyPianoSamples --output .\\Presets\\Warm-Upright.fmpreset --progress-file .\\Presets\\Warm-Upright.fmpreset.progress.json
+```
+
+The Python reference CLI can emit this same status format for legacy comparison
+runs. The shipped hosts launch the native C++ worker, which writes the status
+snapshots consumed by the native progress window; this Python module is not
+part of the packaged Standalone/VST3 runtime.
+
 Install the core measurement dependencies once:
 
 ```powershell
@@ -87,8 +106,9 @@ python -m measurement_engine.cli --input-dir .\\MyPianoSamples --mapping .\\samp
 
 When the source filenames follow a supported convention, omit `--mapping`.
 
-The app's Measurement menu runs this worker outside the real-time render
-callback. The CLI accepts `--workers N` (zero selects a RAM-aware automatic count;
+The shipped application's Measurement menu does not run this Python CLI; it
+runs the native C++ measurement worker outside the real-time render callback.
+For reference-only CLI use, this command accepts `--workers N` (zero selects a RAM-aware automatic count;
 one forces serial mode). CPU-heavy note analysis uses a bounded process pool
 with at most two queued tasks per worker. Automatic concurrency is capped at
 eight and reduced for large source files. Manifest loading retains paths and streaming SHA-256 hashes, not all source PCM payloads. Note, event and paired-microphone analysis use temporary file-backed float64 maps and chunked statistics rather than retaining complete decoded waveforms in RAM. The generated preset is loaded independently; the factory measured

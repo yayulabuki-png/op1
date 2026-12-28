@@ -120,3 +120,69 @@ of Iowa catalog and the institution for rights questions.
 
 See [docs/IOWA_STEINWAY_MODEL_B_PRESET.md](docs/IOWA_STEINWAY_MODEL_B_PRESET.md)
 for the measurement procedure and velocity-layer mapping.
+
+## libsndfile 1.2.2
+
+The native measurement worker statically links libsndfile 1.2.2, pinned to
+upstream commit `72f6af15e8f85157bd622ed45b979025828b7001`:
+
+- Project: https://github.com/libsndfile/libsndfile
+- Version: 1.2.2
+- License: GNU Lesser General Public License, version 2.1 or (at your option) any later version.
+- Full license text: `COPYING.libsndfile.txt` in this package; source copy:
+  [third_party/libsndfile/COPYING](third_party/libsndfile/COPYING).
+
+The `pure_piano_measurement_cli.exe` worker links the static
+`fmvst_measurement_audio` library, which links `SndFile::sndfile`. The worker
+is included in the Standalone and VST3 packages. libsndfile provides supported
+PCM/IEEE-float WAV, RF64, Wave64, AIFF, AU and CAF container decoding; FLAC is
+handled by the separately linked libFLAC decoder.
+
+**Important distribution notice:** the library is statically linked. Including
+this license text and notice does not by itself demonstrate compliance with
+LGPL-2.1 Section 6 or satisfy any applicable relinking obligations. The
+compliant relinking/source delivery method remains a release-acceptance gate;
+no public binary release should proceed until it has been reviewed and verified.
+
+
+## libFLAC
+
+The native measurement reader uses the Xiph.Org libFLAC stream decoder:
+
+- Project: https://github.com/xiph/flac
+- Version: 1.4.3
+- Pinned revision: 28e4f0528c76b296c561e922ba67d43751990599
+- License file at that revision: https://github.com/xiph/flac/blob/28e4f0528c76b296c561e922ba67d43751990599/COPYING.Xiph
+- License: BSD-style three-clause Xiph license
+
+The build statically links the native FLAC library with Ogg support, examples,
+tests, tools, documentation and the C++ wrapper disabled. The application uses
+the libFLAC stream decoder API for native FLAC files; Ogg FLAC is not enabled.
+
+### libFLAC Xiph license
+
+Copyright (C) 2000-2009 Josh Coalson
+Copyright (C) 2011-2023 Xiph.Org Foundation
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are met:
+
+- Redistributions of source code must retain the above copyright notice, this
+  list of conditions and the following disclaimer.
+- Redistributions in binary form must reproduce the above copyright notice,
+  this list of conditions and the following disclaimer in the documentation
+  and/or other materials provided with the distribution.
+- Neither the name of the Xiph.Org Foundation nor the names of its
+  contributors may be used to endorse or promote products derived from this
+  software without specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
+ARE DISCLAIMED. IN NO EVENT SHALL THE FOUNDATION OR CONTRIBUTORS BE LIABLE
+FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
+SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
+CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
+OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.

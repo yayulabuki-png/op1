@@ -4,13 +4,125 @@ project(PURE_PIANO VERSION 1.0.0 LANGUAGES CXX)
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
+include(CTest)
+
+if(WIN32)
+  enable_language(C)
+  include(FetchContent)
+  find_package(Git REQUIRED)
+
+  # Keep dependency-specific CMake options local to this function so they do
+  # not leak into PortAudio, the VST3 SDK, or the application targets.
+  function(fmvst_configure_native_measurement_audio)
+    # libsndfile 1.2.2 declares CMake 3.5 without a policy upper bound.
+    # CMake 4 removed that legacy compatibility mode, so select its 3.5
+    # policy baseline locally while configuring this third-party subproject.
+    set(CMAKE_POLICY_VERSION_MINIMUM 3.13)
+    # libsndfile invokes option(BUILD_TESTING); CMP0077 NEW prevents its
+    # subproject from writing the function-local OFF value into the parent
+    # cache, where it would silently disable this project's CTest targets.
+    cmake_policy(SET CMP0077 NEW)
+    set(BUILD_TESTING OFF)
+    set(BUILD_SHARED_LIBS OFF)
+    set(BUILD_PROGRAMS OFF)
+    set(BUILD_EXAMPLES OFF)
+    set(BUILD_REGTEST OFF)
+    set(ENABLE_CPACK OFF)
+    set(INSTALL_PKGCONFIG_MODULE OFF)
+    set(ENABLE_EXTERNAL_LIBS OFF)
+    set(ENABLE_MPEG OFF)
+
+    FetchContent_Declare(libsndfile
+      GIT_REPOSITORY https://github.com/libsndfile/libsndfile.git
+      GIT_TAG 1.2.2
+      GIT_SHALLOW TRUE
+    )
+    FetchContent_MakeAvailable(libsndfile)
+
+    # Build the native FLAC decoder only. Ogg FLAC and the optional command
+    # line tools/C++ wrappers/docs are not needed by the measurement reader.
+    function(fmvst_configure_native_flac)
+      set(CMAKE_POLICY_VERSION_MINIMUM 3.13)
+      # libFLAC uses option() for feature toggles. CMP0077 NEW keeps the
+      # normal variables below authoritative so WITH_OGG=OFF does not fall
+      # back to FindOgg merely because CMake's legacy policy default is used.
+      cmake_policy(SET CMP0077 NEW)
+      set(BUILD_CXXLIBS OFF)
+      set(BUILD_PROGRAMS OFF)
+      set(BUILD_EXAMPLES OFF)
+      set(BUILD_TESTING OFF)
+      set(BUILD_DOCS OFF)
+      set(BUILD_UTILS OFF)
+      set(WITH_OGG OFF)
+      set(BUILD_SHARED_LIBS OFF)
+      set(WITH_FORTIFY_SOURCE OFF)
+      set(WITH_STACK_PROTECTOR OFF)
+      set(INSTALL_MANPAGES OFF)
+      set(INSTALL_PKGCONFIG_MODULES OFF)
+      set(INSTALL_CMAKE_CONFIG_MODULE OFF)
+
+      # Keep these settings function-local. CMP0077 NEW makes the FLAC
+      # subproject's option() declarations honor the normal variables without
+      # writing over this repository's top-level BUILD_TESTING or
+      # BUILD_SHARED_LIBS cache entries.
+      FetchContent_Declare(flac
+        GIT_REPOSITORY https://github.com/xiph/flac.git
+        # GIT_SHALLOW only accepts named branches/tags; retain the exact
+        # audited commit SHA instead of allowing a floating release tag.
+        GIT_TAG 28e4f0528c76b296c561e922ba67d43751990599
+      )
+      FetchContent_MakeAvailable(flac)
+    endfunction()
+    fmvst_configure_native_flac()
+
+    add_library(fmvst_measurement_audio STATIC
+      "${CMAKE_CURRENT_SOURCE_DIR}/src/measurement/AudioFile.cpp"
+      "${CMAKE_CURRENT_SOURCE_DIR}/src/measurement/AcousticAnalysis.cpp"
+      "${CMAKE_CURRENT_SOURCE_DIR}/src/measurement/LibraryManifest.cpp"
+      "${CMAKE_CURRENT_SOURCE_DIR}/src/measurement/Profiles.cpp"
+      "${CMAKE_CURRENT_SOURCE_DIR}/src/measurement/SignalAnalysis.cpp"
+      "${CMAKE_CURRENT_SOURCE_DIR}/src/measurement/SpectralAnalysis.cpp"
+      "${CMAKE_CURRENT_SOURCE_DIR}/src/measurement/NoteAnalysis.cpp"
+      "${CMAKE_CURRENT_SOURCE_DIR}/src/measurement/PresetWriter.cpp"
+      "${CMAKE_CURRENT_SOURCE_DIR}/src/measurement/Sfz.cpp"
+      "${CMAKE_CURRENT_SOURCE_DIR}/src/measurement/KontaktMap.cpp"
+    )
+    target_compile_features(fmvst_measurement_audio PUBLIC cxx_std_17)
+    target_include_directories(fmvst_measurement_audio PUBLIC
+      "${CMAKE_CURRENT_SOURCE_DIR}"
+    )
+    target_link_libraries(fmvst_measurement_audio PUBLIC
+      SndFile::sndfile
+      FLAC::FLAC
+    )
+  endfunction()
+
+  fmvst_configure_native_measurement_audio()
+
+  add_executable(pure_piano_measurement_cli
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/measurement/MeasurementCli.cpp"
+  )
+  target_compile_features(pure_piano_measurement_cli PRIVATE cxx_std_17)
+  target_include_directories(pure_piano_measurement_cli PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}"
+  )
+  target_link_libraries(pure_piano_measurement_cli PRIVATE
+    fmvst_measurement_audio
+  )
+  if(MSVC)
+    # Native analysis keeps several fixed-size partial-trajectory work arrays
+    # on the worker's main thread stack. Reserve the same 8 MiB used by the
+    # large-model engine tests so a real library measurement cannot overflow
+    # the Windows executable's 1 MiB default stack.
+    target_link_options(pure_piano_measurement_cli PRIVATE "/STACK:8388608")
+  endif()
+endif()
+
+
 option(FMVST_BUILD_STANDALONE "Build the native Windows standalone piano app" ON)
 option(FMVST_ENABLE_ASIO "Build standalone with the Steinberg ASIO host API (requires ASIO SDK licensing)" OFF)
 
 if(WIN32 AND FMVST_BUILD_STANDALONE)
-  enable_language(C)
-  include(FetchContent)
-  find_package(Git REQUIRED)
   set(PA_BUILD_SHARED_LIBS OFF CACHE BOOL "" FORCE)
   set(PA_BUILD_TESTS OFF CACHE BOOL "" FORCE)
   set(PA_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
@@ -39,11 +151,14 @@ if(WIN32 AND FMVST_BUILD_STANDALONE)
   endif()
 endif()
 
-find_package(Python3 3.8 REQUIRED COMPONENTS Interpreter)
 set(FMVST_GENERATED_DATA_DIR "${CMAKE_CURRENT_BINARY_DIR}/generated-data")
 file(MAKE_DIRECTORY "${FMVST_GENERATED_DATA_DIR}")
 set(FMVST_META_PIANO_HEADER "${FMVST_GENERATED_DATA_DIR}/MetaPianoData.h")
 if(NOT EXISTS "${FMVST_META_PIANO_HEADER}")
+  # A build with a restored generated-data artifact does not need Python at
+  # configure or build time. Python is only a developer fallback for producing
+  # the pinned factory-data header after a cache/artifact miss.
+  find_package(Python3 3.8 REQUIRED COMPONENTS Interpreter)
   execute_process(
     COMMAND "${Python3_EXECUTABLE}"
             "${CMAKE_CURRENT_SOURCE_DIR}/tools/generate_meta_piano_data.py"
@@ -54,10 +169,11 @@ if(NOT EXISTS "${FMVST_META_PIANO_HEADER}")
             --measurements "${FMVST_GENERATED_DATA_DIR}/MetaPianoMeasurements.json"
     RESULT_VARIABLE FMVST_META_PIANO_RESULT
   )
-  if(NOT FMVST_META_PIANO_RESULT EQUAL 0)
+  if(NOT FMVST_META_PIANO_RESULT EQUAL 0 OR
+     NOT EXISTS "${FMVST_META_PIANO_HEADER}")
     message(FATAL_ERROR
-      "Failed to generate Meta Piano data. Install Python packages with "
-      "'python -m pip install numpy soundfile' and retry configure.")
+      "Meta Piano data generation failed. Restore the measured parameter-bank artifact "
+      "or install Python 3.8+ with numpy and soundfile for the developer fallback.")
   endif()
 endif()
 
@@ -194,7 +310,6 @@ if(FMVST_BUILD_VST3)
   endif()
 endif()
 
-include(CTest)
 if(BUILD_TESTING)
   add_executable(piano_engine_tests tests/engine_smoke.cpp)
   target_include_directories(piano_engine_tests PRIVATE
@@ -234,6 +349,99 @@ if(BUILD_TESTING)
   add_executable(piano_effects_tests tests/effects_smoke.cpp)
   target_include_directories(piano_effects_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
   add_test(NAME piano_effects_smoke COMMAND piano_effects_tests)
+
+  if(WIN32)
+    add_executable(piano_measurement_audio_tests
+      tests/measurement_audio_file_smoke.cpp
+    )
+    target_include_directories(piano_measurement_audio_tests PRIVATE
+      "${FMVST_GENERATED_DATA_DIR}"
+    )
+    target_link_libraries(piano_measurement_audio_tests PRIVATE
+      fmvst_measurement_audio
+    )
+    if(MSVC)
+      # The acoustic-analysis smoke path exercises the same large partial
+      # trajectory work arrays as the native measurement worker.
+      target_link_options(piano_measurement_audio_tests PRIVATE "/STACK:8388608")
+    endif()
+    add_test(NAME piano_measurement_audio_smoke
+      COMMAND piano_measurement_audio_tests
+    )
+
+    add_executable(piano_measurement_profiles_tests
+      tests/measurement_profiles_smoke.cpp
+    )
+    target_link_libraries(piano_measurement_profiles_tests PRIVATE
+      fmvst_measurement_audio
+    )
+    add_test(NAME piano_measurement_profiles_smoke
+      COMMAND piano_measurement_profiles_tests
+    )
+
+    add_executable(piano_measurement_acoustic_tests
+      tests/measurement_acoustic_smoke.cpp
+    )
+    target_link_libraries(piano_measurement_acoustic_tests PRIVATE
+      fmvst_measurement_audio
+    )
+    add_test(NAME piano_measurement_acoustic_smoke
+      COMMAND piano_measurement_acoustic_tests
+    )
+
+    add_executable(piano_measurement_manifest_tests
+      tests/measurement_manifest_smoke.cpp
+    )
+    target_link_libraries(piano_measurement_manifest_tests PRIVATE
+      fmvst_measurement_audio
+    )
+    add_test(NAME piano_measurement_manifest_smoke
+      COMMAND piano_measurement_manifest_tests
+    )
+
+    add_executable(piano_measurement_sfz_tests
+      tests/measurement_sfz_smoke.cpp
+    )
+    target_link_libraries(piano_measurement_sfz_tests PRIVATE
+      fmvst_measurement_audio
+    )
+    add_test(NAME piano_measurement_sfz_smoke
+      COMMAND piano_measurement_sfz_tests
+    )
+
+    add_executable(piano_measurement_kontakt_tests
+      tests/measurement_kontakt_smoke.cpp
+    )
+    target_include_directories(piano_measurement_kontakt_tests PRIVATE
+      "${CMAKE_CURRENT_SOURCE_DIR}"
+    )
+    target_link_libraries(piano_measurement_kontakt_tests PRIVATE
+      fmvst_measurement_audio
+    )
+    add_test(NAME piano_measurement_kontakt_smoke
+      COMMAND piano_measurement_kontakt_tests
+    )
+
+    add_executable(piano_measurement_cli_e2e
+      tests/measurement_cli_e2e.cpp
+    )
+    target_include_directories(piano_measurement_cli_e2e PRIVATE
+      "${CMAKE_CURRENT_SOURCE_DIR}"
+      "${FMVST_GENERATED_DATA_DIR}"
+    )
+    add_dependencies(piano_measurement_cli_e2e pure_piano_measurement_cli)
+    if(MSVC)
+      # The E2E verifier reads the large native preset and playback-bank
+      # structures on its own stack, independently of the CLI worker process.
+      target_link_options(piano_measurement_cli_e2e PRIVATE "/STACK:8388608")
+    endif()
+    add_test(NAME piano_measurement_cli_e2e
+      COMMAND piano_measurement_cli_e2e
+        "$<TARGET_FILE:pure_piano_measurement_cli>"
+    )
+    set_tests_properties(piano_measurement_cli_e2e PROPERTIES TIMEOUT 150)
+
+  endif()
 
   add_executable(piano_parametric_acoustics_tests tests/parametric_acoustics_smoke.cpp)
   target_include_directories(piano_parametric_acoustics_tests PRIVATE

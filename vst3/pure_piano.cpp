@@ -14,6 +14,7 @@
 #include "src/engine/Piano.h"
 #include "src/dsp/Effects.h"
 #include "src/ui/MeasurementPicker.h"
+#include "src/ui/MeasurementProgressWindow.h"
 
 #include <algorithm>
 #include <array>
@@ -1426,23 +1427,41 @@ private:
             return;
         const bool hasMapping = !mapping.empty();
 
+        std::filesystem::path progressPath = output;
+        progressPath += L".progress.json";
+        DeleteFileW(progressPath.c_str());
+        std::filesystem::path cancelPath = progressPath;
+        cancelPath += L".cancel";
+        DeleteFileW(cancelPath.c_str());
         const auto resources = resourcesDirectory();
-        const auto script = resources / L"measurement_engine" / L"cli.py";
-        if (resources.empty() || !std::filesystem::exists(script)) {
+        const auto nativeWorker = resources / L"pure_piano_measurement_cli.exe";
+        const auto mappingExtension = mapping.extension();
+        const bool useSfzMap = mappingExtension == L".sfz" ||
+            mappingExtension == L".SFZ";
+        const bool useKontaktMap = mappingExtension == L".nka" ||
+            mappingExtension == L".NKA";
+        const bool nativeMappingSupported = !hasMapping ||
+            mappingExtension == L".csv" || mappingExtension == L".CSV" ||
+            useSfzMap || useKontaktMap;
+        const bool useNativeWorker = !resources.empty() &&
+            std::filesystem::exists(nativeWorker) && nativeMappingSupported;
+        if (!useNativeWorker) {
             MessageBoxW(hwnd_,
-                L"The measurement worker is missing from the VST3 bundle. Reinstall the complete VST3 package.",
+                L"The bundled native measurement worker is missing or the selected mapping format is unsupported. Reinstall the complete VST3 package or select filename, CSV, SFZ, or the shipped KSP Kontakt zone map.",
                 L"PURE PIANO Measurement", MB_OK | MB_ICONERROR);
             return;
         }
-        std::wstring python = findExecutable(L"python.exe");
-        const bool useLauncher = python.empty();
-        if (useLauncher)
-            python = findExecutable(L"py.exe");
-        if (python.empty()) {
-            MessageBoxW(hwnd_,
-                L"Python 3 was not found. Install Python 3.8+ and the measurement requirements shipped with the VST3 package.",
-                L"PURE PIANO Measurement", MB_OK | MB_ICONWARNING);
-            return;
+
+        std::wstring workerProgram = nativeWorker.wstring();
+        std::wstring command = quoteArgument(workerProgram);
+        command += L" --input " + quoteArgument(inputFolder.wstring());
+        command += L" --output " + quoteArgument(output.wstring());
+        command += L" --name " + quoteArgument(output.stem().wstring());
+        command += L" --progress " + quoteArgument(progressPath.wstring());
+        if (hasMapping) {
+            command += useKontaktMap ? L" --kontakt-map " :
+                (useSfzMap ? L" --sfz-map " : L" --mapping-csv ");
+            command += quoteArgument(mapping.wstring());
         }
 
         measurementOutputPath_ = output;
@@ -1462,31 +1481,17 @@ private:
             startup.hStdError = log;
         }
 
-        std::wstring command = quoteArgument(python);
-        command += useLauncher ? L" -3 " : L" ";
-        command += quoteArgument(script.wstring());
-        command += L" --input-dir " + quoteArgument(inputFolder.wstring());
-        command += L" --output " + quoteArgument(output.wstring());
-        command += L" --name " + quoteArgument(output.stem().wstring());
-        if (hasMapping) {
-            const auto extension = mapping.extension();
-            command += ((extension == L".nka" || extension == L".NKA")
-                ? L" --kontakt-map "
-                : ((extension == L".sfz" || extension == L".SFZ")
-                    ? L" --sfz-map " : L" --mapping "));
-            command += quoteArgument(mapping.wstring());
-        }
         std::vector<wchar_t> mutableCommand(command.begin(), command.end());
         mutableCommand.push_back(L'\0');
 
         PROCESS_INFORMATION process {};
         const BOOL created = CreateProcessW(
-            python.c_str(), mutableCommand.data(), nullptr, nullptr,
+            workerProgram.c_str(), mutableCommand.data(), nullptr, nullptr,
             log != INVALID_HANDLE_VALUE, CREATE_NO_WINDOW, nullptr,
-            resources.c_str(), &startup, &process);
-        if (log != INVALID_HANDLE_VALUE)
+            resources.c_str(), &startup, &process);        if (log != INVALID_HANDLE_VALUE)
             CloseHandle(log);
         if (!created) {
+            measurementProgressWindow_.close();
             setStatus(L"Could not launch the offline measurement engine.");
             return;
         }
@@ -1496,6 +1501,7 @@ private:
         const std::wstring progress =
             L"Measuring library: " + inputFolder.filename().wstring();
         setStatus(progress.c_str());
+        measurementProgressWindow_.show(hwnd_, progressPath, L"PURE PIANO  ·  Measurement", useNativeWorker);
     }
 
     void pollMeasurement() {
@@ -1505,8 +1511,18 @@ private:
         GetExitCodeProcess(measurementProcess_, &measurementExitCode_);
         CloseHandle(measurementProcess_);
         measurementProcess_ = nullptr;
+        if (measurementExitCode_ == 5) {
+            setStatus(L"Measurement cancelled; the previous tone remains active.");
+            measurementProgressWindow_.setHostResult(
+                L"Measurement cancelled. The existing preset was not changed.",
+                false);
+            return;
+        }
         if (measurementExitCode_ != 0) {
             setStatus(L"Measurement failed. Review measurement-engine-vst3.log.");
+            measurementProgressWindow_.setHostResult(
+                L"Audio measurement failed. Check measurement-engine-vst3.log next to the chosen preset.",
+                true);
             MessageBoxW(hwnd_,
                 L"Audio measurement failed. Check measurement-engine-vst3.log next to the chosen preset.",
                 L"PURE PIANO Measurement", MB_OK | MB_ICONWARNING);
@@ -1516,12 +1532,15 @@ private:
         if (!processor_->loadMeasuredPresetFromFile(measurementOutputPath_, &error)) {
             setStatus(L"Preset was generated but could not be activated.");
             const std::wstring detail(error.begin(), error.end());
+            measurementProgressWindow_.setHostResult(detail, true);
             MessageBoxW(hwnd_, detail.c_str(), L"PURE PIANO Measurement",
                         MB_OK | MB_ICONERROR);
             return;
         }
-        setStatus((L"Measured tone active: " +
-                   measurementOutputPath_.filename().wstring()).c_str());
+        const std::wstring status = L"Measured tone active: " +
+            measurementOutputPath_.filename().wstring();
+        setStatus(status.c_str());
+        measurementProgressWindow_.setHostResult(status, false);
     }
 
     void setStatus(const wchar_t* text) {
@@ -1870,6 +1889,7 @@ private:
     DWORD measurementExitCode_ = STILL_ACTIVE;
     std::filesystem::path measurementOutputPath_;
     std::filesystem::path measurementLogPath_;
+    measurement_ui::ProgressWindow measurementProgressWindow_;
     std::filesystem::path lastMeasurementFolder_;
 };
 

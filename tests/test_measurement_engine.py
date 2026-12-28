@@ -21,9 +21,61 @@ import soundfile as sf
 from tools import generate_meta_piano_data as analysis
 
 from measurement_engine.cli import (
-    canonical_filename, discover_profiles, infer_mapping, normalize_layer, normalize_velocity, SUPPORTED, bounded_process_map, main as measurement_main,
+    canonical_filename, discover_profiles, infer_mapping, normalize_layer, normalize_velocity, SUPPORTED, bounded_process_map, ProgressReporter, main as measurement_main,
 )
 from measurement_engine.preset import MAGIC, write_preset
+
+
+class MeasurementProgressReporterTests(unittest.TestCase):
+    def test_progress_snapshots_track_file_counts_and_eta(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "measurement-progress.json"
+            progress = ProgressReporter(path)
+            progress.update("Scanning library", "Checking selected folder")
+            progress.begin_profiles(4)
+            progress.profile_completed("C3_vel40.wav", 48, 40, True)
+            progress.profile_completed("C3_vel80.wav", 48, 80, True)
+            snapshot = json.loads(path.read_text(encoding="utf-8"))
+
+            self.assertEqual(snapshot["stage"], "Analyzing note recordings")
+            self.assertEqual(snapshot["current_file"], "C3_vel80.wav")
+            self.assertEqual(snapshot["completed"], 2)
+            self.assertEqual(snapshot["total"], 4)
+            self.assertEqual(snapshot["successes"], 2)
+            self.assertEqual(snapshot["failures"], 0)
+            self.assertEqual(snapshot["midi"], 48)
+            self.assertEqual(snapshot["velocity"], 80)
+            self.assertGreaterEqual(snapshot["elapsed_seconds"], 0.0)
+            self.assertGreaterEqual(snapshot["remaining_seconds"], 0.0)
+            self.assertFalse(snapshot["terminal"])
+            self.assertEqual(list(Path(directory).iterdir()), [path])
+
+    def test_progress_failure_is_terminal_and_keeps_diagnostic(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "measurement-progress.json"
+            progress = ProgressReporter(path)
+            progress.fail("bad sample: unsupported audio subtype")
+            snapshot = json.loads(path.read_text(encoding="utf-8"))
+
+            self.assertEqual(snapshot["stage"], "Failed")
+            self.assertEqual(
+                snapshot["message"], "bad sample: unsupported audio subtype"
+            )
+            self.assertTrue(snapshot["terminal"])
+            self.assertTrue(snapshot["failed"])
+
+    def test_progress_completion_marks_output_path(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "measurement-progress.json"
+            progress = ProgressReporter(path)
+            progress.begin_profiles(0)
+            progress.complete("Preset saved: MyPiano.fmpreset")
+            snapshot = json.loads(path.read_text(encoding="utf-8"))
+
+            self.assertEqual(snapshot["stage"], "Complete")
+            self.assertEqual(snapshot["message"], "Preset saved: MyPiano.fmpreset")
+            self.assertTrue(snapshot["terminal"])
+            self.assertFalse(snapshot["failed"])
 
 
 class BoundedProcessMapTests(unittest.TestCase):

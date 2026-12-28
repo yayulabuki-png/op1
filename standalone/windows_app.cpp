@@ -18,6 +18,7 @@
 #include "src/engine/Piano.h"
 #include "src/dsp/Effects.h"
 #include "src/ui/MeasurementPicker.h"
+#include "src/ui/MeasurementProgressWindow.h"
 
 #include <algorithm>
 #include <array>
@@ -1312,24 +1313,27 @@ private:
     }
 
     static std::wstring quoteProcessArgument(const std::wstring& value) {
+        // Follow the Windows argv quoting rules: backslashes immediately
+        // before a quote are doubled, and trailing backslashes are doubled
+        // so a folder path cannot escape its closing quote.
         std::wstring quoted = L"\"";
+        std::size_t slashes = 0;
         for (wchar_t character : value) {
-            if (character == L'\"')
-                quoted += L'\\';
-            quoted += character;
+            if (character == L'\\') {
+                ++slashes;
+            } else if (character == L'\"') {
+                quoted.append(slashes * 2 + 1, L'\\');
+                quoted.push_back(L'\"');
+                slashes = 0;
+            } else {
+                quoted.append(slashes, L'\\');
+                slashes = 0;
+                quoted.push_back(character);
+            }
         }
-        quoted += L'\"';
+        quoted.append(slashes * 2, L'\\');
+        quoted.push_back(L'\"');
         return quoted;
-    }
-
-    static std::wstring findExecutableOnPath(const wchar_t* name) {
-        std::vector<wchar_t> buffer(32768, L'\0');
-        const DWORD length = SearchPathW(
-            nullptr, name, nullptr, static_cast<DWORD>(buffer.size()),
-            buffer.data(), nullptr);
-        if (length == 0 || length >= buffer.size())
-            return {};
-        return std::wstring(buffer.data(), length);
     }
 
     void beginMeasurementWorkflow() {
@@ -1391,14 +1395,37 @@ private:
         const std::filesystem::path folderCopy = inputFolder;
         const std::filesystem::path mappingCopy = mapping;
         const std::filesystem::path outputCopy = output;
+        std::filesystem::path progressPath = outputCopy;
+        progressPath += L".progress.json";
+        DeleteFileW(progressPath.c_str());
+        std::filesystem::path cancelPath = progressPath;
+        cancelPath += L".cancel";
+        DeleteFileW(cancelPath.c_str());
         const bool useMapping = hasMapping;
         const bool useKontaktMap = useMapping &&
             (mapping.extension() == L".nka" || mapping.extension() == L".NKA");
         const bool useSfzMap = useMapping &&
             (mapping.extension() == L".sfz" || mapping.extension() == L".SFZ");
+        const bool nativeMappingSupported = !useMapping ||
+            mapping.extension() == L".csv" || mapping.extension() == L".CSV" ||
+            useSfzMap || useKontaktMap;
+        std::vector<wchar_t> executableForUi(32768, L'\\0');
+        const DWORD executableLengthForUi = GetModuleFileNameW(
+            nullptr, executableForUi.data(),
+            static_cast<DWORD>(executableForUi.size()));
+        const std::filesystem::path appDirectoryForUi =
+            executableLengthForUi == 0 ||
+            executableLengthForUi >= executableForUi.size()
+                ? std::filesystem::current_path()
+                : std::filesystem::path(
+                    std::wstring(executableForUi.data(), executableLengthForUi)).parent_path();
+        const bool canCancelMeasurement =
+            nativeMappingSupported &&
+            std::filesystem::exists(
+                appDirectoryForUi / L"pure_piano_measurement_cli.exe");
 
         measurementWorker = std::thread([this, folderCopy, mappingCopy,
-                                         outputCopy, useMapping, useKontaktMap, useSfzMap] {
+                                         outputCopy, progressPath, useMapping, useKontaktMap, useSfzMap] {
             DWORD exitCode = 1;
             DWORD launchError = ERROR_SUCCESS;
             const std::filesystem::path executablePath = [] {
@@ -1411,17 +1438,34 @@ private:
             }();
             const std::filesystem::path appDirectory = executablePath.empty()
                 ? std::filesystem::current_path() : executablePath.parent_path();
-            const std::filesystem::path script =
-                appDirectory / L"measurement_engine" / L"cli.py";
+            const std::filesystem::path nativeWorker =
+                appDirectory / L"pure_piano_measurement_cli.exe";
             const std::filesystem::path logPath =
                 appDirectory / L"measurement-engine.log";
+            const auto mappingExtension = mappingCopy.extension();
+            const bool nativeMappingSupported = !useMapping ||
+                mappingExtension == L".csv" || mappingExtension == L".CSV" ||
+                useSfzMap || useKontaktMap;
+            const bool useNativeWorker =
+                std::filesystem::exists(nativeWorker) && nativeMappingSupported;
 
-            std::wstring python = findExecutableOnPath(L"python.exe");
-            const bool usePythonLauncher = python.empty();
-            if (usePythonLauncher)
-                python = findExecutableOnPath(L"py.exe");
+            std::wstring workerProgram;
+            std::wstring command;
+            if (useNativeWorker) {
+                workerProgram = nativeWorker.wstring();
+                command = quoteProcessArgument(workerProgram);
+                command += L" --input " + quoteProcessArgument(folderCopy.wstring());
+                command += L" --output " + quoteProcessArgument(outputCopy.wstring());
+                command += L" --name " + quoteProcessArgument(outputCopy.stem().wstring());
+                command += L" --progress " + quoteProcessArgument(progressPath.wstring());
+                if (useMapping) {
+                    command += useKontaktMap ? L" --kontakt-map " :
+                        (useSfzMap ? L" --sfz-map " : L" --mapping-csv ");
+                    command += quoteProcessArgument(mappingCopy.wstring());
+                }
+            }
 
-            if (python.empty() || !std::filesystem::exists(script)) {
+            if (workerProgram.empty()) {
                 launchError = ERROR_FILE_NOT_FOUND;
             } else {
                 SECURITY_ATTRIBUTES security {};
@@ -1434,27 +1478,16 @@ private:
                 startup.cb = sizeof(startup);
                 if (log != INVALID_HANDLE_VALUE) {
                     startup.dwFlags = STARTF_USESTDHANDLES;
-                    startup.hStdInput = log; // Measurement CLI never reads stdin; keep all redirected handles valid.
+                    startup.hStdInput = log;
                     startup.hStdOutput = log;
                     startup.hStdError = log;
                 }
-
-                std::wstring command = quoteProcessArgument(python);
-                command += usePythonLauncher ? L" -3 " : L" ";
-                command += quoteProcessArgument(script.wstring());
-                command += L" --input-dir " + quoteProcessArgument(folderCopy.wstring());
-                command += L" --output " + quoteProcessArgument(outputCopy.wstring());
-                command += L" --name " + quoteProcessArgument(outputCopy.stem().wstring());
-                if (useMapping)
-                    command += (useKontaktMap ? L" --kontakt-map " :
-                                (useSfzMap ? L" --sfz-map " : L" --mapping ")) +
-                               quoteProcessArgument(mappingCopy.wstring());
 
                 std::vector<wchar_t> mutableCommand(command.begin(), command.end());
                 mutableCommand.push_back(L'\0');
                 PROCESS_INFORMATION process {};
                 const BOOL created = CreateProcessW(
-                    python.c_str(), mutableCommand.data(), nullptr, nullptr,
+                    workerProgram.c_str(), mutableCommand.data(), nullptr, nullptr,
                     log != INVALID_HANDLE_VALUE, CREATE_NO_WINDOW, nullptr,
                     appDirectory.c_str(), &startup, &process);
                 if (log != INVALID_HANDLE_VALUE)
@@ -1482,6 +1515,7 @@ private:
             if (hwnd != nullptr)
                 PostMessageW(hwnd, kMeasurementCompleteMessage, 0, 0);
         });
+        measurementProgressWindow.show(hwnd, progressPath, L"PURE PIANO  ·  Measurement", canCancelMeasurement);
     }
 
     void completeMeasurement() {
@@ -1495,12 +1529,20 @@ private:
             launchError = measurementLaunchError;
         }
 
+        if (exitCode == 5) {
+            setStatus(L"Measurement cancelled; the previous tone remains active.");
+            measurementProgressWindow.setHostResult(
+                L"Measurement cancelled. The existing preset was not changed.",
+                false);
+            return;
+        }
+
         if (exitCode != 0) {
             wchar_t message[1024] {};
             if (launchError != ERROR_SUCCESS) {
                 swprintf_s(message,
-                    L"Could not start the offline measurement engine (Windows error %lu).\n"
-                    L"Install Python 3 and run: python -m pip install -r requirements-measurement.txt",
+                    L"Could not start a compatible measurement worker (Windows error %lu).\n"
+                    L"The bundled native C++ worker supports filename, CSV, static SFZ, and the shipped KSP Kontakt zone-map workflow. Reinstall the complete Standalone package if the worker is missing.",
                     launchError);
             } else {
                 swprintf_s(message,
@@ -1510,6 +1552,7 @@ private:
                     exitCode);
             }
             setStatus(L"Measurement failed; the previous tone remains active.");
+            measurementProgressWindow.setHostResult(message, true);
             MessageBoxW(hwnd, message, L"PURE PIANO Measurement",
                         MB_OK | MB_ICONWARNING);
             return;
@@ -1525,6 +1568,7 @@ private:
             const std::wstring detail(error.begin(), error.end());
             const std::wstring message =
                 L"The measurement completed, but the preset file could not be loaded.\n" + detail;
+            measurementProgressWindow.setHostResult(message, true);
             MessageBoxW(hwnd, message.c_str(), L"PURE PIANO Measurement",
                         MB_OK | MB_ICONERROR);
             return;
@@ -1532,6 +1576,7 @@ private:
 
         const std::wstring status = L"Measured tone active: " + output.filename().wstring();
         setStatus(status.c_str());
+        measurementProgressWindow.setHostResult(status, false);
         InvalidateRect(hwnd, nullptr, FALSE);
     }
 
@@ -4131,6 +4176,7 @@ private:
     std::unique_ptr<PianoRenderer> renderer;
     HMENU menuBar = nullptr;
     std::thread measurementWorker;
+    measurement_ui::ProgressWindow measurementProgressWindow;
     std::atomic<bool> measurementRunning {false};
     std::mutex measurementResultMutex;
     std::filesystem::path measurementOutputPath;

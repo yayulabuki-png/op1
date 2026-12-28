@@ -9,22 +9,14 @@ Sustain Depth, Soft Pedal, and an on-screen 88-key playing surface. MIDI input
 and audio-device selection remain owned by the DAW host.
 
 The **Presets** menu loads a measured `.fmpreset` or restores the factory
-piano. The **Measurement** menu analyzes authorized lossless WAV/WAVE, AIFF/AIFC, FLAC, CAF and AU recordings, a conservative experimental subset of standalone NCW audio, and static SFZ sample maps, outside the real-time audio callback. It uses the modern Windows folder picker and remembers the most recent library location. Before launching the worker, a measurement preview lists the folder, a count of supported audio files, and the selected mapping. One root-level SFZ map is selected automatically; when several are present, choose the intended map. Otherwise note names are inferred from filenames without opening a mapping dialog. Use **Choose a mapping file...** in the preview only when you want to override automatic detection with CSV, SFZ, or Kontakt NKA. The preset save dialog opens in the selected library folder with a suggested name based on that folder. SFZ maps already contain sample and key/velocity mapping data, so no CSV mapping file is required. The measurement worker and its Python
-requirements are bundled under `PURE PIANO.vst3/Contents/Resources`.
-
-To enable standard lossless-audio and supported standalone NCW measurement, install Python 3.10+ and the core NumPy/SoundFile dependencies from that folder:
-
-```powershell
-py -3 -m pip install -r ".\\PURE PIANO.vst3\\Contents\\Resources\\requirements-measurement.txt"
-```
-
-Static SFZ pitch/tune transforms and optional Kontakt zone-map root-key conversion use SciPy. Install the optional dependency from the VST3 resources folder before using either workflow:
-
-```powershell
-py -3 -m pip install -r ".\\PURE PIANO.vst3\\Contents\\Resources\\requirements-kontakt.txt"
-```
-
-Ordinary lossless-audio and supported standalone NCW folder measurement do not require SciPy, Kontakt, KSP or an NKA map.
+piano. The **Measurement** menu analyzes authorized lossless WAV/WAVE, AIFF/AIFC, FLAC, CAF and AU recordings, a conservative experimental subset of standalone NCW audio, and static SFZ sample maps, outside the real-time audio callback. It uses the modern Windows folder picker and remembers the most recent library location. Before launching the worker, a measurement preview lists the folder, a count of supported audio files, and the selected mapping. One root-level SFZ map is selected automatically; when several are present, choose the intended map. Otherwise note names are inferred from filenames without opening a mapping dialog. Use **Choose a mapping file...** in the preview only when you want to override automatic detection with CSV, SFZ, or Kontakt NKA. The preset save dialog opens in the selected library folder with a suggested name based on that folder. SFZ maps already contain sample and key/velocity mapping data, so no CSV mapping file is required. The native worker is bundled at
+`PURE PIANO.vst3/Contents/Resources/pure_piano_measurement_cli.exe`.
+Measurement runs in a separate process outside the real-time audio callback.
+No Python interpreter, pip packages, NumPy, SoundFile or SciPy installation is
+required by the VST3 measurement workflow. The worker supports filename/CSV
+mapping, static SFZ regions, the documented KSP-exported Kontakt NKA zone map,
+and manifest-based note/event/microphone analysis within the format limits
+described below.
 
 Static SFZ maps supply their own sample paths, key ranges and velocity ranges, so a separate CSV is not needed. SFZ round-robin, sequence, random-selection and switch maps are not emulated; flatten them to static regions before measurement. NKI/NKM/NKB/NKX instrument and library containers are not imported or decrypted. Standalone NCW audio is supported only when it matches the reader's limited validated signatures and block layouts; unsupported variants are rejected. NCW decoding uses a 4 GiB default output limit and rejects extended header layouts that have not been validated. A Kontakt `.nka` zone map is optional and imports metadata only; it does not extract audio. Load `kontakt/PURE_PIANO_KONTAKT_ZONE_EXPORTER.ksp` inside Kontakt to export the zone map, then provide authorized lossless WAV/AIFF/FLAC/CAF/AU sources for the mapped zones. An `.nka` reference to NCW must resolve to a unique same-basename audio export; direct NCW support applies only to the separate no-map folder workflow.
 
