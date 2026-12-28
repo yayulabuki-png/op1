@@ -54,44 +54,51 @@ A public format note documents the K2_Container/zlib variant, but it should not
 be assumed to describe every commercial NKI:
 https://github.com/JefroB/Multisample-format-docs/blob/main/nki.md
 
-## Direct sample decoding strategy
+## Direct sample decoding status
 
-NKI zone/sample mapping and sample-audio decoding are separate problems:
+### Standalone NCW audio (Phase 2 — implemented)
 
-- **Standalone NCW audio:** the public monomadic/ncw Rust project provides an
-  NCW reader for mono/stereo PCM16/PCM24 and 32-bit float, including mid/side
-  block handling. The current documented release is 0.4.0, requires Rust 1.85
-  (edition 2024), and is licensed MIT OR Apache-2.0. It is a promising decoder
-  dependency for authorized NCW files that are already accessible as individual
-  files:
-  https://github.com/monomadic/ncw
-- **Memory constraint:** the current public NcwReader::decode_samples() API
-  decodes the entire file into one Vec<i32> of
-  num_samples * channels entries. Do not wire that call directly into the
-  large-library measurement path. First provide or obtain a reviewed
-  block-at-a-time decoder interface, then connect it to the measurement
-  engine's bounded working-set/cache design. If a pull/block API cannot be
-  established, impose an explicit per-file memory ceiling and report that
-  direct decode is unavailable for larger files.
-- **Coverage constraint:** the decoder's own documentation identifies gaps in
-  real-world validation for some uncommon block types and file variants.
-  Treat decode success as necessary but not sufficient: validate header fields,
-  exact frame count, channel layout, finite float values, truncation and known
-  reference fixtures before allowing a source into a measured preset.
-- **NKX Monolith:** NKX is a container holding Kontakt resources; an NCW decoder
-  does not index or unpack NKX. A separate NKX container/index reader is needed
-  before its contained sample payloads can be supplied to the NCW decoder.
-- **Protected content:** files that require Native Instruments licensing or
-  protected access must remain inaccessible to this direct reader. The project
-  will not implement key extraction, authentication bypass, or decryption of
-  copy-protected commercial libraries. When a source cannot be read through a
-  documented, authorized path, the report must state that clearly rather than
-  producing guessed or corrupted audio.
+The shipped native C++ measurement worker includes a bounded, block-at-a-time
+NCW reader in `src/measurement/AudioFile.cpp`. It does not require the Rust
+`ncw` crate, a global Cargo installation, or an intermediate multi-gigabyte
+WAV file.
 
-An older public NKX extractor exists, but its README says it is hard-coded to
-look up registry keys for one instrument. It is GPL-3.0, so it is not an
-appropriate drop-in dependency for this project:
-https://github.com/maxton/nkxtract
+The reader accepts the validated standalone-file subset:
+
+- Mono or stereo, 16/24/32-bit integer PCM, and 32-bit IEEE float.
+- Raw blocks and integer delta-coded blocks with packed widths from 2 through
+  32 bits; floating-point delta blocks are deliberately rejected.
+- Validated mid/side channel blocks, decoded to the reader's normal channel
+  stream.
+- A fixed 120-byte header followed immediately by the block-offset table,
+  with known file/block signatures, monotonic in-range offsets, exact terminal
+  offset, valid sample metadata and complete block framing.
+- Random block access through a bounded one-block decode cache. The reader
+  rejects files whose declared decoded float64 sample matrix would exceed its
+  4 GiB safety ceiling.
+
+The native C++ audio-reader tests cover block-boundary frame counts, uneven
+stream reads, random seeks, recovery after a failed block read, malformed and
+truncated offset tables, stereo PCM24/PCM32 and float32, mid/side reconstruction,
+and every integer delta width from 2 through 32 bits. These synthetic fixtures
+validate the implemented format subset; they are not a claim of compatibility
+with every NCW producer or Kontakt version.
+
+NCW input is currently available through the ordinary standalone-file/folder
+measurement path. It is not yet accepted by the JSON manifest event/microphone
+workflow or the KSP NKA zone-map audio transform. An NKA map that references an
+NCW source still requires a unique, authorized same-basename WAV/AIFF export
+for the zone-map workflow. Direct NCW file reading does not parse or index an
+NKX monolith.
+
+### NKX containers and protected resources (Phase 3 — not implemented)
+
+A standalone NCW decoder cannot locate NCW payloads stored inside an NKX
+container. A separate, independently documented NKX index reader would be
+required before any such payload could be passed to the audio reader. No
+product-specific registry lookup, key extraction, authentication bypass, or
+decryption of protected content will be implemented. Unknown or protected
+resources must remain explicitly unsupported.
 
 ## Implementation phases
 
@@ -106,43 +113,53 @@ https://github.com/maxton/nkxtract
 - Synthetic fixtures for NICNT metadata, XML NKI zones, opaque NKI metadata,
   and large-file guard behavior.
 
-### Phase 2 — standalone NCW decoder integration
+### Phase 2 — complete for standalone NCW files
 
-- Review the NCW crate API, license, format notes, and validation gaps.
-- Package a pinned, audited decoder build as a local helper or native library;
-  do not rely on a global cargo install in the end-user workflow.
-- Stream decoded PCM blocks into the existing measurement reader/cache instead
-  of writing multi-gigabyte intermediate WAV files.
-- Validate channel count, sample rate, bit depth, frame count, truncation and
-  decode errors before admitting a source to measurement.
-- Add redistribution-compatible synthetic/redistributable fixtures. No
-  commercial library samples or user sample payloads go into this repository.
+- Pinned Rust dependency integration was not needed: the shipped native C++
+  audio reader contains the bounded NCW block decoder.
+- Standalone mono/stereo NCW reading is wired into the normal native folder
+  measurement input path.
+- Header/table validation, packed PCM decoding, float32 handling, mid/side
+  reconstruction, frame-count checks, seeking and decode-error recovery have
+  synthetic regression coverage.
+- Unsupported variants fail closed. The documented NCW subset does not imply
+  NKX indexing, NKI/NKM/NKB parsing, JSON-manifest NCW support, or complete
+  compatibility with all real-world NCW files.
 
-### Phase 3 — NKX Monolith reader
+### Phase 3 — NKX Monolith reader (not started)
 
-- Determine the public, non-protected NKX index/container layout independently
-  of any product-specific registry keys.
-- Resolve NKI sample references to NKX entries only when a documented mapping
-  exists and the payload is readable without bypassing access controls.
-- Expose a random-access PCM stream interface to the measurement engine.
-- Add bounds checks, duplicate/overlap detection, malformed-index tests and
-  extraction-free random-access tests.
-- If a format variant cannot be parsed or is protected, mark it unsupported.
+- Establish an independently documented, non-protected NKX index/container
+  layout before implementing a reader.
+- Resolve sample references only when the mapping and payload are documented
+  and readable without bypassing access controls.
+- Add bounded random-access reads, index bounds checks, duplicate/overlap
+  detection and malformed-index tests.
+- If a format variant cannot be parsed or is protected, report it as
+  unsupported. Do not infer undocumented keys or decode protected payloads.
 
 ### Phase 4 — Measurement integration
 
-- Add Import Kontakt Library to the Standalone and VST3 Measurement menus.
-- Show a preview of discovered programs, groups, zones, velocity/key coverage,
-  sample counts, unsupported resources and missing references before measuring.
-- Run analysis locally using bounded memory and a streaming decode cache.
-- Keep compressed source references where possible. The current .kontaktbank
-  format stores PCM; do not silently expand a multi-gigabyte compressed library
-  into a similarly large companion file. Add a compressed-source/streaming
-  bank option or require an explicit storage estimate and user choice.
-- Generate the existing .fmpreset and optional .kontaktbank outputs only
-  after sample mapping, decode coverage and storage requirements are validated.
-- Keep source samples at their original location; never rewrite the library.
-- Preserve full provenance, source hashes, incomplete-coverage warnings and
+The existing partial workflow is not a direct Kontakt-library importer:
+
+- Standalone and VST3 can use the native worker with a KSP-exported NKA zone
+  map and separately supplied, authorized sample audio.
+- Ordinary folder measurement can read the validated standalone NCW subset.
+- An NKA zone entry that refers to NCW still needs an authorized same-basename
+  WAV/AIFF export; the NKA/SFZ transform path does not consume NCW blocks
+  directly.
+- The optional `.kontaktbank` output stores PCM zone data. It does not provide
+  a compressed-source bank or avoid PCM expansion for large libraries.
+
+Remaining work for a dedicated direct-import experience:
+
+- Add an explicit Import Kontakt Library action for the Standalone/VST3 editors
+  that operates only on readable, authorized local resources.
+- Preview programs, groups, zones, key/velocity coverage, sample counts,
+  unsupported resources and unresolved references before measurement.
+- Connect documented NKX entries only after Phase 3 is independently validated.
+- Keep analysis local and bounded; report storage estimates before creating
+  large PCM companion banks, and require an explicit user choice where needed.
+- Preserve source provenance, hashes, incomplete-coverage warnings and
   unsupported Kontakt behavior in the acoustic sidecar.
 
 ## Completion criteria

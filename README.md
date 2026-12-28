@@ -72,15 +72,23 @@ Both the Standalone and embedded VST3 editors provide Presets and Measurement
 menus. VST3 MIDI and audio routing remain host-controlled, and measured banks
 are isolated per plug-in instance.
 
-Kontakt's `.nki`, `.nkm`, `.nkb`, `.nkx`, and `.ncw` containers are not
-parsed directly. For libraries that permit export, use Kontakt's **Collect
-Samples / Batch Compress** feature and choose **Uncompressed WAV / AIF** as
-the destination format. If extraction is restricted or unavailable, render
-isolated notes from Kontakt to WAV/AIFF in a DAW and provide their MIDI/layer
-mapping. Do not bypass library protection. The installed Standalone/VST3 use native
-static SFZ and KSP-exported NKA mapping. The separate Python reference CLI is
-documented in [`measurement_engine/README.md`](measurement_engine/README.md);
-it is not a runtime dependency of the shipped applications. See
+PURE PIANO does not parse Kontakt `.nki`, `.nkm`, `.nkb`, or `.nkx`
+instrument/library containers, and it does not bypass library protection.
+Standalone `.ncw` audio files can be measured directly by the native worker
+through the ordinary folder workflow when they match the documented validated
+subset (mono/stereo 16/24/32-bit PCM or float32, with supported block layouts).
+This does not index NCW payloads embedded in NKX, and it does not make NCW
+available to the KSP NKA zone-map transformation: an NKA entry that references
+NCW still needs an authorized same-basename WAV/AIFF export for that workflow.
+For libraries that permit sample export, use Kontakt's **Collect Samples /
+Batch Compress** feature and choose **Uncompressed WAV / AIF** as the destination
+format. When extraction is restricted or unavailable, render isolated notes
+from Kontakt to WAV/AIFF in a DAW and provide their MIDI/layer mapping, provided
+that rendering is authorized. Do not bypass library protection. The installed
+Standalone/VST3 use native static SFZ and KSP-exported NKA mapping. The separate
+Python reference CLI is documented in
+[`measurement_engine/README.md`](measurement_engine/README.md); it is not a
+runtime dependency of the shipped applications. See
 [`docs/KONTAKT_SAMPLE_MEASUREMENT.md`](docs/KONTAKT_SAMPLE_MEASUREMENT.md).
 
 ## VST3 editor and custom tone presets
