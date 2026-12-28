@@ -1,0 +1,62 @@
+{
+  "schema_version": 1,
+  "policy_id": "meta-piano-v1.0.1-note-profile-parity-2026-12-28",
+  "scope": "Meta Piano v1.0.1 note-profile measurements only (352 profiles across 88 MIDI keys and four velocity layers).",
+  "approval": {
+    "status": "approved_for_numeric_evaluation",
+    "approved_on": "2026-12-28",
+    "basis": "Explicit user authorization to approve acoustic equivalence, limited to the stated reference corpus and note-profile fields.",
+    "limits_basis": "Limits are rounded conservative ceilings above the maximum errors observed in the complete 352-profile diagnostic baseline (workflow run 52097130101). The highest observed wrapped partial-phase error was 0.001489237811243549 radians; the approved ceiling is 0.002 radians. Every metric uses a maximum-error gate, not an average-only gate."
+  },
+  "reference": {
+    "release": "meta-piano-v1.0.1",
+    "diagnostic_workflow_run": 52097130101,
+    "diagnostic_head": "2d1a8ab9e1ff16e7fcf9d92d4d1d53ca7de34f4c",
+    "profile_count": 352,
+    "midi_key_count": 88
+  },
+  "comparison": {
+    "method": "Absolute error for scalar and array values; wrapped circular angular error for phase fields. All normalized field paths must have exactly one non-negative finite tolerance. Any missing or unknown tolerance fails closed.",
+    "acceptance": "Complete corpus and source hashes, exact metadata/structure invariants, no exact mismatches, and every compared numerical value within its field maximum absolute error.",
+    "not_covered": [
+      "Transient event-model acoustic parity",
+      "Paired microphone-transfer parity",
+      "Other source libraries or formats beyond the measured reference profiles",
+      "Rendered audio, host/DAW playback equivalence, or subjective listening tests"
+    ]
+  },
+  "max_abs_error": {
+    "attack_seconds": 1e-16,
+    "body_mode_decay_tau_seconds": 1e-10,
+    "body_mode_excitation[]": 1e-11,
+    "body_mode_frequency_hz": 0.001,
+    "body_mode_stereo_balance[]": 1e-10,
+    "decay_t20_seconds": 1e-8,
+    "duration_seconds": 1e-8,
+    "envelope_rms_relative_to_sample_rms[]": 1e-9,
+    "inharmonicity": 3e-10,
+    "noise_band_rms_relative_to_sample_rms[][]": 1e-9,
+    "noise_band_stereo_balance[][]": 1e-10,
+    "onset_seconds": 0,
+    "partial_detected_count": 0,
+    "partial_detection_ratio": 1e-10,
+    "partial_searchable_count": 0,
+    "partials[].amplitude[]": 1e-9,
+    "partials[].ratio[]": 2e-8,
+    "partials[].stereo[]": 2e-9,
+    "partials.beat": 3e-5,
+    "partials.decay_t20": 1e-8,
+    "partials.frequency_correction": 2e-8,
+    "partials.phase": 0.002,
+    "partials.secondary_phase": 2e-9,
+    "partials.stable_ratio": 2e-8,
+    "partials.stable_stereo": 2e-9,
+    "partials.unison_level": 2e-9,
+    "peak_dbfs": 1e-8,
+    "pitch_cents": 1e-6,
+    "sample_rms": 1e-11,
+    "stereo_correlation": 1e-10,
+    "stereo_width_db": 1e-8,
+    "sustain_gain": 1e-9
+  }
+}
