@@ -243,6 +243,16 @@ class ToleranceCoverageTests(unittest.TestCase):
         policy = comparison.load_json(policy_path)
         limits = policy["max_abs_error"]
         self.assertEqual(policy["approval"]["status"], "approved")
+        baseline = policy["approval"]["baseline_evaluation"]
+        self.assertEqual(baseline["workflow_run"], 52097130101)
+        self.assertEqual(baseline["profiles_compared"], 352)
+        self.assertEqual(baseline["source_sha256_matches"], 352)
+        self.assertEqual(baseline["normalized_tolerance_fields"], len(limits))
+        self.assertEqual(baseline["missing_tolerance_fields"], 0)
+        self.assertEqual(baseline["unknown_tolerance_fields"], 0)
+        self.assertEqual(baseline["tolerance_breaches"], 0)
+        self.assertEqual(baseline["structural_errors"], 0)
+        self.assertEqual(baseline["exact_mismatches"], 0)
         self.assertGreaterEqual(len(limits), 30)
         for field, tolerance in limits.items():
             with self.subTest(field=field):
