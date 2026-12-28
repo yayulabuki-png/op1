@@ -53,9 +53,15 @@ library measurement. Those paths use the audio files and their CSV/JSON mapping
 directly; the CLI imports the Kontakt module only when `--kontakt-map` is
 explicitly supplied.
 
-Kontakt's `.nki`, `.nkm`, `.nkb`, `.nkx`, and `.ncw` formats are not read
-directly by this module. In particular, `.ncw` is Kontakt's own lossless audio
-container, not a WAV file with a different extension.
+This Python reference CLI does not parse Kontakt `.nki`, `.nkm`, `.nkb`,
+or `.nkx` instrument/library containers. It can read standalone `.ncw` audio
+files only through the ordinary `--input-dir` folder workflow, using the
+separate bounded block decoder in `tools/ncw_stream.py`. That decoder accepts
+only the documented standalone-file subset and writes a temporary float64
+memory map with a 4 GiB decoded-output ceiling. NCW is not accepted by JSON
+manifest/event/microphone measurement or the Kontakt `--kontakt-map` zone
+transformation. An NKA zone map that references NCW still needs a unique,
+authorized same-basename WAV/AIFF/FLAC/CAF/AU export for that transformation.
 
 For a library that permits sample export, use Kontakt's **Collect Samples /
 Batch Compress** feature and choose **Uncompressed WAV / AIF** as the destination
