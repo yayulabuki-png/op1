@@ -77,7 +77,9 @@ jobs:
             matches '^vst3/|^src/ui/' && vst3=true || true
             matches '^CMakeLists\.txt$|^cmake/|^third_party/' && cmake=true || true
             matches '^tests/' && tests=true || true
-            matches '^THIRD_PARTY_NOTICES\.md
+            matches '^THIRD_PARTY_NOTICES\.md$' && package_meta=true || true
+            matches '^tests/fixtures/native_measurement_acoustic_tolerances_meta_piano_v1\.0\.1\.json$' && full_corpus_diagnostic=true || true
+            matches '^\.github/workflows/' && workflow_changed=true || true
             if [[ "$changed" == "__all_files__" ]]; then
               engine=true; measurement=true; standalone=true; vst3=true
               cmake=true; tests=true; package_meta=true; workflow_changed=true
