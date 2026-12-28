@@ -10,6 +10,7 @@ from __future__ import annotations
 import argparse
 import json
 import math
+import re
 import statistics
 import sys
 from collections import defaultdict
@@ -102,10 +103,17 @@ def percentile(values: list[float], percent: float) -> float | None:
     return ordered[low] * (high - position) + ordered[high] * (position - low)
 
 
+def tolerance_field_key(field: str) -> str:
+    """Collapse profile/array indices to a stable field-level tolerance key."""
+    without_profile = re.sub(r"^MIDI \d+/velocity \d+\.", "", field)
+    return re.sub(r"\[\d+\]", "[]", without_profile)
+
+
 class Comparison:
     def __init__(self, tolerances: dict[str, Any] | None) -> None:
         self.errors: dict[str, list[float]] = defaultdict(list)
-        self.tolerances = tolerances or {}
+        self.tolerances_supplied = tolerances is not None
+        self.tolerances = dict(tolerances or {})
         self.structure_errors: list[str] = []
         self.hash_mismatches: list[dict[str, str]] = []
         self.exact_mismatches: list[str] = []
@@ -208,26 +216,47 @@ def compare_profile(comparison: Comparison, reference: dict[str, Any], native: d
 def summarize(comparison: Comparison) -> dict[str, Any]:
     metrics: dict[str, Any] = {}
     numeric_pass = True
-    evaluated_any = False
+    expected_tolerance_fields = {
+        tolerance_field_key(field) for field in comparison.errors
+    }
+    missing_tolerances = sorted(
+        expected_tolerance_fields - set(comparison.tolerances)
+    ) if comparison.tolerances_supplied else []
+    unknown_tolerances = sorted(
+        set(comparison.tolerances) - expected_tolerance_fields
+    ) if comparison.tolerances_supplied else []
+
     for field, values in sorted(comparison.errors.items()):
-        tolerance = comparison.tolerances.get(field)
+        tolerance_key = tolerance_field_key(field)
+        tolerance = comparison.tolerances.get(tolerance_key)
         metric: dict[str, Any] = {
             "value_count": len(values),
             "median_absolute_error": statistics.median(values) if values else None,
             "p95_absolute_error": percentile(values, 95.0),
             "maximum_absolute_error": max(values) if values else None,
+            "tolerance_field": tolerance_key,
             "max_abs_tolerance": tolerance,
         }
         if tolerance is not None:
-            evaluated_any = True
             within = max(values, default=0.0) <= float(tolerance)
             metric["within_tolerance"] = within
             numeric_pass = numeric_pass and within
         metrics[field] = metric
+
+    tolerance_coverage_complete = (
+        comparison.tolerances_supplied
+        and not missing_tolerances
+        and not unknown_tolerances
+    )
     return {
         "metrics": metrics,
-        "tolerances_evaluated": evaluated_any,
-        "numeric_tolerances_pass": numeric_pass if evaluated_any else None,
+        "tolerances_evaluated": tolerance_coverage_complete,
+        "numeric_tolerances_pass": (
+            bool(tolerance_coverage_complete and numeric_pass)
+            if comparison.tolerances_supplied else None
+        ),
+        "missing_tolerance_fields": missing_tolerances,
+        "unknown_tolerance_fields": unknown_tolerances,
     }
 
 
@@ -282,8 +311,14 @@ def main() -> int:
 
     tolerance_data = load_json(args.tolerances) if args.tolerances else None
     tolerances = tolerance_data.get("max_abs_error", {}) if tolerance_data else None
-    if tolerances is not None and not isinstance(tolerances, dict):
-        raise ValueError("tolerance file must contain an object named max_abs_error")
+    if tolerances is not None:
+        if not isinstance(tolerances, dict):
+            raise ValueError("tolerance file must contain an object named max_abs_error")
+        for field, value in tolerances.items():
+            if not isinstance(field, str) or not field or not finite_number(value) or float(value) < 0.0:
+                raise ValueError(
+                    f"tolerance for {field!r} must be a finite, non-negative number"
+                )
 
     comparison = Comparison(tolerances)
     native_by_key: dict[tuple[int, int], dict[str, Any]] = {}
@@ -419,6 +454,7 @@ def main() -> int:
             abs(float(n) - float(r))
             for r, n in zip(ref_frequencies, native_frequencies)
         ]
+        comparison.errors["body_mode_frequency_hz"].extend(frequency_errors)
         mode_axes_match = all(
             error <= 1e-3 for error in frequency_errors
         )
@@ -441,6 +477,9 @@ def main() -> int:
             ]
             if decay_tau_comparable else []
         )
+        if decay_tau_comparable:
+            comparison.errors["body_mode_decay_tau_seconds"].extend(decay_errors)
+
         body_mode_bank = {
             "reference_source_release": provenance.get("source_release"),
             "mode_count": len(ref_frequencies),
@@ -495,7 +534,13 @@ def main() -> int:
     report = {
         "schema_version": 1,
         "comparison_type": "native_cpp_vs_python_reference",
-        "classification": "diagnostic_only" if not comparison.tolerances else "tolerance_evaluated",
+        "classification": "tolerance_evaluated" if comparison.tolerances_supplied else "diagnostic_only",
+        "tolerance_policy": {
+            "file": str(args.tolerances) if args.tolerances else None,
+            "policy_id": tolerance_data.get("policy_id") if tolerance_data else None,
+            "scope": tolerance_data.get("scope") if tolerance_data else None,
+            "approval": tolerance_data.get("approval") if tolerance_data else None,
+        },
         "comparison_scope": (
             "full_reference_corpus" if args.full_corpus
             else ("selected_subset" if expected_keys is not None else "unspecified")
@@ -543,12 +588,25 @@ def main() -> int:
             "structural_and_source_integrity": "pass" if structural_ok else "fail",
             "acoustic_parity": (
                 "not_evaluated_without_approved_tolerances"
-                if not comparison.tolerances
-                else ("pass" if summary["numeric_tolerances_pass"] and not comparison.exact_mismatches else "fail")
+                if not comparison.tolerances_supplied
+                else (
+                    "pass"
+                    if structural_ok
+                    and summary["tolerances_evaluated"]
+                    and summary["numeric_tolerances_pass"] is True
+                    and not comparison.exact_mismatches
+                    else "fail"
+                )
             ),
             "notice": (
                 "No acoustic acceptance tolerances were supplied. This report measures differences only "
                 "and must not be described as proof of acoustic parity."
+                if not comparison.tolerances_supplied
+                else (
+                    "The approved field-level tolerance policy was applied to every numeric comparison. "
+                    "The approval scope is limited to Meta Piano v1.0.1 note-profile measurements; "
+                    "event, microphone-transfer, other-library, and perceptual listening parity are not covered."
+                )
             ),
         },
     }
@@ -566,7 +624,11 @@ def main() -> int:
         "structure_errors": len(comparison.structure_errors),
         "exact_mismatches": len(comparison.exact_mismatches),
     }, indent=2))
-    return 0 if structural_ok else 2
+    acceptance_ok = (
+        not comparison.tolerances_supplied
+        or report["acceptance"]["acoustic_parity"] == "pass"
+    )
+    return 0 if structural_ok and acceptance_ok else 2
 
 
 if __name__ == "__main__":
