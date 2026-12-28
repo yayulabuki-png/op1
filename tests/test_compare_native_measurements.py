@@ -178,6 +178,79 @@ class VelocityLayerMappingTests(unittest.TestCase):
             report["acceptance"]["structural_and_source_integrity"], "pass"
         )
 
+class ToleranceCoverageTests(unittest.TestCase):
+    def test_field_level_tolerance_keys_normalize_profiles_and_array_indices(self):
+        self.assertEqual(
+            comparison.tolerance_field_key(
+                "MIDI 60/velocity 48.partials[12].amplitude[7]"
+            ),
+            "partials[].amplitude[]",
+        )
+        self.assertEqual(
+            comparison.tolerance_field_key(
+                "MIDI 72/velocity 112.envelope_rms_relative_to_sample_rms[3]"
+            ),
+            "envelope_rms_relative_to_sample_rms[]",
+        )
+
+    def test_missing_and_unknown_tolerances_fail_closed(self):
+        measured = comparison.Comparison({
+            "sample_rms": 1.0e-9,
+            "typo_field": 0.0,
+        })
+        measured.errors["sample_rms"].append(0.0)
+        measured.errors[
+            "MIDI 60/velocity 48.envelope_rms_relative_to_sample_rms[0]"
+        ].append(0.0)
+
+        report = comparison.summarize(measured)
+
+        self.assertFalse(report["tolerances_evaluated"])
+        self.assertFalse(report["numeric_tolerances_pass"])
+        self.assertEqual(
+            report["missing_tolerance_fields"],
+            ["envelope_rms_relative_to_sample_rms[]"],
+        )
+        self.assertEqual(report["unknown_tolerance_fields"], ["typo_field"])
+
+    def test_complete_field_tolerance_coverage_gates_every_value(self):
+        measured = comparison.Comparison({
+            "sample_rms": 1.0e-9,
+            "envelope_rms_relative_to_sample_rms[]": 2.0e-9,
+        })
+        measured.errors["sample_rms"].append(5.0e-10)
+        measured.errors[
+            "MIDI 60/velocity 48.envelope_rms_relative_to_sample_rms[0]"
+        ].append(2.0e-9)
+
+        report = comparison.summarize(measured)
+
+        self.assertTrue(report["tolerances_evaluated"])
+        self.assertTrue(report["numeric_tolerances_pass"])
+        self.assertEqual(report["missing_tolerance_fields"], [])
+        self.assertEqual(report["unknown_tolerance_fields"], [])
+
+        measured.errors[
+            "MIDI 60/velocity 48.envelope_rms_relative_to_sample_rms[0]"
+        ].append(2.1e-9)
+        failed = comparison.summarize(measured)
+        self.assertFalse(failed["numeric_tolerances_pass"])
+
+    def test_approved_policy_has_complete_finite_nonnegative_field_limits(self):
+        policy_path = ROOT / "tests" / "fixtures" / (
+            "native_measurement_acoustic_tolerances_meta_piano_v1.0.1.json"
+        )
+        policy = comparison.load_json(policy_path)
+        limits = policy["max_abs_error"]
+        self.assertEqual(policy["approval"]["status"], "approved_for_numeric_evaluation")
+        self.assertGreaterEqual(len(limits), 30)
+        for field, tolerance in limits.items():
+            with self.subTest(field=field):
+                self.assertTrue(field)
+                self.assertTrue(comparison.finite_number(tolerance))
+                self.assertGreaterEqual(float(tolerance), 0.0)
+
+
 class SelectedCorpusComparisonTests(unittest.TestCase):
     def test_reference_layer_matches_native_velocity_and_source_hash(self):
         source_name = "representative-note.wav"
