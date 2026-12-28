@@ -27,6 +27,12 @@ The other numeric ceilings are also specified individually in the policy file. T
 
 The archived full-corpus report was re-evaluated against the approved 32-field policy. All 352 source hashes match; all 32 normalized metric fields have a defined limit; no tolerance is missing or unused; no numeric value exceeds its maximum; and there are zero structural errors or exact mismatches. The shared body-mode frequency maximum error is 0 Hz and the decay-tau maximum error is 4.925615471e-11 s. The machine-readable baseline result is recorded in the policy file.
 
+## CI evidence for the implementation
+
+Workflow run [#52201165194](https://github.com/yayulabuki-png/op1/actions/runs/52201165194) passed on the comparator and test changes: Windows CTest 15/15, VST3 validator 47/47, VST3 install/upgrade/uninstall smoke, and the native/reference comparison contract suite 9/9. Its representative diagnostic compared 18 note profiles plus 111 body-mode contributors (126 native profiles in total), with 18/18 selected source hashes, 111/111 contributor hashes, zero structural errors, and zero exact mismatches.
+
+That run started before the new full-corpus workflow condition was present, so its full 352-profile gate was skipped. The approved baseline result above was independently checked against all 32 limits from the archived 352-profile report. The next PR run is configured to execute the full-corpus tolerance gate automatically because the policy fixture is part of the PR changes.
+
 ## Approval boundary
 
 This is a user-authorized numeric regression-compatibility approval for the stated Meta Piano note-profile corpus. The limits were formalized after reviewing the diagnostic baseline, so this is an approved regression baseline rather than an independent blind-set certification.
