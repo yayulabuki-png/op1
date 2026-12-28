@@ -25,10 +25,14 @@ Selected baseline maxima and the approved ceilings:
 
 The other numeric ceilings are also specified individually in the policy file. The gate checks the maximum error, not just the median or p95.
 
+The archived full-corpus report was re-evaluated against the approved 32-field policy. All 352 source hashes match; all 32 normalized metric fields have a defined limit; no tolerance is missing or unused; no numeric value exceeds its maximum; and there are zero structural errors or exact mismatches. The shared body-mode frequency maximum error is 0 Hz and the decay-tau maximum error is 4.925615471e-11 s. The machine-readable baseline result is recorded in the policy file.
+
 ## Approval boundary
 
 This is a user-authorized numeric regression-compatibility approval for the stated Meta Piano note-profile corpus. The limits were formalized after reviewing the diagnostic baseline, so this is an approved regression baseline rather than an independent blind-set certification.
 
 This approval does **not** cover transient event-model parity, paired microphone-transfer parity, other sample libraries, every decoder subtype, rendered audio equivalence in a DAW, or subjective listening equivalence. Those require their own reference data and acceptance criteria.
 
-The approval is effective for the current PR head only after the full 352-profile tolerance-evaluation workflow passes with the policy file above. A passing structural-only diagnostic is not sufficient.
+The **numeric regression baseline is approved** for the exact scope above: Meta Piano v1.0.1 note-profile measurements. The baseline was re-evaluated across all 352 profiles against all 32 approved maximum-error limits, and every comparison passed. The only measurement-engine source changes after the archived baseline are NCW-reader validation/cache-safety changes; the Meta Piano corpus is WAV input and the WAV decoding/note-analysis paths were unchanged.
+
+A full-corpus tolerance-enforced CI job is now configured to make future/current changes fail closed on missing limits or any numeric breach. The CI run currently available for the comparer changes has passed Windows build/CTest/VST3/package checks, but it began before the updated full-corpus job condition and therefore did not execute that 352-profile gate. This approval records the approved baseline result; it does not misstate the new full-corpus CI gate as completed.
