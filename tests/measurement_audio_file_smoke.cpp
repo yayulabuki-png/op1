@@ -45,6 +45,16 @@ void writeLe32(std::ostream& stream, std::uint32_t value) {
     stream.write(bytes, sizeof(bytes));
 }
 
+void writeBe32(std::ostream& stream, std::uint32_t value) {
+    const char bytes[4] = {
+        static_cast<char>((value >> 24) & 0xffu),
+        static_cast<char>((value >> 16) & 0xffu),
+        static_cast<char>((value >> 8) & 0xffu),
+        static_cast<char>(value & 0xffu)
+    };
+    stream.write(bytes, sizeof(bytes));
+}
+
 std::uint32_t readLe32(std::istream& stream) {
     unsigned char bytes[4] {};
     stream.read(reinterpret_cast<char*>(bytes), sizeof(bytes));
@@ -138,6 +148,52 @@ bool writeWave(const std::filesystem::path& path, std::uint16_t formatTag,
             // the reader must reject the companded subtype before analysis.
             stream.put(static_cast<char>(0xff));
         }
+    }
+    return stream.good();
+}
+
+bool writePcm8ContainerFixture(
+    const std::filesystem::path& path, bool auContainer,
+    const std::vector<std::uint8_t>& rawSamples) {
+    if (rawSamples.empty() ||
+        rawSamples.size() > std::numeric_limits<std::uint32_t>::max())
+        return false;
+
+    std::ofstream stream(path, std::ios::binary | std::ios::trunc);
+    if (!stream)
+        return false;
+
+    constexpr std::uint32_t sampleRate = 48000;
+    const auto dataBytes = static_cast<std::uint32_t>(rawSamples.size());
+    if (auContainer) {
+        // AU encoding 2 is signed 8-bit linear PCM, stored as big-endian
+        // metadata followed by the original two's-complement sample bytes.
+        stream.write(".snd", 4);
+        writeBe32(stream, 24u);
+        writeBe32(stream, dataBytes);
+        writeBe32(stream, 2u);
+        writeBe32(stream, sampleRate);
+        writeBe32(stream, 1u);
+    } else {
+        // WAVE format tag 1 / 8-bit PCM is unsigned and centered at 0x80.
+        stream.write("RIFF", 4);
+        writeLe32(stream, 36u + dataBytes);
+        stream.write("WAVE", 4);
+        stream.write("fmt ", 4);
+        writeLe32(stream, 16u);
+        writeLe16(stream, 1u);
+        writeLe16(stream, 1u);
+        writeLe32(stream, sampleRate);
+        writeLe32(stream, sampleRate);
+        writeLe16(stream, 1u);
+        writeLe16(stream, 8u);
+        stream.write("data", 4);
+        writeLe32(stream, dataBytes);
+    }
+
+    for (const std::uint8_t raw : rawSamples) {
+        const unsigned char byte = raw;
+        stream.write(reinterpret_cast<const char*>(&byte), 1);
     }
     return stream.good();
 }
@@ -498,6 +554,11 @@ int main() {
         return fail("could not create temporary test folder");
 
     const auto wavePath = root / L"피아노-440.wav";
+    const auto unsigned8WavePath = root / L"pcm-unsigned-8.wav";
+    const auto signed8AuPath = root / L"pcm-signed-8.au";
+    std::vector<std::uint8_t> pcm8RawSamples(256);
+    for (std::size_t value = 0; value < pcm8RawSamples.size(); ++value)
+        pcm8RawSamples[value] = static_cast<std::uint8_t>(value);
     const auto compandedPath = root / L"companded-ulaw.wav";
     const auto fakeMp3Path = root / L"not-really-mp3.mp3";
     const auto flacPath = root / L"lossless-native-16.flac";
@@ -562,6 +623,11 @@ int main() {
 
     if (!writeWave(wavePath, 1, 16, 4800))
         return fail("could not write PCM16 WAV fixture");
+    if (!writePcm8ContainerFixture(
+            unsigned8WavePath, false, pcm8RawSamples) ||
+        !writePcm8ContainerFixture(
+            signed8AuPath, true, pcm8RawSamples))
+        return fail("could not write unsigned WAV8 / signed AU8 fixtures");
     if (!writeWave(compandedPath, 7, 8, 256))
         return fail("could not write μ-law WAV fixture");
     if (!writeWave(fakeMp3Path, 1, 16, 128))
@@ -1470,6 +1536,105 @@ int main() {
                               cancelledError, &cancelAnalysis) &&
                cancelledError.code == "cancelled",
                "pre-cancelled acoustic analysis did not stop cleanly"))
+        return 1;
+
+    const auto verifyPcm8Container = [&](
+        const std::filesystem::path& fixturePath,
+        AudioContainer expectedContainer,
+        AudioEncoding expectedEncoding,
+        bool unsignedSamples) -> bool {
+        auto pcm8Reader = AudioFileReader::open(fixturePath, error);
+        if (!check(pcm8Reader != nullptr,
+                   "reader rejected a supported 8-bit PCM fixture: " +
+                       error.message))
+            return false;
+        const auto& pcm8Info = pcm8Reader->info();
+        if (!check(pcm8Info.container == expectedContainer &&
+                   pcm8Info.encoding == expectedEncoding &&
+                   pcm8Info.bitsPerSample == 8 &&
+                   pcm8Info.channels == 1 &&
+                   pcm8Info.sampleRate == 48000 &&
+                   pcm8Info.frames == pcm8RawSamples.size(),
+                   "8-bit PCM container metadata is incorrect"))
+            return false;
+
+        std::vector<double> decoded(pcm8RawSamples.size());
+        constexpr std::array<std::size_t, 4> chunks = {
+            1u, 63u, 129u, 5u
+        };
+        std::size_t decodedAt = 0;
+        std::size_t chunkIndex = 0;
+        while (decodedAt < decoded.size()) {
+            const std::size_t requested = std::min(
+                chunks[chunkIndex % chunks.size()], decoded.size() - decodedAt);
+            std::uint64_t chunkFrames = 0;
+            if (!pcm8Reader->readFrames(
+                    decoded.data() + decodedAt, requested, chunkFrames, error))
+                return fail("could not decode 8-bit PCM fixture: " +
+                            error.message), false;
+            if (!check(chunkFrames == requested,
+                       "8-bit PCM chunked read returned a short frame count"))
+                return false;
+            decodedAt += static_cast<std::size_t>(chunkFrames);
+            ++chunkIndex;
+        }
+        if (!check(pcm8Reader->tellFrame() == decoded.size(),
+                   "8-bit PCM reader cursor did not reach the end"))
+            return false;
+
+        for (std::size_t index = 0; index < pcm8RawSamples.size(); ++index) {
+            const int raw = pcm8RawSamples[index];
+            const int signedValue = raw < 128 ? raw : raw - 256;
+            const double expected = static_cast<double>(
+                unsignedSamples ? raw - 128 : signedValue) / 128.0;
+            if (!check(decoded[index] == expected,
+                       "8-bit PCM normalization is incorrect for byte " +
+                           std::to_string(raw)))
+                return false;
+        }
+
+        if (!pcm8Reader->seekFrame(127, error))
+            return fail("could not seek within 8-bit PCM fixture: " +
+                        error.message), false;
+        double seekSamples[4] {};
+        std::uint64_t seekFrames = 0;
+        if (!pcm8Reader->readFrames(seekSamples, 4, seekFrames, error))
+            return fail("could not read after 8-bit PCM seek: " +
+                        error.message), false;
+        for (std::size_t offset = 0; offset < 4; ++offset) {
+            const int raw = pcm8RawSamples[127u + offset];
+            const int signedValue = raw < 128 ? raw : raw - 256;
+            const double expected = static_cast<double>(
+                unsignedSamples ? raw - 128 : signedValue) / 128.0;
+            if (!check(seekFrames == 4 && seekSamples[offset] == expected,
+                       "8-bit PCM seek/read returned incorrect samples"))
+                return false;
+        }
+
+        if (!pcm8Reader->seekFrame(pcm8RawSamples.size(), error))
+            return fail("could not seek to 8-bit PCM EOF: " + error.message), false;
+        seekFrames = 99;
+        if (!check(pcm8Reader->readFrames(
+                       seekSamples, 1, seekFrames, error) &&
+                   seekFrames == 0 &&
+                   pcm8Reader->tellFrame() == pcm8RawSamples.size(),
+                   "8-bit PCM read advanced past EOF"))
+            return false;
+        if (!check(!pcm8Reader->seekFrame(
+                       pcm8RawSamples.size() + 1u, error) &&
+                   error.code == "seek-out-of-range" &&
+                   pcm8Reader->tellFrame() == pcm8RawSamples.size(),
+                   "out-of-range 8-bit PCM seek changed the reader position"))
+            return false;
+        return true;
+    };
+
+    if (!verifyPcm8Container(
+            unsigned8WavePath, AudioContainer::Wav,
+            AudioEncoding::PcmUnsigned8, true) ||
+        !verifyPcm8Container(
+            signed8AuPath, AudioContainer::Au,
+            AudioEncoding::PcmSigned8, false))
         return 1;
 
     auto companded = AudioFileReader::open(compandedPath, error);
