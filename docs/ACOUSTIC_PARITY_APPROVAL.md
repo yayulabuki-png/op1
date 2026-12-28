@@ -1,0 +1,34 @@
+# Acoustic parity tolerance approval
+
+Date: 2026-12-28
+
+## Approved scope
+
+The approved numeric-parity scope is limited to the native note-profile measurement output compared with the pinned **Meta Piano v1.0.1** Python reference: 352 reference profiles, all 88 MIDI keys, and all four reference velocity layers. The comparison must include all 352 profile identities, source SHA-256 checks, exact metadata/structure invariants, all numeric profile fields, per-profile body-mode arrays, and the shared body-mode frequency/decay bank.
+
+The machine-readable limits are in [native_measurement_acoustic_tolerances_meta_piano_v1.0.1.json](../tests/fixtures/native_measurement_acoustic_tolerances_meta_piano_v1.0.1.json). They are approved for use as a maximum-absolute-error gate. Phase fields use wrapped circular angular distance. Every normalized field must have one finite, non-negative tolerance; a missing or unknown field fails closed.
+
+## Evidence used to set the limits
+
+The complete diagnostic baseline is workflow run [#1055](https://github.com/yayulabuki-png/op1/actions/runs/52097130101). It compared all 352 profiles and verified all 352 source hashes. It reported 189,750 numeric metric entries, zero structural errors, and zero exact mismatches.
+
+Selected baseline maxima and the approved ceilings:
+
+| Metric | Observed maximum | Approved maximum |
+|---|---:|---:|
+| Partial phase error | 0.001489237811 rad | 0.002 rad |
+| Partial beat error | 1.854271259e-5 | 3e-5 |
+| Partial decay T20 error | 4.998550907e-9 s | 1e-8 s |
+| Pitch error | 4.740654482e-7 cents | 1e-6 cents |
+| Body-mode decay tau error | 4.925615471e-11 s | 1e-10 s |
+| Body-mode frequency error | 0 Hz | 0.001 Hz |
+
+The other numeric ceilings are also specified individually in the policy file. The gate checks the maximum error, not just the median or p95.
+
+## Approval boundary
+
+This is a user-authorized numeric regression-compatibility approval for the stated Meta Piano note-profile corpus. The limits were formalized after reviewing the diagnostic baseline, so this is an approved regression baseline rather than an independent blind-set certification.
+
+This approval does **not** cover transient event-model parity, paired microphone-transfer parity, other sample libraries, every decoder subtype, rendered audio equivalence in a DAW, or subjective listening equivalence. Those require their own reference data and acceptance criteria.
+
+The approval is effective for the current PR head only after the full 352-profile tolerance-evaluation workflow passes with the policy file above. A passing structural-only diagnostic is not sufficient.
