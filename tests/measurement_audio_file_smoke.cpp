@@ -74,8 +74,12 @@ std::uint32_t readLe32(std::istream& stream) {
 
 bool writeFlacFixture(const std::filesystem::path& path,
                       const std::vector<FLAC__int32>& source,
-                      std::uint32_t bitsPerSample) {
-    if (source.empty() || source.size() > 1000000)
+                      std::uint32_t bitsPerSample,
+                      std::uint32_t channels = 1) {
+    if (source.empty() || source.size() > 2000000u ||
+        (channels != 1u && channels != 2u) ||
+        source.size() % channels != 0u ||
+        source.size() / channels > std::numeric_limits<std::uint32_t>::max())
         return false;
 #if defined(_WIN32)
     std::FILE* file = _wfopen(path.c_str(), L"w+b");
@@ -90,13 +94,16 @@ bool writeFlacFixture(const std::filesystem::path& path,
         std::fclose(file);
         return false;
     }
+    const auto frameCount = static_cast<std::uint32_t>(
+        source.size() / channels);
     const bool configured =
-        FLAC__stream_encoder_set_channels(encoder, 1) &&
+        FLAC__stream_encoder_set_channels(encoder, channels) &&
         FLAC__stream_encoder_set_bits_per_sample(encoder, bitsPerSample) &&
         FLAC__stream_encoder_set_sample_rate(encoder, 48000) &&
+        FLAC__stream_encoder_set_blocksize(encoder, 4096) &&
         FLAC__stream_encoder_set_compression_level(encoder, 5) &&
         FLAC__stream_encoder_set_total_samples_estimate(
-            encoder, static_cast<FLAC__uint64>(source.size()));
+            encoder, static_cast<FLAC__uint64>(frameCount));
     if (!configured) {
         FLAC__stream_encoder_delete(encoder);
         std::fclose(file);
@@ -113,7 +120,7 @@ bool writeFlacFixture(const std::filesystem::path& path,
 
     std::vector<FLAC__int32> pcm(source.begin(), source.end());
     const bool encoded = FLAC__stream_encoder_process_interleaved(
-        encoder, pcm.data(), static_cast<std::uint32_t>(pcm.size()));
+        encoder, pcm.data(), frameCount);
     const bool finished = FLAC__stream_encoder_finish(encoder);
     FLAC__stream_encoder_delete(encoder);
     return encoded && finished;
@@ -616,6 +623,7 @@ int main() {
     const auto badMd5FlacPath = root / L"lossless-bad-md5.flac";
     const auto flac24Path = root / L"lossless-native-24.flac";
     const auto flac32Path = root / L"lossless-native-32.flac";
+    const auto stereoFlacPath = root / L"lossless-stereo-native-24.flac";
     const auto ncwPath = root / L"native-raw.ncw";
     const auto deltaNcwPath = root / L"native-delta.ncw";
     constexpr std::array<std::size_t, 4> ncwBoundaryFrameCounts = {
@@ -706,6 +714,24 @@ int main() {
         return fail("could not write native FLAC24 fixture");
     if (!writeFlacFixture(flac32Path, flac32Samples, 32))
         return fail("could not write native FLAC32 fixture");
+
+    // Exercise native FLAC stereo deinterleaving and a read/seek across the
+    // explicitly configured 4096-frame block boundary with distinct channel data.
+    constexpr std::size_t stereoFlacFrames = 5003;
+    std::vector<FLAC__int32> stereoFlacSamples(stereoFlacFrames * 2u);
+    for (std::size_t frame = 0; frame < stereoFlacFrames; ++frame) {
+        const double time = static_cast<double>(frame) / 48000.0;
+        const auto left = static_cast<FLAC__int32>(std::lround(
+            5200000.0 * std::sin(2.0 * 3.14159265358979323846 *
+                                 330.0 * time)));
+        const auto right = static_cast<FLAC__int32>(std::lround(
+            6900000.0 * std::sin(2.0 * 3.14159265358979323846 *
+                                 660.0 * time + 0.37)));
+        stereoFlacSamples[frame * 2u] = left;
+        stereoFlacSamples[frame * 2u + 1u] = right;
+    }
+    if (!writeFlacFixture(stereoFlacPath, stereoFlacSamples, 24, 2))
+        return fail("could not write native stereo FLAC24 fixture");
 
     std::filesystem::copy_file(
         flacPath, badMd5FlacPath,
@@ -1817,6 +1843,102 @@ int main() {
     if (!verifyFlacDepth(flac24Path, flac24Samples, 24, AudioEncoding::Pcm24) ||
         !verifyFlacDepth(flac32Path, flac32Samples, 32, AudioEncoding::Pcm32))
         return 1;
+
+    auto stereoFlac = AudioFileReader::open(stereoFlacPath, error);
+    if (!check(stereoFlac != nullptr,
+               "native FLAC decoder rejected stereo PCM24 fixture: " +
+                   error.message))
+        return 1;
+    if (!check(stereoFlac->info().container == AudioContainer::Flac &&
+               stereoFlac->info().encoding == AudioEncoding::Pcm24 &&
+               stereoFlac->info().bitsPerSample == 24 &&
+               stereoFlac->info().sampleRate == 48000 &&
+               stereoFlac->info().channels == 2 &&
+               stereoFlac->info().frames == stereoFlacFrames,
+               "native stereo FLAC STREAMINFO was not reported correctly"))
+        return 1;
+
+    std::vector<double> stereoFlacDecoded(stereoFlacFrames * 2u);
+    constexpr std::array<std::uint64_t, 4> stereoFlacChunks = {
+        1u, 4094u, 3u, 905u
+    };
+    std::uint64_t stereoFlacPosition = 0;
+    std::size_t stereoFlacChunk = 0;
+    while (stereoFlacPosition < stereoFlacFrames) {
+        const auto requested = std::min<std::uint64_t>(
+            stereoFlacChunks[stereoFlacChunk % stereoFlacChunks.size()],
+            stereoFlacFrames - stereoFlacPosition);
+        std::uint64_t received = 0;
+        if (!stereoFlac->readFrames(
+                stereoFlacDecoded.data() + stereoFlacPosition * 2u,
+                requested, received, error))
+            return fail("could not chunk-read stereo FLAC fixture: " +
+                        error.message);
+        if (!check(received == requested,
+                   "stereo FLAC reader returned a short non-EOF chunk"))
+            return 1;
+        stereoFlacPosition += received;
+        ++stereoFlacChunk;
+    }
+    if (!check(stereoFlac->tellFrame() == stereoFlacFrames,
+               "stereo FLAC chunk reads ended at the wrong frame"))
+        return 1;
+
+    constexpr double stereoFlacScale = 8388608.0;
+    for (std::size_t frame : {0u, 1u, 127u, 4094u, 4095u, 4096u, 4999u, 5002u}) {
+        for (std::size_t channel = 0; channel < 2u; ++channel) {
+            const auto sampleIndex = frame * 2u + channel;
+            const double expected =
+                static_cast<double>(stereoFlacSamples[sampleIndex]) /
+                stereoFlacScale;
+            if (!check(std::abs(stereoFlacDecoded[sampleIndex] - expected) <
+                           1e-12,
+                       "stereo FLAC channel order or PCM24 normalization is "
+                       "incorrect at frame " + std::to_string(frame)))
+                return 1;
+        }
+    }
+
+    if (!stereoFlac->seekFrame(4095, error))
+        return fail("could not seek to the stereo FLAC frame boundary: " +
+                    error.message);
+    double stereoFlacBoundary[8] {};
+    std::uint64_t stereoFlacBoundaryFrames = 0;
+    if (!stereoFlac->readFrames(
+            stereoFlacBoundary, 4, stereoFlacBoundaryFrames, error))
+        return fail("could not read across the stereo FLAC block boundary: " +
+                    error.message);
+    if (!check(stereoFlacBoundaryFrames == 4,
+               "stereo FLAC boundary read returned an incorrect frame count"))
+        return 1;
+    for (std::size_t frame = 0; frame < 4u; ++frame) {
+        for (std::size_t channel = 0; channel < 2u; ++channel) {
+            const std::size_t absoluteFrame = 4095u + frame;
+            const double expected = static_cast<double>(
+                stereoFlacSamples[absoluteFrame * 2u + channel]) /
+                stereoFlacScale;
+            if (!check(std::abs(
+                    stereoFlacBoundary[frame * 2u + channel] - expected) <
+                    1e-12,
+                    "stereo FLAC random access returned an incorrect sample"))
+                return 1;
+        }
+    }
+
+    if (!stereoFlac->seekFrame(stereoFlacFrames - 2u, error))
+        return fail("could not seek to the end of stereo FLAC stream: " +
+                    error.message);
+    double stereoFlacTail[8] {};
+    std::uint64_t stereoFlacTailFrames = 0;
+    if (!stereoFlac->readFrames(
+            stereoFlacTail, 4, stereoFlacTailFrames, error))
+        return fail("could not read the end of stereo FLAC stream: " +
+                    error.message);
+    if (!check(stereoFlacTailFrames == 2u &&
+               stereoFlac->tellFrame() == stereoFlacFrames,
+               "stereo FLAC end-of-file read returned incorrect frame count"))
+        return 1;
+    stereoFlac.reset();
 
     auto ncw = AudioFileReader::open(ncwPath, error);
     if (!check(ncw != nullptr,
